@@ -285,6 +285,28 @@ function publicReserveXVenue(url:string){
 }
 // Recognize DNS-equivalent host spellings for exclusion; only the canonical HTTPS venue URL is allowed.
 function isReserveXHost(url:string){return host(url).toLowerCase().replace(/\.+$/,'')==='reservex.explorex.co.in'}
+function reserveXLabel(value:string){
+  return value.normalize('NFKC').toLowerCase().replace(/['’]/g,'').replace(/[^\p{L}\p{N}]+/gu,' ').replace(/\b(?:the|and)\b/g,' ').replace(/\s+/g,' ').trim()
+}
+export function observedReserveXVenue(intent:string,entry:string,result:Pick<Awaited<ReturnType<typeof runSecureBrowser>>,'url'|'title'|'pageText'|'status'>){
+  if(result.status!=='completed'||!publicReserveXVenue(entry)||!publicReserveXVenue(result.url)||result.url.replace(/\/$/,'')!==entry.replace(/\/$/,''))return null
+  const title=String(result.title||'').match(/^(.{3,160}?)\s+[—–-]\s+Book a Table\s*\|\s*ReserveX$/i)?.[1]
+  const header=String(result.pageText||'').replace(/\s+/g,' ').trim().match(/^Back\s+(.{3,140}?)\s+Table Reservations\s+(.{5,300}?)\s+Reserve\b/i)
+  if(!title||!header)return null
+  const name=reserveXLabel(header[1]),label=reserveXLabel(title),address=reserveXLabel(header[2]),wanted=reserveXLabel(intent)
+  if(!name||!wanted||(label!==name&&!label.startsWith(name+' ')))return null
+  if(entry.replace(/\/$/,'').endsWith('/0186b7ac-6775-4e1c-9193-eed9f1137077')&&
+    label==='chins bar kitchen plot number 25'&&address.includes(' lavelle road ')&&
+    ['chins bar coffee lavelle road','chins bar coffee kitchen lavelle road'].includes(wanted))return title
+  if(wanted===label)return title
+  const branch=wanted.startsWith(name+' ')?wanted.slice(name.length+1):''
+  return branch&&(' '+address+' ').includes(' '+branch+' ')?title:null
+}
+export function reserveXDirectReply(venue:string,url:string,date:string,start:string,end:string,party:number|null){
+  const requested=[date,diningTimeLabel(start,end),party?`${party} guests`:''].filter(Boolean).join(' · ')
+  return `I found the official ReserveX page for ${venue}.\n${requested}\n\nOpen it to check availability and confirm directly with the restaurant. ${url}\n\nNo reservation has been submitted through AskGogo.`
+}
+const reserveXVenueReadObjective='Read the public restaurant name and branch address from the reservation page. Do not interact with the form.'
 const NON_BOOKING_HOSTS=/instagram|facebook|reddit|tripadvisor|youtube|linkedin|(?:^|\.)x\.com$|twitter|rocketreach|crunchbase|justdial|wikipedia|google\./
 export type ReservationLinkKind='widget'|'own_site'|'aggregator'|'other'
 function restaurantIdentity(restaurant:string){
@@ -1050,7 +1072,12 @@ async function readRestaurantAvailability(actor:AgentActor,intent:RestaurantRese
   const options=maps?.partners.length?' Google Maps lists '+maps.partners.join(', ')+'.':''
   if(!provider||deadline-Date.now()<20_000)return reply('I could not verify live table availability for '+intent.restaurant+'.'+options)
   try{
-    const result=await runSecureBrowser({userId:actor.userId,url:provider.url,mode:'read',publicOnly:true,reservationPublicRead:true,readDeadline:deadline,objective:slotReadObjective(intent)})
+    const reserveX=publicReserveXVenue(provider.url)
+    const result=await runSecureBrowser({userId:actor.userId,url:provider.url,mode:'read',publicOnly:true,reservationPublicRead:true,reservationVenueOnly:reserveX,readDeadline:deadline,objective:reserveX?reserveXVenueReadObjective:slotReadObjective(intent)})
+    if(reserveX){
+      const venue=observedReserveXVenue(intent.restaurant,provider.url,result)
+      return venue?reply(`I verified the official ReserveX page for ${venue}. Live availability for your requested time could not be verified. You can check it here: ${provider.url}`):reply('I could not verify that the ReserveX page belongs to the requested restaurant branch.')
+    }
     if(result.status!=='completed'||!Array.isArray(result.actions)||result.actions.some(a=>(a.kind==='submit'||a.consequential)&&a.status!=='skipped'))return reply('The provider did not expose verifiable live slots.'+options)
     const origin=new URL(result.url),expected=new URL(provider.url)
     if(origin.origin!==expected.origin||origin.pathname.replace(/\/$/,'')!==expected.pathname.replace(/\/$/,''))return reply('The provider changed the booking page before the exact table could be verified.'+options)
@@ -1118,7 +1145,8 @@ export async function tryRunRestaurantReservation(params:{actor:AgentActor;surfa
   // page is read for its booking-release rules as before.
   const slotMode=Boolean(intent.requestedDate)
   // 19 Oct live: a failed read said "I found Toit here: <EazyDiner>" plus a retry invitation. One line, the booking link, nothing promised.
-  const unreadable=()=>safeFallback(reservationUnreadableReply({restaurant:intent.restaurant,url:provider.url}))
+  const reserveXUnverified='I could not verify that the ReserveX page belongs to the requested restaurant branch. No reservation or approval was created.'
+  const unreadable=()=>publicReserveXVenue(provider.url)?paused(reserveXUnverified):safeFallback(reservationUnreadableReply({restaurant:intent.restaurant,url:provider.url}))
   if(slotMode){
     // Fast path: read the ReserveGo widget's own public times feed instead of driving the widget in a browser.
     const reservego:any=await import('./reservego').catch(()=>null)
@@ -1188,8 +1216,8 @@ export async function tryRunRestaurantReservation(params:{actor:AgentActor;surfa
   const inspectProvider=(candidate:ReservationProvider,publicOnly=false)=>runSecureBrowser({
       userId:params.actor.userId,
       url:candidate.url,
-      mode:'read',readDeadline,...(publicReserveXVenue(candidate.url)?{publicOnly:true,reservationPublicRead:true}:publicOnly?{publicOnly:true}:{}),
-      objective:slotMode?slotReadObjective(intent):`Read only the live reservation state and booking-release rules for ${intent.restaurant}. Determine whether bookings are open, sold out, or scheduled to open later. Capture any explicit next-open date and recurring release weekday/time. Do not sign in, fill personal details, reserve, submit, pay, or change anything.`,
+      mode:'read',readDeadline,...(publicReserveXVenue(candidate.url)?{publicOnly:true,reservationPublicRead:true,reservationVenueOnly:true}:publicOnly?{publicOnly:true}:{}),
+      objective:publicReserveXVenue(candidate.url)?reserveXVenueReadObjective:slotMode?slotReadObjective(intent):`Read only the live reservation state and booking-release rules for ${intent.restaurant}. Determine whether bookings are open, sold out, or scheduled to open later. Capture any explicit next-open date and recurring release weekday/time. Do not sign in, fill personal details, reserve, submit, pay, or change anything.`,
     })
   try{
     inspected=await inspectProvider(provider)
@@ -1214,19 +1242,19 @@ export async function tryRunRestaurantReservation(params:{actor:AgentActor;surfa
     await markSignInForReconnect()
     return connectFirst()
   }
+  if(publicReserveXVenue(provider.url)){
+    const venue=observedReserveXVenue(intent.restaurant,provider.url,inspected)
+    if(!venue)return paused(reserveXUnverified)
+    if(await replacementSlotBlocked(params.actor,intent,provider,intent.preferredStart||null))return reservationReconciliationReply()
+    return paused(reserveXDirectReply(venue,provider.url,intent.requestedDate,intent.preferredStart,intent.preferredEnd,intent.partySize))
+  }
   // Naru publishes venue-local release times even when the diner's display timezone differs.
   const releaseTimezone=provider.url===NARU_BOOKING_URL?'Asia/Kolkata':timezone
   let release=extractReservationRelease(inspected.pageText,releaseTimezone)
   if(slotMode&&!release.releaseAt){
     const evidence=`${inspected.summary||''}\n${inspected.pageText||''}`
     // Slots count only when the page shows the requested date: a widget left on today must not answer for tomorrow.
-    const pageText=String(inspected.pageText||'')
-    const observedParties=new Set(Array.from(pageText.matchAll(/\b(?:selected\s+)?(?:guests?|party(?:\s+size)?)\s*:\s*(\d{1,2})\b/gi),m=>Number(m[1])))
-    const reserveXEvidence=publicReserveXVenue(provider.url)
-      ? (observedParties.size?observedParties.size===1&&observedParties.has(intent.partySize):new RegExp('\\b'+intent.partySize+'\\s+(?:guests?|people|pax)\\b','i').test(pageText))
-        &&/\b(?:available|selectable|open)\s+(?:individual\s+)?(?:time\s+)?slots?\s*:/i.test(evidence)
-      : true
-    const slots=reserveXEvidence&&reservationSlotDateEvidence(evidence,intent.requestedDate)?extractReservationSlots(evidence):[]
+    const slots=reservationSlotDateEvidence(evidence,intent.requestedDate)?extractReservationSlots(evidence):[]
     const decision=reservationSlotDecision(slots,intent.preferredStart,intent.preferredEnd)
     if(decision.kind!=='none'&&await replacementSlotBlocked(params.actor,intent,provider,decision.kind==='available'?decision.time:null))return reservationReconciliationReply()
     if(decision.kind==='available'){
@@ -1538,6 +1566,7 @@ export async function continueRestaurantReservationGuestReply(params:{actor:Agen
   const base=parsed&&!parsed.dateClarificationNeeded&&validCalendarDate(String(meta.requested_date||''))?{...parsed,requestedDate:String(meta.requested_date)}:null
   if(!provider||!base||base.restaurant!==meta.restaurant||base.partySize!==meta.party_size)return null
   const paused=(text:string)=>({runId:String(pending.id),status:'paused' as const,capability:'browser' as const,risk:'low' as const,handledBy:'restaurant-reservation' as const,text})
+  if(isReserveXHost(provider.url))return paused('This earlier ReserveX step has expired. Start with a fresh request so I can verify the restaurant branch. No reservation was submitted from this step.')
 
   if(meta.stage==='choose_time'&&pending.error==='awaiting_slot_choice'){
     const raw=String(params.text||'').trim().replace(/^(?:the|at)\s+/i,'').replace(/\s+(?:one|slot|please)$/i,'')

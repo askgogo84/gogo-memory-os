@@ -122,6 +122,7 @@ await check('impossible explicit dining dates pause both entry points before que
 const CHINS_REQUEST='Book a table for 3 at 8pm today at Chins bar and coffee Lavelle road'
 const RESERVEX='https://reservex.explorex.co.in/r/0186b7ac-6775-4e1c-9193-eed9f1137077'
 const CHINS_PUBLIC={title:'Chins Bar & Kitchen, Plot Number 25 — Book a Table | ReserveX',url:RESERVEX,snippet:'Chins Bar & Kitchen, Lavelle Road, Bengaluru. Reserve a table.'}
+const CHINS_HEADER='Back\nChins Bar & Kitchen\nTable Reservations\nPlot Number 25, 4, Lavelle Road, Ashok Nagar, Bengaluru\nPub / Bar\nReserve\nReserve a Table'
 const CHINS_COFFEE={title:'Chins Coffee | Book a Table',url:'https://www.swiggy.com/restaurants/bangalore/lavelle-road/chins-coffee-fixture/dineout',snippet:'Chins Coffee Lavelle Road Bangalore'}
 await check('time-first exact incident and lowercase venue retain party, date and time',async()=>{
   const h=loadReservation({search:()=>[],browser:async()=>{throw Error('unexpected browser')}})
@@ -154,7 +155,7 @@ await check('provider-neutral search recovers public ReserveX, rejects adjacent 
   const privateFixture='https://reservex.explorex.co.in/manage/00000000-0000-0000-0000-000000000000'
   const h=loadReservation({
     search:q=>/official restaurant reserve a table/.test(q)?[CHINS_COFFEE,{...CHINS_PUBLIC,url:privateFixture},CHINS_PUBLIC]:[],
-    browser:async p=>({status:'completed',url:p.url,title:'Chins Bar & Kitchen',summary:'Selected date: 2026-10-19. 3 guests. Available slots: 8:00 PM',pageText:'Selected date: 2026-10-19. 3 guests. Available slots: 8:00 PM'})
+    browser:async p=>({status:'completed',url:p.url,title:CHINS_PUBLIC.title,summary:'',pageText:CHINS_HEADER})
   })
   const ranked=h.mod.rankReservationCandidates([CHINS_COFFEE,{...CHINS_PUBLIC,url:privateFixture},CHINS_PUBLIC],'Chins bar and coffee Lavelle road')
   assert.equal(ranked[0].url,RESERVEX)
@@ -165,8 +166,11 @@ await check('provider-neutral search recovers public ReserveX, rejects adjacent 
   assert.equal(h.browserCalls.length,1)
   assert.equal(h.browserCalls[0].url,RESERVEX)
   assert.equal(h.browserCalls[0].mode,'read')
-  assert.match(h.browserCalls[0].objective,/3 guests/)
-  assert.match(result.text,/8pm tonight is available for 3/)
+  assert.equal(h.browserCalls[0].reservationVenueOnly,true)
+  assert.match(result.text,/Plot Number 25/)
+  assert.match(result.text,/2026-10-19 · 20:00 only · 3 guests/)
+  assert.ok(result.text.includes(RESERVEX))
+  assert.doesNotMatch(result.text,/is available|reply APPROVE/i)
   assert.equal(h.db.tables.agent_approvals?.length||0,0)
   // A private management capability supplied directly is not a new booking route either.
   const blocked=loadReservation({search:()=>{throw Error('unexpected search')},browser:async()=>{throw Error('unexpected browser')}})
@@ -667,12 +671,16 @@ await check('a definitively unsubmitted unavailable attempt can get a fresh appr
     assert.equal(db.tables.life_events.length,1)
   }
 })
-await check('ReserveX recognizes a labeled selected guest count from the provider page',async()=>{
-  const h=loadReservation({search:q=>/official restaurant reserve a table/.test(q)?[CHINS_PUBLIC]:[],
-    browser:async p=>({status:'completed',url:p.url,title:'Chins Bar & Kitchen',pageText:'Selected date: 2026-10-19. Selected guests: 3. Available slots: 8:00 PM.',summary:'',actions:[]})})
-  const out=await h.mod.tryRunRestaurantReservation({actor,surface:'whatsapp',text:CHINS_REQUEST})
-  assert.match(String(out?.text),/name/i)
-  assert.equal(h.db.tables.agent_approvals?.length||0,0)
+await check('ReserveX uses the exact visible branch before showing a link and never treats generated slot text as live availability',async()=>{
+  for(const [url,header,verified] of [[RESERVEX,CHINS_HEADER,true],[RESERVEX,CHINS_HEADER.replace('Lavelle Road','Koramangala'),false],[RESERVEX.replace(/7$/,'8'),CHINS_HEADER,false]] as const){
+    const h=loadReservation({search:q=>/official restaurant reserve a table/.test(q)?[CHINS_PUBLIC]:[],
+      browser:async()=>({status:'completed',url,title:CHINS_PUBLIC.title,pageText:header+' Selected date: 2026-10-19. Selected guests: 3. Available slots: 8:00 PM.',summary:'The time is available',actions:[]})})
+    const out=await h.mod.tryRunRestaurantReservation({actor,surface:'whatsapp',text:CHINS_REQUEST})
+    assert.equal(String(out?.text).includes(RESERVEX),verified)
+    assert.doesNotMatch(String(out?.text),/time is available|reply APPROVE/i)
+    assert.equal(h.db.tables.agent_approvals?.length||0,0)
+    assert.equal(h.db.tables.agent_runs?.length||0,0)
+  }
 })
 await check('new booking objective key is provider-independent, while approval remains provider-bound',async()=>{
   const a=reservationDb(),b=reservationDb()

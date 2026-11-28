@@ -153,12 +153,12 @@ function reserveXFixture(){
  providerResult={...result,url:reserveXPrivate,title:'Reservation confirmed',pageText:receiptPage}
  rebindCurrent()
 }
-await check('ReserveX exact approved receipt completes once and only public URL and structured fields are stored',async()=>{
+await check('ReserveX existing receipt reconciles once and only public URL and structured fields are stored',async()=>{
  reserveXFixture()
  const original=structuredClone(rows.life_event_actions)
- const response=await worker.processOne(original)
+ const response=await worker.processOne(original,providerResult)
  assert.equal(response.status,'completed')
- assert.equal(providerCalls,1)
+ assert.equal(providerCalls,0)
  const receipt=rows.life_event_actions.payload_json.providerReceipt
  assert.deepEqual(receipt,{provider:'ReserveX',date:'2026-10-24',time:'20:01',partySize:3,sourceUrl:reserveXPublic})
  assert.equal(rows.life_events.start_at,'2026-10-24T14:31:00.000Z')
@@ -167,20 +167,20 @@ await check('ReserveX exact approved receipt completes once and only public URL 
  assert.match(notifications[0],/2026-10-24.*20:01 IST.*Guests: 3.*ReserveX/)
  assert.equal(rows.agent_approvals.status,'executed')
  try{await worker.processOne(original)}catch{}
- assert.equal(providerCalls,1)
+ assert.equal(providerCalls,0)
 })
 for(const [label,url,venue,status] of [
  ['verified Lavelle Road alias','https://reservex.explorex.co.in/r/0186b7ac-6775-4e1c-9193-eed9f1137077','Chins Bar & Kitchen, Plot Number 25','completed'],
- ['alias on a different public venue',reserveXPublic,'Chins Bar & Kitchen, Plot Number 25','outcome_unknown'],
- ['alias without branch evidence','https://reservex.explorex.co.in/r/0186b7ac-6775-4e1c-9193-eed9f1137077','Chins Bar & Kitchen','outcome_unknown'],
+ ['alias on a different public venue',reserveXPublic,'Chins Bar & Kitchen, Plot Number 25','paused'],
+ ['alias without branch evidence','https://reservex.explorex.co.in/r/0186b7ac-6775-4e1c-9193-eed9f1137077','Chins Bar & Kitchen','paused'],
 ] as const)await check('ReserveX '+label,async()=>{
  reserveXFixture()
  Object.assign(rows.life_event_actions.payload_json,{restaurant:'Chins bar and coffee Lavelle road',reservationUrl:url})
  providerResult.pageText=receiptPage.replace('Synthetic Bar & Kitchen Indiranagar',venue)
  rebindCurrent()
- const result=await worker.processOne(structuredClone(rows.life_event_actions))
+ const result=await worker.processOne(structuredClone(rows.life_event_actions),providerResult)
  assert.equal(result.status,status)
- assert.equal(providerCalls,1)
+ assert.equal(providerCalls,0)
 })
 for(const [label,change] of [
  ['wrong party',(r:any)=>{r.pageText=receiptPage.replace('Guests: 3','Guests: 2')}],
@@ -202,16 +202,29 @@ for(const [label,change] of [
 ] as Array<[string,(r:any)=>void]>)await check('ReserveX '+label+' never claims a booking or submits twice',async()=>{
  reserveXFixture();change(providerResult)
  const original=structuredClone(rows.life_event_actions)
- const response=await worker.processOne(original)
- assert.equal(response.status,'outcome_unknown')
+ const response=await worker.processOne(original,providerResult)
+ assert.equal(response.status,label==='uncertain submit'||label==='blocked after submit'?'outcome_unknown':'paused')
  assert.equal(rows.life_event_actions.status,'blocked')
  assert.notEqual(rows.life_event_actions.payload_json.providerConfirmationVerified,true)
- assert.equal(providerCalls,1)
+ assert.equal(providerCalls,0)
  assert.equal(calendarCalls,0)
  assert.ok(!notifications.some(t=>t.startsWith('✅')))
  assert.ok(!JSON.stringify({rows,writes,notifications}).includes(reserveXPrivate))
  try{await worker.processOne(original)}catch{}
- assert.equal(providerCalls,1)
+ assert.equal(providerCalls,0)
+})
+await check('legacy ReserveX approval checks the actual branch and never dispatches a new reservation',async()=>{
+ for(const branch of ['Indiranagar','Koramangala']){
+  reserveXFixture()
+  providerResult={...providerResult,url:reserveXPublic,title:`Synthetic Bar & Kitchen ${branch} — Book a Table | ReserveX`,pageText:`Back Synthetic Bar & Kitchen Table Reservations 10 Main Road, ${branch}, Bengaluru Reserve`,actions:[]}
+  const response=await worker.processOne(structuredClone(rows.life_event_actions))
+  assert.equal(response.status,'paused')
+  assert.equal(providerCalls,1)
+  assert.match(providerObjective,/Do not interact with the form/)
+  assert.equal(rows.agent_approvals.status,'expired')
+  assert.equal(notifications[0].includes(reserveXPublic),branch==='Indiranagar')
+  assert.equal(calendarCalls,0)
+ }
 })
 await check('own-site redirect into ReserveX cannot fall through to generic completion or leak private URL',async()=>{
  reserveXFixture()
@@ -243,8 +256,8 @@ await check('ReserveX 8:01 receipt does not inherit an exact 8:00 approval',asyn
  reserveXFixture()
  Object.assign(rows.life_event_actions.payload_json,{preferredStart:'20:00',preferredEnd:'20:00',timeConstraint:{version:1,kind:'exact',start:'20:00',end:'20:00'}})
  rebindCurrent()
- const response=await worker.processOne(structuredClone(rows.life_event_actions))
- assert.equal(response.status,'outcome_unknown')
+ const response=await worker.processOne(structuredClone(rows.life_event_actions),providerResult)
+ assert.equal(response.status,'paused')
  assert.equal(calendarCalls,0)
  assert.ok(!notifications.some(t=>t.startsWith('✅')))
 })

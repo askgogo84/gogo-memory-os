@@ -10,7 +10,7 @@ import { blockedHostsLogLine } from './browser-blocked-hosts'
 import { completeAgentPlanPrompt, completeVisionPrompt } from './planner-provider'
 import { Sandbox } from '@vercel/sandbox'
 import { resolveBrowserProxy, proxyAllowlistHost } from './browser-proxy'
-import { browserPageAllowlist, reservationPublicReadScope, type PublicReservationReadScope } from './browser-page-network'
+import { browserPageAllowlist, reservationPublicReadScope, reserveXPublicVenueId, type PublicReservationReadScope } from './browser-page-network'
 import { browserTargetUrl } from './sentinel'
 import {BROWSER_PAGE_READINESS} from './browser-page-readiness'
 import { redactBrowserSensitiveText } from './secure-browser-redaction'
@@ -1329,6 +1329,7 @@ async function instagramPublicRead(page,url,navTimeout){
       await page.waitForTimeout([1500,4000,8000][attempt]);
     }}}
     await page.waitForTimeout(900);
+    if(payload.reservationVenueOnly)await page.waitForFunction(()=>/Book a Table\s*\|\s*ReserveX$/i.test(document.title)&&/Table Reservations/i.test(document.body?.innerText||''),null,{timeout:8000}).catch(()=>{});
     // 22 Oct live: instagram.com showed a blank splash, or bounced to /accounts/login, in the cloud browser, so a
     // read of a PUBLIC profile paused for sign-in. For reads only: let it render, close the sign-up popup, and retry
     // the profile once if it was bounced to login. Never types anything; a real login wall still pauses as before.
@@ -1340,6 +1341,7 @@ async function instagramPublicRead(page,url,navTimeout){
       let flightResultSearch=false;
       let chooseShown='',chooseOptions=[];
       try{
+        if(payload.restaurantReservationExecution&&/^(?:www\.)?reservex\.explorex\.co\.in\.*$/i.test(new URL(page.url()).hostname))break;
         if(a.kind==='goto') await page.goto(a.url,{waitUntil:'domcontentloaded',timeout:navTimeout});
         else if(a.kind==='fill') await page.locator(a.selector).first().fill(a.value,{timeout:10000});
         else if(a.kind==='select') await page.locator(a.selector).first().selectOption(a.value,{timeout:10000});
@@ -1877,10 +1879,10 @@ async function attemptVaultCode(params:{sandbox:any;url:string;code:string;manag
   return JSON.parse(lines[lines.length-1])
 }
 
-async function inspect(userId:string,url:string,keepAlive=false,taskId='',reusePage=false,readDeadline?:number,reservationPublicRead?:PublicReservationReadScope){
+async function inspect(userId:string,url:string,keepAlive=false,taskId='',reusePage=false,readDeadline?:number,reservationPublicRead?:PublicReservationReadScope,reservationVenueOnly=false){
   const {sandbox,name,releaseOwnerLock,managed}=await getComputer(userId,url,keepAlive,reservationPublicRead)
   try{
-  const payload=Buffer.from(JSON.stringify({url,mode:'read',actions:[],keepAlive,taskId,reusePage,readDeadline,reservationPublicRead:Boolean(reservationPublicRead)})).toString('base64')
+  const payload=Buffer.from(JSON.stringify({url,mode:'read',actions:[],keepAlive,taskId,reusePage,readDeadline,reservationPublicRead:Boolean(reservationPublicRead),reservationVenueOnly})).toString('base64')
   const result=await sandbox.runCommand({cmd:'bash',args:['-lc',`cd ${SANDBOX_WORKDIR} && node gogo-browser.js "$1"`,'--',payload],env:{...browserProxyEnv(url),...managed?.env}} as any)
   if(result.exitCode===124&&readDeadline!==undefined)throw new Error('browser_read_deadline')
   if(result.exitCode!==0)throw new Error(`secure_browser_read_failed:${safeText(await result.stderr(),700)}`)
@@ -2490,7 +2492,8 @@ export async function tryObscuraBrowserRead(
   }
 }
 
-export async function runSecureBrowser(params:{userId:string;runId?:string;accountCreation?:boolean;providerBooking?:boolean;rehearsal?:boolean;slotCheck?:boolean;bookingPhone?:string|null;bookingOtp?:string|null;loginCode?:string|null;phoneLogin?:{number:string;telegramId:string}|null;url:string;objective:string;mode:BrowserMode;vaultCredentialId?:string|null;objectiveTrust?:TrustClass;reserveHumanHandoff?:boolean;reservePasswordHandoff?:boolean;keepAlive?:boolean;keepAliveOwner?:string;sessionTaskId?:string;resumePage?:boolean;recoverFlightSearch?:boolean;readDeadline?:number;publicOnly?:boolean;googleDiningDiscovery?:{restaurant:string};reservationPublicRead?:boolean}):Promise<SecureBrowserResult>{
+export async function runSecureBrowser(params:{userId:string;runId?:string;accountCreation?:boolean;providerBooking?:boolean;rehearsal?:boolean;slotCheck?:boolean;bookingPhone?:string|null;bookingOtp?:string|null;loginCode?:string|null;phoneLogin?:{number:string;telegramId:string}|null;url:string;objective:string;mode:BrowserMode;vaultCredentialId?:string|null;objectiveTrust?:TrustClass;reserveHumanHandoff?:boolean;reservePasswordHandoff?:boolean;keepAlive?:boolean;keepAliveOwner?:string;sessionTaskId?:string;resumePage?:boolean;recoverFlightSearch?:boolean;reservationPublicRead?:boolean;reservationVenueOnly?:boolean;restaurantReservationExecution?:boolean;readDeadline?:number;publicOnly?:boolean;googleDiningDiscovery?:{restaurant:string}}):Promise<SecureBrowserResult>{
+  if(params.reservationVenueOnly&&(!params.reservationPublicRead||!reserveXPublicVenueId(params.url)))throw new Error('restaurant_venue_read_scope_invalid')
   if(params.reservationPublicRead){
     if(params.mode!=='read'||params.keepAlive||params.resumePage||params.accountCreation||params.providerBooking||params.reserveHumanHandoff||params.reservePasswordHandoff)throw new Error('restaurant_public_read_scope_invalid')
     params={...params,publicOnly:true,vaultCredentialId:null,phoneLogin:null}
@@ -2544,11 +2547,12 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
     if(!['http:','https:'].includes(target.protocol))throw new Error('browser_url_not_http')
     if(params.keepAlive&&!params.sessionTaskId)throw new Error('persistent_browser_task_required')
     const reservationPublicRead=params.reservationPublicRead?reservationPublicReadScope(target.toString()):undefined
-    const first=await inspect(params.keepAlive?(params.keepAliveOwner||params.userId+':commerce'):params.userId,target.toString(),params.keepAlive,params.sessionTaskId,params.resumePage,readDeadline,reservationPublicRead)
+    const first=await inspect(params.keepAlive?(params.keepAliveOwner||params.userId+':commerce'):params.userId,target.toString(),params.keepAlive,params.sessionTaskId,params.resumePage,readDeadline,reservationPublicRead,params.reservationVenueOnly)
     releaseOwnerLock=first.releaseOwnerLock
     activeSandbox=first.sandbox
     releaseManaged=first.managed?.release
     let page=first.page
+    if(params.reservationVenueOnly)return {status:'completed',url:safeText(page.url,1200),title:safeText(page.title,300),summary:'',pageText:safeText(page.text,2000),forms:[],actions:[],sandboxName:first.name}
     const blockedHostsAll:Record<string,number>={}
     const failedWhyAll:Record<string,string>={}
     const mergeBlocked=(p:any)=>{if(p&&p.blockedHosts)for(const [h,n] of Object.entries(p.blockedHosts))blockedHostsAll[h]=(blockedHostsAll[h]||0)+(Number(n)||0);if(p&&p.failedWhy)for(const [h,w] of Object.entries(p.failedWhy))if(!failedWhyAll[h]&&/^[a-z0-9.-]{1,120}$/i.test(h))failedWhyAll[h]=String(w||'').replace(/[^A-Za-z0-9_:. -]/g,'').slice(0,40)}
@@ -2621,7 +2625,14 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
     const bookingTried:string[]=[]
     const loggedOutCue=(p:any)=>(p?.controls||[]).some((c:any)=>/^\s*(?:log\s*in|login|sign\s*in)(?:\s*(?:\/|or|&)\s*(?:sign\s*up|register))?\s*$/i.test(String(c?.label||'')))
     const bookingTarget=providerBooking?bookingTargetFromObjective(params.objective):{}
+    const reserveXRedirect=():SecureBrowserResult|null=>{
+      if(!params.restaurantReservationExecution)return null
+      try{if(!/^(?:www\.)?reservex\.explorex\.co\.in\.*$/i.test(new URL(String(page.url)).hostname))return null}catch{return null}
+      return {status:'blocked',url:'https://reservex.explorex.co.in/',originalUrl:params.url,title:'ReserveX',summary:'The approved provider redirected to ReserveX. Review this reservation directly with the restaurant.',pageText:'',forms:[],actions:normalizeActionLog(actionLog),sandboxName:first.name,blockReason:'restaurant_reservex_direct'}
+    }
     for(let wave=0;wave<(params.mode==='read'?readWaves:params.mode==='execute'&&params.accountCreation===true?MAX_SIGNUP_PAGES:providerBooking?MAX_BOOKING_PAGES:1);wave++){
+      const redirected=reserveXRedirect()
+      if(redirected){await activeSandbox?.stop().catch(()=>{});return redirected}
       const beforeReadSnapshot=readSnapshot(page)
       const providerBlock=detectProviderAccessBlock(page)
       if(providerBlock){
@@ -3154,7 +3165,7 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
       const currentUrl=String(page.url||target.toString())
       const {allow}=first.managed||allowedHosts(reservationPublicRead?.entryUrl||currentUrl,reservationPublicRead);await first.sandbox.updateNetworkPolicy({allow} as any)
       const plannedAdvance=providerBooking?actions.map(a=>advanceKey(a)):[]
-      const payload=Buffer.from(JSON.stringify({url:currentUrl,mode:params.mode,actions,readDeadline,reservationPublicRead:Boolean(reservationPublicRead),googleDiningDiscovery:Boolean(params.googleDiningDiscovery),bookingFlow:providerBooking,bookingTarget:providerBooking?bookingTarget:null,screenshot:providerBooking&&visionEnabled,loginFirst:Boolean(loginFirst),advancePressed:providerBooking?[...bookingAdvancePressed]:[],rehearsal:providerBooking&&params.rehearsal===true,confirmationPattern:approvedOperation?operationPatterns[approvedOperation]:null,keepAlive:params.keepAlive,taskId:params.sessionTaskId,reusePage:params.keepAlive===true||Boolean(first.managed)||Boolean(reservationPublicRead)})).toString('base64')
+      const payload=Buffer.from(JSON.stringify({url:currentUrl,mode:params.mode,actions,readDeadline,restaurantReservationExecution:params.restaurantReservationExecution===true,reservationPublicRead:Boolean(reservationPublicRead),googleDiningDiscovery:Boolean(params.googleDiningDiscovery),bookingFlow:providerBooking,bookingTarget:providerBooking?bookingTarget:null,screenshot:providerBooking&&visionEnabled,loginFirst:Boolean(loginFirst),advancePressed:providerBooking?[...bookingAdvancePressed]:[],rehearsal:providerBooking&&params.rehearsal===true,confirmationPattern:approvedOperation?operationPatterns[approvedOperation]:null,keepAlive:params.keepAlive,taskId:params.sessionTaskId,reusePage:params.keepAlive===true||Boolean(first.managed)||Boolean(reservationPublicRead)})).toString('base64')
       if(readDeadline!==undefined&&Date.now()>=readDeadline)throw new Error('browser_read_deadline')
       // A sign-up's new-password field: write the generated password as a pending Vault record
       // BEFORE anything is submitted. If that record cannot be written, nothing is submitted.
@@ -3182,6 +3193,8 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
       if(!lines.length)throw new Error('secure_browser_action_empty_output')
       const previousPage=page
       page=JSON.parse(lines[lines.length-1]);actionLog.push(...(page.actions||[]));mergeBlocked(page);if(page?.handoff)console.log('BOOKING_GOOGLE_HANDOFF:',JSON.stringify({runId:params.sessionTaskId||null,...page.handoff}))
+      const redirectedAfterAction=reserveXRedirect()
+      if(redirectedAfterAction){await activeSandbox?.stop().catch(()=>{});return redirectedAfterAction}
       // 28 Oct live booking 926c1b59: "Continue to book with Air India Express" opened a tab that ended on Chrome's own
       // error page (chromewebdata: the airline site did not load), then the planner pressed the same button again and
       // the run stopped. A hand-off that lands on an error page counts as that airline refusing this browser, so the

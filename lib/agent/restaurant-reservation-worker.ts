@@ -5,7 +5,7 @@ import { attachSecondaryAuthHandoff, releaseRunAuthHandoff } from './secondary-a
 import { evaluateAgentExecutionPolicy, type AgentPermissionLevel } from './policy'
 import { evaluateAgentSentinel } from './sentinel'
 import { assertApprovalBinding } from './approval-binding'
-import { restaurantReservationApprovalInput, validRestaurantTimeConstraint, reservationChallengeReply, reservationUnfinishedReply, disclosedLiveSlotContext } from './restaurant-reservation'
+import { restaurantReservationApprovalInput, validRestaurantTimeConstraint, reservationChallengeReply, reservationUnfinishedReply, disclosedLiveSlotContext, observedReserveXVenue, reserveXDirectReply } from './restaurant-reservation'
 import { cancelBrowserHandoffReservation } from './provider-browser-handoff'
 import { bookingRobotCheck } from './provider-booking'
 import { prepareBookingCalendarApproval } from './booking-calendar-execution'
@@ -230,6 +230,16 @@ export async function processOne(action:any,reconciledResult?:Awaited<ReturnType
     await notify(actor,summary)
     return{status:'paused' as const,runId}
   }
+  if(!reconciledResult&&reserveXBookingUrl(url)){
+    const page=await runSecureBrowser({userId:actor.userId,url,mode:'read',publicOnly:true,reservationPublicRead:true,reservationVenueOnly:true,
+      objective:'Read the public restaurant name and branch address from the reservation page. Do not interact with the form.'}).catch(()=>null)
+    const venue=page&&observedReserveXVenue(String(payload.restaurant||''),url,page)
+    const summary=venue?reserveXDirectReply(venue,url,String(payload.requestedDate||''),String(payload.preferredStart||''),String(payload.preferredEnd||''),Number(payload.partySize)||null)
+      :'I could not verify that the ReserveX page belongs to the requested restaurant branch. This task did not submit a reservation.'
+    await failSafe({action,event,runId,approvalId,status:'paused',summary,error:'restaurant_reservex_direct',expireApproval:true,actor})
+    await notify(actor,summary)
+    return{status:'paused' as const,runId}
+  }
   const contextWindows=Array.isArray(payload.contextWindows)?payload.contextWindows:[]
   const reservationLocation=safe(payload.reservationLocation||event.metadata_json?.reservationLocation||event.location||'',120)
   const gapDisclosed=!usableReservationDiningContext(snapshot)&&disclosedLiveSlotContext(payload)
@@ -259,7 +269,7 @@ export async function processOne(action:any,reconciledResult?:Awaited<ReturnType
   let result:any
   try{
     if(!reconciledResult)await releaseRunAuthHandoff(tg,runId)
-    result=reconciledResult||await runSecureBrowser({reserveHumanHandoff:true,userId:actor.userId,url,mode:'execute',objective:instruction})
+    result=reconciledResult||await runSecureBrowser({reserveHumanHandoff:true,restaurantReservationExecution:true,userId:actor.userId,url,mode:'execute',objective:instruction})
   }catch(error:any){
     if(error?.message==='browser_objective_too_long'){
       const summary='The complete approved constraints exceed the browser planning limit. No reservation was attempted. Specify a narrower dining date and review a refreshed approval.'
@@ -293,11 +303,11 @@ export async function processOne(action:any,reconciledResult?:Awaited<ReturnType
   // a second booking link when the first submission may already have succeeded.
   const possibleSubmit=Array.isArray(result?.actions)&&result.actions.some((a:any)=>(a?.kind==='submit'||a?.consequential===true)&&a?.status!=='skipped')
   if(unboundReserveX||(possibleSubmit&&(result.status!=='completed'||!hasSubmit(result)))){
-    const summary='The submission may have reached the provider, but its outcome is not verified. I will not submit again or switch booking routes. Reconcile this same reservation before trying again.'
+    const summary='The submission may have reached the provider. Verify directly with the restaurant before trying again. AskGogo will keep this task paused to prevent a duplicate booking.'
     await failSafe({action,event,runId,approvalId,status:'outcome_unknown',summary,error:'restaurant_reservation_confirmation_unknown',actor})
     await notify(actor,summary)
     await activity(tg,runId,'restaurant_reservation_unknown',summary,{life_event_id:event.id,action_id:action.id})
-    return{status:'outcome_unknown' as const,runId}
+    return{status:'outcome_unknown' as const,runId,text:summary}
   }
 
   // Live-slot missions (Instinct-style): a CAPTCHA or OTP on the restaurant's page is handed back as the
