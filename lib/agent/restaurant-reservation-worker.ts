@@ -64,6 +64,11 @@ function reserveXBookingUrl(value:unknown){
     return u.protocol==='https:'&&u.hostname==='reservex.explorex.co.in'&&!u.port&&!u.username&&!u.password&&!u.search&&!u.hash&&/^\/r\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/?$/i.test(u.pathname)
   }catch{return false}
 }
+function reserveXVenueLabel(value:unknown){
+  return String(value||'').normalize('NFKC').toLowerCase()
+    .replace(/['’]/g,'').replace(/[^\p{L}\p{N}]+/gu,' ')
+    .replace(/\b(?:the|and)\b/g,' ').replace(/\s+/g,' ').trim()
+}
 function reserveXReceipt(result:any,payload:any){
   if(result?.status!=='completed'||!hasSubmit(result)||!reserveXBookingUrl(payload?.reservationUrl))return null
   const submissions=result.actions.filter((a:any)=>(a?.kind==='submit'||a?.consequential===true)&&a?.status!=='skipped')
@@ -85,15 +90,16 @@ function reserveXReceipt(result:any,payload:any){
   if(!validRestaurantTimeConstraint(payload.timeConstraint,String(payload.preferredStart||''),String(payload.preferredEnd||'')))return null
   const clock=clocks[0]
   if(payload.preferredStart&&(clock<payload.preferredStart||clock>payload.preferredEnd))return null
-  // The provider can show the canonical venue name rather than the user's
-  // nickname. Require a distinctive venue token AND the requested category
-  // when present; do not treat the provider brand or locality alone as a match.
-  const name=String(payload.restaurant||'').normalize('NFKC').toLowerCase()
-  const distinctive=name.split(/[^a-z0-9]+/).filter(t=>t.length>2&&!['the','and','restaurant','bar','kitchen','cafe','coffee','road','street','layout','nagar','bengaluru','bangalore'].includes(t))[0]
+  // Match the complete approved venue label, including any branch in the
+  // name. The reservation management URL does not identify a venue.
   const venueEnd=page.search(/\b(?:number of\s+)?guests\s*:|\b(?:booking\s+|reservation\s+)?(?:date|time)\s*:/i)
   if(venueEnd<=0)return null
-  const words=new Set(page.slice(0,venueEnd).toLowerCase().split(/[^a-z0-9]+/))
-  if(!distinctive||!words.has(distinctive)||(/\bbar\b/i.test(name)&&!words.has('bar')))return null
+  const approvedVenue=reserveXVenueLabel(payload.restaurant)
+  const receiptVenue=page.slice(0,venueEnd)
+    .replace(/^\s*(?:ReserveX\s*[|·:!-]?\s*)?/i,'')
+    .replace(/^(?:(?:booking|reservation)\s+(?:(?:is|was|has been)\s+)?(?:confirmed|completed|successful)|status\s*:\s*(?:confirmed|completed)|successfully\s+(?:booked|confirmed))[\s.!|·:-]*/i,'')
+    .replace(/^(?:restaurant|venue)\s*:\s*/i,'')
+  if(!approvedVenue||reserveXVenueLabel(receiptVenue)!==approvedVenue)return null
   // A capability URL can grant access to rescheduling/cancellation. Retain
   // only the public approved venue URL and verified non-secret receipt fields.
   return {provider:'ReserveX',date:dates[0],time:clock,partySize:guests[0],sourceUrl:String(payload.reservationUrl)}

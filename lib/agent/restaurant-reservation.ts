@@ -1040,7 +1040,7 @@ async function readRestaurantAvailability(actor:AgentActor,intent:RestaurantRese
   const options=maps?.partners.length?' Google Maps lists '+maps.partners.join(', ')+'.':''
   if(!provider||deadline-Date.now()<20_000)return reply('I could not verify live table availability for '+intent.restaurant+'.'+options)
   try{
-    const result=await runSecureBrowser({userId:actor.userId,url:provider.url,mode:'read',publicOnly:true,readDeadline:deadline,objective:slotReadObjective(intent)})
+    const result=await runSecureBrowser({userId:actor.userId,url:provider.url,mode:'read',publicOnly:true,reservationPublicRead:true,readDeadline:deadline,objective:slotReadObjective(intent)})
     if(result.status!=='completed'||!Array.isArray(result.actions)||result.actions.some(a=>(a.kind==='submit'||a.consequential)&&a.status!=='skipped'))return reply('The provider did not expose verifiable live slots.'+options)
     const origin=new URL(result.url),expected=new URL(provider.url)
     if(origin.origin!==expected.origin||origin.pathname.replace(/\/$/,'')!==expected.pathname.replace(/\/$/,''))return reply('The provider changed the booking page before the exact table could be verified.'+options)

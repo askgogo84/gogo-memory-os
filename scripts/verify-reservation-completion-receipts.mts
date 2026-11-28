@@ -133,13 +133,13 @@ function rebindCurrent(){const p=rows.life_event_actions.payload_json;Object.ass
 // Sanitized synthetic provider URLs and receipt text. No live customer data.
 const reserveXPublic='https://reservex.explorex.co.in/r/00000000-0000-0000-0000-000000000001'
 const reserveXPrivate='https://reservex.explorex.co.in/manage/00000000-0000-0000-0000-000000000002'
-const receiptPage='Reservation confirmed. Synthetic Bar & Kitchen. Guests: 3 Date: 2026-10-24 Time: 8:01 PM Session: Dinner Booking type: Personal.'
+const receiptPage='Reservation confirmed. Synthetic Bar & Kitchen Indiranagar. Guests: 3 Date: 2026-10-24 Time: 8:01 PM Session: Dinner Booking type: Personal.'
 function reserveXFixture(){
  reset()
  const p=rows.life_event_actions.payload_json
  const context=dining.buildReservationDiningContext({actor,timezone:'Asia/Kolkata',requestedDate:'2026-10-24',releaseAt:p.releaseAt,now:new Date('2026-10-18T10:00:00Z'),pack:{reservationTravel:inventory,reservationCalendar:calendar,reservationPreferences:preferences}})
  assert.equal(context.incomplete,false)
- Object.assign(p,{restaurant:'Synthetic Bar and coffee Home city',reservationUrl:reserveXPublic,partySize:3,requestedDate:'2026-10-24',preferredStart:'20:01',preferredEnd:'20:01',timeConstraint:{version:1,kind:'exact',start:'20:01',end:'20:01'},diningContext:context})
+ Object.assign(p,{restaurant:'Synthetic Bar and Kitchen Indiranagar',reservationUrl:reserveXPublic,partySize:3,requestedDate:'2026-10-24',preferredStart:'20:01',preferredEnd:'20:01',timeConstraint:{version:1,kind:'exact',start:'20:01',end:'20:01'},diningContext:context})
  providerResult={...result,url:reserveXPrivate,title:'Reservation confirmed',pageText:receiptPage}
  rebindCurrent()
 }
@@ -163,7 +163,9 @@ for(const [label,change] of [
  ['wrong party',(r:any)=>{r.pageText=receiptPage.replace('Guests: 3','Guests: 2')}],
  ['wrong day',(r:any)=>{r.pageText=receiptPage.replace('2026-10-24','2026-10-25')}],
  ['wrong clock',(r:any)=>{r.pageText=receiptPage.replace('8:01 PM','8:00 PM')}],
- ['wrong venue',(r:any)=>{r.pageText=receiptPage.replace('Synthetic Bar & Kitchen','Unrelated Cafe')}],
+ ['wrong venue',(r:any)=>{r.pageText=receiptPage.replace('Synthetic Bar & Kitchen Indiranagar','Unrelated Cafe')}],
+ ['different branch under the same brand',(r:any)=>{r.pageText=receiptPage.replace('Indiranagar','Koramangala')}],
+ ['missing approved branch',(r:any)=>{r.pageText=receiptPage.replace(' Indiranagar','')}],
  ['unconfirmed',(r:any)=>{r.pageText=receiptPage.replace('Reservation confirmed','Reservation not confirmed')}],
  ['missing fields',(r:any)=>{r.pageText='Reservation confirmed'}],
  ['conflicting fields',(r:any)=>{r.pageText=receiptPage+' Guests: 4'}],

@@ -258,6 +258,7 @@ await check('exact availability-only request goes through public Maps and queued
     assert.equal(p.publicOnly,true)
     if(p.googleDiningDiscovery)return {status:'completed',url:p.url,actions:[],googleDining:{partners:['EazyDiner','District Dining','Swiggy'],links:[{url:partner,label:'EazyDiner'}],nativeReview:false}}
     assert.equal(p.url,partner)
+    assert.equal(p.reservationPublicRead,true)
     return {status:'completed',url:partner,title:venue,pageText:venue+'. Selected date: 2026-10-20. Party of 2. Available slots: 9:00 PM.',summary:'',actions:[]}
   }})
   assert.equal(h.mod.isRestaurantReservationRequest(AVAILABILITY_REQUEST),false)

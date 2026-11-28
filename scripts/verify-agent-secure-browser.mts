@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
 import { redactBrowserSensitiveText } from '../lib/agent/secure-browser-redaction'
+import { PUBLIC_RESERVATION_READ_ROUTES } from '../lib/agent/browser-page-network'
 
 const computer=readFileSync(new URL('../lib/agent/secure-computer.ts',import.meta.url),'utf8')
 const ticket=readFileSync(new URL('../lib/agent/secure-ticket-reader.ts',import.meta.url),'utf8')
@@ -169,4 +171,42 @@ for(const [label,src] of [['secure-computer',computer],['secure-ticket-reader',t
 assert.match(computer,/ports:BROWSER_PORTS/)
 assert.match(ticket,/ports: BROWSER_PORTS/)
 assert.match(handoff,/ports:\[BROWSER_HANDOFF_PORT\]|ports:BROWSER_PORTS/)
+
+const installReservationFence=runInNewContext(PUBLIC_RESERVATION_READ_ROUTES+'\ninstallPublicReservationReadRoutes',{URL})
+const restaurantPage='https://bookings.example.test/public/venue'
+let handleRequest:((route:any)=>Promise<void>)|undefined
+let handleSocket:((socket:any)=>void)|undefined
+await installReservationFence({
+  route:async(_pattern:string,handler:typeof handleRequest)=>{handleRequest=handler},
+  routeWebSocket:async(_pattern:string,handler:typeof handleSocket)=>{handleSocket=handler},
+},restaurantPage,['bookings.example.test','assets.example.test'])
+assert.ok(handleRequest)
+let closed=false
+handleSocket?.({close(){closed=true}})
+assert.equal(closed,true)
+async function checkFencedRequest(input:{url:string;document?:boolean;method?:string;status?:number},expected:string[]){
+  const calls:string[]=[]
+  await handleRequest!({
+    request:()=>({url:()=>input.url,method:()=>input.method||'GET',isNavigationRequest:()=>input.document||false,resourceType:()=>input.document?'document':'fetch'}),
+    fetch:async(options:{maxRedirects:number})=>{
+      assert.equal(options.maxRedirects,0)
+      calls.push('fetch')
+      return {status:()=>input.status||200,dispose:async()=>{}}
+    },
+    fulfill:async()=>{calls.push('fulfill')},
+    abort:async()=>{calls.push('abort')},
+  })
+  assert.deepEqual(calls,expected)
+}
+await checkFencedRequest({url:restaurantPage,document:true},['fetch','fulfill'])
+await checkFencedRequest({url:restaurantPage,document:true,status:302},['fetch','abort'])
+await checkFencedRequest({url:'https://bookings.example.test/manage/fixture',document:true},['abort'])
+await checkFencedRequest({url:'https://bookings.example.test/api/manage/fixture'},['abort'])
+await checkFencedRequest({url:restaurantPage+'?view=other',document:true},['abort'])
+await checkFencedRequest({url:'https://assets.example.test/styles.css'},['fetch','fulfill'])
+await checkFencedRequest({url:'https://assets.example.test/styles.css',status:307},['fetch','abort'])
+await checkFencedRequest({url:restaurantPage,method:'POST'},['abort'])
+assert.ok(computer.indexOf('await installPublicReservationReadRoutes(context')<computer.indexOf('await page.goto(payload.url'))
+assert.match(computer,/if\(!reservationPublicRead\)managed=await ensureManagedBrowser/)
+assert.match(computer,/serviceWorkers:'block',acceptDownloads:false/)
 console.log('agent secure browser verification passed')

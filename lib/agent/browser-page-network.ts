@@ -1,5 +1,47 @@
 import { browserTargetUrl } from './sentinel'
 
+// Embedded in the isolated availability-only browser. Fetch each request
+// without redirects because Playwright route handlers cannot cover every hop of
+// a continued redirect chain.
+export const PUBLIC_RESERVATION_READ_ROUTES=String.raw`
+async function installPublicReservationReadRoutes(context, entryUrl, hosts) {
+  const entry = new URL(entryUrl);
+  const path = (url) => url.pathname.replace(/\/$/, '');
+  const privatePath = (url) => {
+    try {
+      return /(?:^|[\\/])(?:manage|account|login|sign-in|signin|checkout|confirmation|payments?|cancel|reschedule)(?:[\\/.;_-]|$)/i.test(decodeURIComponent(url.pathname));
+    } catch {
+      return true;
+    }
+  };
+  const allowed = (url) => url.protocol === 'https:' && !url.port && !url.username && !url.password &&
+    !privatePath(url) && hosts.some(host => host.startsWith('*.') ? url.hostname.endsWith(host.slice(1)) : url.hostname === host);
+  if (!allowed(entry)) throw Error('restaurant_public_read_scope_invalid');
+  await context.routeWebSocket('**/*', socket => socket.close());
+  await context.route('**/*', async route => {
+    const request = route.request();
+    try {
+      const url = new URL(request.url());
+      const navigation = request.isNavigationRequest() || request.resourceType() === 'document';
+      if (!allowed(url) || !['GET','HEAD'].includes(request.method()) ||
+        (navigation && (url.origin !== entry.origin || path(url) !== path(entry) || url.search !== entry.search))) {
+        await route.abort();
+        return;
+      }
+      const response = await route.fetch({maxRedirects:0, timeout:10000});
+      try {
+        if (response.status() >= 300 && response.status() < 400) await route.abort();
+        else await route.fulfill({response});
+      } finally {
+        await response.dispose();
+      }
+    } catch {
+      await route.abort().catch(() => {});
+    }
+  });
+}
+`
+
 // 2 Oct live Instamart journey: its cloud page stayed blank while the same URL
 // rendered locally. These script hosts were observed in the public page DOM.
 // Keep the list explicit; page-supplied URLs must not expand browser authority.
