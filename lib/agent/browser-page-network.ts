@@ -1,5 +1,7 @@
 import { browserTargetUrl } from './sentinel'
 
+export type PublicReservationReadScope={entryUrl:string;hosts:string[]}
+
 // Embedded in the isolated availability-only browser. Fetch each request
 // without redirects because Playwright route handlers cannot cover every hop of
 // a continued redirect chain.

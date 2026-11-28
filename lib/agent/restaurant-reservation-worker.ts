@@ -69,6 +69,16 @@ function reserveXVenueLabel(value:unknown){
     .replace(/['’]/g,'').replace(/[^\p{L}\p{N}]+/gu,' ')
     .replace(/\b(?:the|and)\b/g,' ').replace(/\s+/g,' ').trim()
 }
+// ReserveX names this verified public venue "Chins Bar & Kitchen, Plot Number 25"
+// and lists its Lavelle Road address. The adjacent coffee outlet is distinct.
+const CHINS_LAVELLE_RESERVEX_PATH='/r/0186b7ac-6775-4e1c-9193-eed9f1137077'
+function reserveXVenueMatches(approvedVenue:string,receiptVenue:string,approvedUrl:string){
+  if(!approvedVenue)return false
+  if(receiptVenue===approvedVenue)return true
+  return new URL(approvedUrl).pathname.replace(/\/$/,'')===CHINS_LAVELLE_RESERVEX_PATH
+    && ['chins bar coffee lavelle road','chins bar coffee kitchen lavelle road','chins bar kitchen lavelle road','chins bar kitchen plot number 25'].includes(approvedVenue)
+    && ['chins bar kitchen plot number 25','chins bar kitchen lavelle road'].includes(receiptVenue)
+}
 function reserveXReceipt(result:any,payload:any){
   if(result?.status!=='completed'||!hasSubmit(result)||!reserveXBookingUrl(payload?.reservationUrl))return null
   const submissions=result.actions.filter((a:any)=>(a?.kind==='submit'||a?.consequential===true)&&a?.status!=='skipped')
@@ -99,7 +109,7 @@ function reserveXReceipt(result:any,payload:any){
     .replace(/^\s*(?:ReserveX\s*[|·:!-]?\s*)?/i,'')
     .replace(/^(?:(?:booking|reservation)\s+(?:(?:is|was|has been)\s+)?(?:confirmed|completed|successful)|status\s*:\s*(?:confirmed|completed)|successfully\s+(?:booked|confirmed))[\s.!|·:-]*/i,'')
     .replace(/^(?:restaurant|venue)\s*:\s*/i,'')
-  if(!approvedVenue||reserveXVenueLabel(receiptVenue)!==approvedVenue)return null
+  if(!reserveXVenueMatches(approvedVenue,reserveXVenueLabel(receiptVenue),payload.reservationUrl))return null
   // A capability URL can grant access to rescheduling/cancellation. Retain
   // only the public approved venue URL and verified non-secret receipt fields.
   return {provider:'ReserveX',date:dates[0],time:clock,partySize:guests[0],sourceUrl:String(payload.reservationUrl)}

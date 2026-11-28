@@ -159,6 +159,19 @@ await check('ReserveX exact approved receipt completes once and only public URL 
  try{await worker.processOne(original)}catch{}
  assert.equal(providerCalls,1)
 })
+for(const [label,url,venue,status] of [
+ ['verified Lavelle Road alias','https://reservex.explorex.co.in/r/0186b7ac-6775-4e1c-9193-eed9f1137077','Chins Bar & Kitchen, Plot Number 25','completed'],
+ ['alias on a different public venue',reserveXPublic,'Chins Bar & Kitchen, Plot Number 25','outcome_unknown'],
+ ['alias without branch evidence','https://reservex.explorex.co.in/r/0186b7ac-6775-4e1c-9193-eed9f1137077','Chins Bar & Kitchen','outcome_unknown'],
+] as const)await check('ReserveX '+label,async()=>{
+ reserveXFixture()
+ Object.assign(rows.life_event_actions.payload_json,{restaurant:'Chins bar and coffee Lavelle road',reservationUrl:url})
+ providerResult.pageText=receiptPage.replace('Synthetic Bar & Kitchen Indiranagar',venue)
+ rebindCurrent()
+ const result=await worker.processOne(structuredClone(rows.life_event_actions))
+ assert.equal(result.status,status)
+ assert.equal(providerCalls,1)
+})
 for(const [label,change] of [
  ['wrong party',(r:any)=>{r.pageText=receiptPage.replace('Guests: 3','Guests: 2')}],
  ['wrong day',(r:any)=>{r.pageText=receiptPage.replace('2026-10-24','2026-10-25')}],

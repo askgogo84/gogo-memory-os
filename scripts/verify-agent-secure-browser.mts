@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { redactBrowserSensitiveText } from '../lib/agent/secure-browser-redaction'
 import { PUBLIC_RESERVATION_READ_ROUTES } from '../lib/agent/browser-page-network'
+import { COMMERCE_BROWSER_DAEMON } from '../lib/agent/persistent-commerce-browser'
 
 const computer=readFileSync(new URL('../lib/agent/secure-computer.ts',import.meta.url),'utf8')
 const ticket=readFileSync(new URL('../lib/agent/secure-ticket-reader.ts',import.meta.url),'utf8')
@@ -206,7 +207,10 @@ await checkFencedRequest({url:restaurantPage+'?view=other',document:true},['abor
 await checkFencedRequest({url:'https://assets.example.test/styles.css'},['fetch','fulfill'])
 await checkFencedRequest({url:'https://assets.example.test/styles.css',status:307},['fetch','abort'])
 await checkFencedRequest({url:restaurantPage,method:'POST'},['abort'])
-assert.ok(computer.indexOf('await installPublicReservationReadRoutes(context')<computer.indexOf('await page.goto(payload.url'))
+assert.ok(COMMERCE_BROWSER_DAEMON.indexOf('if(scope)await installPublicReservationReadRoutes(context')<
+  COMMERCE_BROWSER_DAEMON.indexOf('/commerce-browser-config'))
 assert.match(computer,/if\(!reservationPublicRead\)managed=await ensureManagedBrowser/)
-assert.match(computer,/serviceWorkers:'block',acceptDownloads:false/)
+assert.match(COMMERCE_BROWSER_DAEMON,/serviceWorkers:'block',acceptDownloads:false/)
+assert.match(computer,/ensurePersistentCommerceBrowser\(sandbox,targetUrl,reservationPublicRead\)/)
+assert.match(computer,/reusePage:params.keepAlive===true\|\|Boolean\(first.managed\)\|\|Boolean\(reservationPublicRead\)/)
 console.log('agent secure browser verification passed')

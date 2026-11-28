@@ -10,7 +10,7 @@ import { blockedHostsLogLine } from './browser-blocked-hosts'
 import { completeAgentPlanPrompt, completeVisionPrompt } from './planner-provider'
 import { Sandbox } from '@vercel/sandbox'
 import { resolveBrowserProxy, proxyAllowlistHost } from './browser-proxy'
-import { browserPageAllowlist, PUBLIC_RESERVATION_READ_ROUTES } from './browser-page-network'
+import { browserPageAllowlist, type PublicReservationReadScope } from './browser-page-network'
 import { browserTargetUrl } from './sentinel'
 import {BROWSER_PAGE_READINESS} from './browser-page-readiness'
 import { redactBrowserSensitiveText } from './secure-browser-redaction'
@@ -712,7 +712,6 @@ const FIELD_OF_JS=String.raw`
 `
 const BROWSER_SCRIPT=String.raw`
 ${BROWSER_PAGE_READINESS}
-${PUBLIC_RESERVATION_READ_ROUTES}
 const { chromium } = require('playwright');
 const encoded = process.argv[2];
 if (!encoded) throw new Error('missing_secure_browser_payload');
@@ -1301,10 +1300,8 @@ async function instagramPublicRead(page,url,navTimeout){
   const __env=(process&&process.env)||{};
   const __proxyServer=(__env.GOGO_BROWSER_PROXY_URL||'').trim();
   const __proxy=__proxyServer?{server:__proxyServer,username:(__env.GOGO_BROWSER_PROXY_USERNAME||'').trim()||undefined,password:(__env.GOGO_BROWSER_PROXY_PASSWORD||'').trim()||undefined}:undefined;
-  const attached=__env.GOGO_BROWSER_CDP_URL||payload.keepAlive?await chromium.connectOverCDP(__env.GOGO_BROWSER_CDP_URL||'${COMMERCE_CDP_URL}').catch(()=>{throw Error('browser_connection_failed')}):null;
-  if(payload.reservationPublicRead&&attached)throw Error('restaurant_public_read_requires_isolated_browser');
-  const context=attached?attached.contexts()[0]:await chromium.launchPersistentContext(payload.reservationPublicRead?'':profile,{headless:true,viewport:{width:1280,height:900},args:['--disable-http2'],...(__proxy?{proxy:__proxy}:{}),...(payload.reservationPublicRead?{serviceWorkers:'block',acceptDownloads:false}:{})});
-  if(payload.reservationPublicRead)await installPublicReservationReadRoutes(context,payload.reservationPublicRead.entryUrl,payload.reservationPublicRead.hosts);
+  const attached=__env.GOGO_BROWSER_CDP_URL||payload.keepAlive||payload.reservationPublicRead?await chromium.connectOverCDP(__env.GOGO_BROWSER_CDP_URL||'${COMMERCE_CDP_URL}').catch(()=>{throw Error('browser_connection_failed')}):null;
+  const context=attached?attached.contexts()[0]:await chromium.launchPersistentContext(profile,{headless:true,viewport:{width:1280,height:900},args:['--disable-http2'],...(__proxy?{proxy:__proxy}:{})});
   const page=context.pages()[0]||await context.newPage();
   const pageReadiness=observeBrowserPage(page);
   // Collect hostnames of requests the broker allowlist aborted (visibility for self-
@@ -1317,7 +1314,7 @@ async function instagramPublicRead(page,url,navTimeout){
     let reuse=false;
     // Managed action waves run under the same owner lock and retain dynamic DOM.
     // Cross-request commerce resume additionally requires the task marker below.
-    if(__env.GOGO_BROWSER_CDP_URL&&!payload.keepAlive&&payload.reusePage){if(!page.url().startsWith('http'))throw new Error('browser_live_session_expired');reuse=true;}
+    if((__env.GOGO_BROWSER_CDP_URL||payload.reservationPublicRead)&&!payload.keepAlive&&payload.reusePage){if(!page.url().startsWith('http'))throw new Error('browser_live_session_expired');reuse=true;}
     if(payload.keepAlive){
       const fs=require('fs');let active='';try{active=fs.readFileSync('${SANDBOX_WORKDIR}/commerce-active-task','utf8')}catch{}
       if(payload.reusePage){if(active!==payload.taskId||!page.url().startsWith('http'))throw new Error('browser_live_session_expired');reuse=true;}
@@ -1754,7 +1751,7 @@ export async function ensureBrowserSessionWindow(sandbox:any,keepAlive=false){
   if(remaining<window)await sandbox.extendTimeout(Math.ceil(window-remaining))
 }
 
-async function getComputer(userId:string,targetUrl:string,keepAlive=false,reservationPublicRead=false){
+async function getComputer(userId:string,targetUrl:string,keepAlive=false,reservationPublicRead?:PublicReservationReadScope){
   const canonicalUserId=await canonicalBrowserOwnerId(userId)
   const name=userSandboxName(reservationPublicRead?canonicalUserId+':restaurant-public-read':canonicalUserId)
   const sandbox=await Sandbox.getOrCreate({
@@ -1768,7 +1765,7 @@ async function getComputer(userId:string,targetUrl:string,keepAlive=false,reserv
   await ensureBrowserSessionWindow(sandbox,keepAlive)
   await ensureBrowserRuntime(sandbox,!reservationPublicRead&&managedBrowserEnabled()?{'*.browserbase.com':[]}: {})
   if(!reservationPublicRead)managed=await ensureManagedBrowser(sandbox,name,targetUrl,keepAlive)
-  if(keepAlive&&!managed)await ensurePersistentCommerceBrowser(sandbox,targetUrl)
+  if(reservationPublicRead||keepAlive&&!managed)await ensurePersistentCommerceBrowser(sandbox,targetUrl,reservationPublicRead)
   await sandbox.writeFiles([
     {path:`${SANDBOX_WORKDIR}/gogo-browser.js`,content:Buffer.from(BROWSER_SCRIPT)},
     {path:`${SANDBOX_WORKDIR}/gogo-vault-login.js`,content:Buffer.from(VAULT_LOGIN_SCRIPT)},
@@ -1879,10 +1876,10 @@ async function attemptVaultCode(params:{sandbox:any;url:string;code:string;manag
   return JSON.parse(lines[lines.length-1])
 }
 
-async function inspect(userId:string,url:string,keepAlive=false,taskId='',reusePage=false,readDeadline?:number,reservationPublicRead?:{entryUrl:string;hosts:string[]}){
-  const {sandbox,name,releaseOwnerLock,managed}=await getComputer(userId,url,keepAlive,Boolean(reservationPublicRead))
+async function inspect(userId:string,url:string,keepAlive=false,taskId='',reusePage=false,readDeadline?:number,reservationPublicRead?:PublicReservationReadScope){
+  const {sandbox,name,releaseOwnerLock,managed}=await getComputer(userId,url,keepAlive,reservationPublicRead)
   try{
-  const payload=Buffer.from(JSON.stringify({url,mode:'read',actions:[],keepAlive,taskId,reusePage,readDeadline,reservationPublicRead})).toString('base64')
+  const payload=Buffer.from(JSON.stringify({url,mode:'read',actions:[],keepAlive,taskId,reusePage,readDeadline,reservationPublicRead:Boolean(reservationPublicRead)})).toString('base64')
   const result=await sandbox.runCommand({cmd:'bash',args:['-lc',`cd ${SANDBOX_WORKDIR} && node gogo-browser.js "$1"`,'--',payload],env:{...browserProxyEnv(url),...managed?.env}} as any)
   if(result.exitCode===124&&readDeadline!==undefined)throw new Error('browser_read_deadline')
   if(result.exitCode!==0)throw new Error(`secure_browser_read_failed:${safeText(await result.stderr(),700)}`)
@@ -3156,7 +3153,7 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
       const currentUrl=String(page.url||target.toString())
       const {allow}=first.managed||allowedHosts(reservationPublicRead?.entryUrl||currentUrl);await first.sandbox.updateNetworkPolicy({allow} as any)
       const plannedAdvance=providerBooking?actions.map(a=>advanceKey(a)):[]
-      const payload=Buffer.from(JSON.stringify({url:currentUrl,mode:params.mode,actions,readDeadline,reservationPublicRead,googleDiningDiscovery:Boolean(params.googleDiningDiscovery),bookingFlow:providerBooking,bookingTarget:providerBooking?bookingTarget:null,screenshot:providerBooking&&visionEnabled,loginFirst:Boolean(loginFirst),advancePressed:providerBooking?[...bookingAdvancePressed]:[],rehearsal:providerBooking&&params.rehearsal===true,confirmationPattern:approvedOperation?operationPatterns[approvedOperation]:null,keepAlive:params.keepAlive,taskId:params.sessionTaskId,reusePage:params.keepAlive===true||Boolean(first.managed)})).toString('base64')
+      const payload=Buffer.from(JSON.stringify({url:currentUrl,mode:params.mode,actions,readDeadline,reservationPublicRead:Boolean(reservationPublicRead),googleDiningDiscovery:Boolean(params.googleDiningDiscovery),bookingFlow:providerBooking,bookingTarget:providerBooking?bookingTarget:null,screenshot:providerBooking&&visionEnabled,loginFirst:Boolean(loginFirst),advancePressed:providerBooking?[...bookingAdvancePressed]:[],rehearsal:providerBooking&&params.rehearsal===true,confirmationPattern:approvedOperation?operationPatterns[approvedOperation]:null,keepAlive:params.keepAlive,taskId:params.sessionTaskId,reusePage:params.keepAlive===true||Boolean(first.managed)||Boolean(reservationPublicRead)})).toString('base64')
       if(readDeadline!==undefined&&Date.now()>=readDeadline)throw new Error('browser_read_deadline')
       // A sign-up's new-password field: write the generated password as a pending Vault record
       // BEFORE anything is submitted. If that record cannot be written, nothing is submitted.
@@ -3360,7 +3357,7 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
       :signupVault==='pending'?' The new password is held securely as pending; Gogo could not save it to your Vault yet.':''
     const executionSummary=(accountExists?executionEvidence!.slice(ACCOUNT_EXISTS_PREFIX.length):executionEvidence!)+signupNote
     if(params.mode==='draft'&&(!draftReady||page.draftVerified!==true||draftObjectiveCovered(params.objective,page,draftActions)===false))throw new Error('browser_objective_unverified')
-    if(!params.keepAlive){await releaseManagedOnce();await first.sandbox.stop().catch(()=>{})}
+    if(!params.keepAlive&&!params.reservationPublicRead){await releaseManagedOnce();await first.sandbox.stop().catch(()=>{})}
     if(params.googleDiningDiscovery&&diningObservation)return {status:'completed',url:params.url,sourceUrl:params.url,title:'Google Maps dining options',summary:readAnswer||'',pageText:'',forms:[],actions:normalizeActionLog(actionLog).map(a=>({...a,detail:''})),sandboxName:first.name,googleDining:diningObservation}
     const prepared=params.mode==='draft'
     const fareBasisLabel=googleFlightReadProgress(page)
@@ -3374,7 +3371,7 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
       ...(page.flightEvidence?{flightEvidence:{...page.flightEvidence,...(fareBasisLabel?{fareBasisLabel:safeText(fareBasisLabel,120)}:{})}}:{}),
     }
   } catch (error:any) {
-    if(!params.keepAlive){await releaseManagedOnce();await activeSandbox?.stop().catch(()=>{})}
+    if(!params.keepAlive&&!params.reservationPublicRead){await releaseManagedOnce();await activeSandbox?.stop().catch(()=>{})}
     const safeError=params.googleDiningDiscovery?'google_dining_read_failed':safeText(error?.message||error,1000)
     console.error('SECURE_BROWSER_FAILED:',safeError)
     const browserSubmitted=runActionLog.some(a=>a?.kind==='submit'&&a?.status==='done')
@@ -3387,6 +3384,7 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
     // (persistent commerce / human takeover) sessions are released by their own
     // teardown and the orphan sweep. releaseManagedOnce is idempotent.
     if(!params.keepAlive)await releaseManagedOnce()
+    if(params.reservationPublicRead)await activeSandbox?.stop().catch(()=>{})
     await releaseOwnerLock?.()
     // A generated password that was not resolved stays pending (never discarded on a guess).
     if(signup&&!signupVault)console.error('SIGNUP_PENDING_UNRESOLVED:',JSON.stringify({pendingId:signup.pendingId}))
