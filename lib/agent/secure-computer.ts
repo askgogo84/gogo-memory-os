@@ -2628,7 +2628,7 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
     const reserveXRedirect=():SecureBrowserResult|null=>{
       if(!params.restaurantReservationExecution)return null
       try{if(!/^(?:www\.)?reservex\.explorex\.co\.in\.*$/i.test(new URL(String(page.url)).hostname))return null}catch{return null}
-      return {status:'blocked',url:'https://reservex.explorex.co.in/',originalUrl:params.url,title:'ReserveX',summary:'The approved provider redirected to ReserveX. Review this reservation directly with the restaurant.',pageText:'',forms:[],actions:normalizeActionLog(actionLog),sandboxName:first.name,blockReason:'restaurant_reservex_direct'}
+      return {status:'blocked',url:'https://reservex.explorex.co.in/',originalUrl:params.url,title:'ReserveX',summary:'The approved provider redirected to ReserveX. Review this reservation directly with the restaurant.',pageText:'',forms:[],actions:normalizeActionLog(actionLog),sandboxName:first.name,blockReason:'provider_access_limited'}
     }
     for(let wave=0;wave<(params.mode==='read'?readWaves:params.mode==='execute'&&params.accountCreation===true?MAX_SIGNUP_PAGES:providerBooking?MAX_BOOKING_PAGES:1);wave++){
       const redirected=reserveXRedirect()
