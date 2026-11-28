@@ -54,6 +54,9 @@ function restaurantName(text:string){
   // "Book a table for 4 at Toit Indiranagar this Friday" -> "Toit Indiranagar" (live run 10 Oct read "table").
   const atName=raw.match(new RegExp('\\b(?:table|reservation|booking|seats?)\\b(?:\\s+for\\s+(?:a\\s+party\\s+of\\s+)?\\d{1,2}(?:\\s+(?:people|persons?|guests?|pax))?)?\\s+(?:at|in)\\s+(.+?)'+NAME_STOP,'i'))?.[1]
   if(atName&&!GENERIC_NAME.test(atName.trim())&&!temporalVenue(atName))return safe(atName,160)
+  const direct=raw.match(new RegExp('\\b(?:book|reserve)\\s+(.+?)'+NAME_STOP,'i'))?.[1]
+  const cleaned=direct?direct.replace(/^me\s+/i,'').replace(/^(?:a|an)\s+(?:table\s+at\s+)?/i,'').replace(/^table\s+at\s+/i,'').trim():''
+  if(cleaned&&!/^for\s+/i.test(cleaned)&&!GENERIC_NAME.test(cleaned)&&!temporalVenue(cleaned))return safe(cleaned,160)
   // 20 Oct live: "Book a table for 2 Saturday 8pm at District 6 near Orion mall" asked "Which restaurant?":
   // the date and time sat between "table for 2" and "at <venue>". A reservation ask whose venue follows a
   // later "at <Name>" (not "at 8pm") keeps the name, without the "near …" landmark.
@@ -64,9 +67,6 @@ function restaurantName(text:string){
       if(later&&!GENERIC_NAME.test(later.trim())&&!temporalVenue(later))return safe(later,160)
     }
   }
-  const direct=raw.match(new RegExp('\\b(?:book|reserve)\\s+(.+?)'+NAME_STOP,'i'))?.[1]
-  const cleaned=direct?direct.replace(/^(?:a|an)\s+(?:table\s+at\s+)?/i,'').replace(/^table\s+at\s+/i,'').trim():''
-  if(cleaned&&!GENERIC_NAME.test(cleaned)&&!temporalVenue(cleaned))return safe(cleaned,160)
   return ''
 }
 
@@ -241,7 +241,10 @@ export function parseRestaurantAvailabilityIntent(raw:string):RestaurantReservat
   if(!lead.test(text)||!/\b(?:table|restaurant|pub|bar|cafe|café|bistro|kitchen|dining|dinner|lunch|brunch|noodle)\b/i.test(text)||/\b(?:doctor|dentist|clinic|hospital|salon|spa|flight|hotel|train|bus|movie|concert|ticket)\b/i.test(text))return null
   // Reuse the existing venue extractor, not the booking authorization parser.
   const shaped=text.replace(/^(?:please\s+)?(?:check|look\s+up|find)\s+(?:(?:live|table|restaurant)\s+)*availability/i,'Book a table')
-  const window=preferredWindow(text),date=explicitDate(text)
+  // Availability reads are anchored in Asia/Kolkata. An explicit local clock
+  // suffix says the same thing; other zone offsets or competing clocks still pause.
+  const fixedClock=text.replace(/(\b\d{1,2}(?::\d{2})?\s*(?:am|pm)|\b(?:[01]\d|2[0-3]):[0-5]\d)\s+(?:IST|Asia\/Kolkata)\b/gi,'$1')
+  const window=preferredWindow(fixedClock),date=explicitDate(text)
   return{restaurant:restaurantName(shaped),partySize:partySize(text),preferredStart:window.start,preferredEnd:window.end,timeClarificationNeeded:window.clarify,requestedDate:date??'',...(date===null?{dateClarificationNeeded:true}:{}),nextAvailable:false,sourceUrl:firstUrl(text),availabilityOnly:true}
 }
 export function isRestaurantAvailabilityRequest(raw:string){return parseRestaurantAvailabilityIntent(raw)!==null}

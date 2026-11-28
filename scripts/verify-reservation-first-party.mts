@@ -145,6 +145,9 @@ await check('time-first exact incident and lowercase venue retain party, date an
     assert.equal(parsed.preferredStart,'19:00')
     assert.equal(parsed.preferredEnd,'21:00')
   }
+  const seating=h.mod.parseRestaurantReservationIntent('Book Naru Noodle Bar for 2 tomorrow at the patio at 8pm')
+  assert.equal(seating.restaurant,'Naru Noodle Bar')
+  assert.equal(seating.preferredStart,'20:00')
   assert.equal(h.mod.parseRestaurantReservationIntent('Book a table for 3 at the next available slot between 7 PM and 9 PM.').restaurant,'')
   for(const phrase of ['the next available slot','the first available slot','the earliest open slot','any available time']){
     const parsed=h.mod.parseRestaurantReservationIntent('Book a table for 2 at '+phrase+' at Toit Indiranagar')
@@ -333,7 +336,7 @@ await check('1522 availability uses the exact ReserveGo outlet and returns live 
       assert.equal(init?.redirect,'error')
       return Response.json({code:'SUCCESS',outlet:{_id:id,name:'1522 The Pub - Malleshwaram',timezone:'Asia/Kolkata',active:true,deleted:false}})
     },reserveGoSlots:async(outlet,date)=>{reads++;assert.equal(outlet,id);assert.equal(date,'2026-10-20');return {slots:['21:00'],feeSlots:[]}}})
-  const result=await h.mod.tryRunRestaurantReservation({actor,surface:'whatsapp',text:AVAILABILITY_REQUEST})
+  const result=await h.mod.tryRunRestaurantReservation({actor,surface:'whatsapp',text:AVAILABILITY_REQUEST.replace('9 pm','9 pm IST')})
   assert.equal(reads,1)
   assert.match(result.text,/ReserveGo shows 9pm on 2026-10-20 \(IST\) for 1522 The Pub - Malleshwaram/)
   assert.match(result.text,/Check the table for 2 guests/)
