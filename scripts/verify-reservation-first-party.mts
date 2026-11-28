@@ -649,6 +649,31 @@ await check('a replacement slot cannot create another objective after earlier un
   assert.equal(db.tables.agent_approvals.length,1)
   assert.equal(db.tables.life_events.length,1)
 })
+await check('a definitively unsubmitted unavailable attempt can get a fresh approval on the same task',async()=>{
+  for(const proven of [true,false]){
+    const db=reservationDb()
+    const first=await prepareToitRoute(db,false)
+    assert.equal(first.result.status,'waiting_approval')
+    const prior=db.tables.agent_runs.find(r=>r.metadata_json?.plan_type==='restaurant_reservation_release')!
+    prior.status='failed';prior.error='restaurant_reservation_no_availability'
+    db.tables.agent_approvals[0].status='expired'
+    const action=db.tables.life_event_actions[0]
+    action.status='blocked'
+    if(proven)action.payload_json.unsubmittedRunId=prior.id
+    const retry=await prepareToitRoute(db,false)
+    assert.equal(retry.result.status,proven?'waiting_approval':'paused')
+    assert.equal(db.tables.agent_approvals.length,proven?2:1)
+    assert.equal(db.tables.agent_approvals[0].status,'expired')
+    assert.equal(db.tables.life_events.length,1)
+  }
+})
+await check('ReserveX recognizes a labeled selected guest count from the provider page',async()=>{
+  const h=loadReservation({search:q=>/official restaurant reserve a table/.test(q)?[CHINS_PUBLIC]:[],
+    browser:async p=>({status:'completed',url:p.url,title:'Chins Bar & Kitchen',pageText:'Selected date: 2026-10-19. Selected guests: 3. Available slots: 8:00 PM.',summary:'',actions:[]})})
+  const out=await h.mod.tryRunRestaurantReservation({actor,surface:'whatsapp',text:CHINS_REQUEST})
+  assert.match(String(out?.text),/name/i)
+  assert.equal(h.db.tables.agent_approvals?.length||0,0)
+})
 await check('new booking objective key is provider-independent, while approval remains provider-bound',async()=>{
   const a=reservationDb(),b=reservationDb()
   const one=await prepareToitRoute(a,false)

@@ -65,6 +65,16 @@ await check('verified confirmation with durable writes completes the same missio
  assert.equal(response.status,'completed');assert.equal(providerCalls,1);assert.equal(rows.agent_runs.status,'completed');assert.equal(rows.agent_approvals.status,'executed')
  assert.equal(rows.life_event_actions.payload_json.providerConfirmationVerified,true);assert.equal(calendarCalls,1);assert.equal(notifications.filter(t=>t.startsWith('✅')).length,1)
 })
+await check('only a complete observed no-submit result records an unsubmitted sold-out attempt',async()=>{
+ for(const actions of [[],[{kind:'submit',status:'failed'}]]){
+  reset()
+  providerResult={...result,pageText:'Sold out. No availability.',actions}
+  const response=await worker.processOne(structuredClone(rows.life_event_actions))
+  assert.equal(response.status,actions.length?'outcome_unknown':'failed')
+  assert.equal(rows.life_event_actions.payload_json.unsubmittedRunId,actions.length?null:'run')
+  assert.equal(providerCalls,1)
+ }
+})
 for(const mode of ['error','zero','throw']as const)for(const table of ['agent_runs','life_event_actions','life_events','agent_approvals'])await check(table+' '+mode+' completion fault cannot report success or repeat provider submission',async()=>{
  reset();faultTable=table;faultMode=mode;const original=structuredClone(rows.life_event_actions)
  let response:any;try{response=await worker.processOne(original)}catch{}

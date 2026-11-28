@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import { redactBrowserSensitiveText } from '../lib/agent/secure-browser-redaction'
-import { PUBLIC_RESERVATION_READ_ROUTES } from '../lib/agent/browser-page-network'
+import { browserPageAllowlist, PUBLIC_RESERVATION_READ_ROUTES, RESERVEX_PUBLIC_DATA_HOST, reservationPublicReadScope } from '../lib/agent/browser-page-network'
 import { COMMERCE_BROWSER_DAEMON } from '../lib/agent/persistent-commerce-browser'
 
 const computer=readFileSync(new URL('../lib/agent/secure-computer.ts',import.meta.url),'utf8')
@@ -207,6 +207,24 @@ await checkFencedRequest({url:restaurantPage+'?view=other',document:true},['abor
 await checkFencedRequest({url:'https://assets.example.test/styles.css'},['fetch','fulfill'])
 await checkFencedRequest({url:'https://assets.example.test/styles.css',status:307},['fetch','abort'])
 await checkFencedRequest({url:restaurantPage,method:'POST'},['abort'])
+const venueId='00000000-0000-0000-0000-000000000001'
+const reserveXEntry='https://reservex.explorex.co.in/r/'+venueId
+const scope=reservationPublicReadScope(reserveXEntry)
+assert.ok(scope.hosts.includes(RESERVEX_PUBLIC_DATA_HOST))
+assert.ok(!(RESERVEX_PUBLIC_DATA_HOST in browserPageAllowlist(reserveXEntry)))
+await installReservationFence({
+  route:async(_pattern:string,handler:typeof handleRequest)=>{handleRequest=handler},
+  routeWebSocket:async()=>{},
+},scope.entryUrl,scope.hosts)
+const reserveXData='https://'+RESERVEX_PUBLIC_DATA_HOST+'/rest/v1/'
+const scopedService=reserveXData+'service_periods?select=*&restaurant_id=eq.'+venueId
+await checkFencedRequest({url:scopedService},['fetch','fulfill'])
+await checkFencedRequest({url:scopedService,document:true},['abort'])
+await checkFencedRequest({url:scopedService,status:301},['fetch','abort'])
+await checkFencedRequest({url:scopedService.replace(/0001$/,'0002')},['abort'])
+await checkFencedRequest({url:scopedService+'&or=(restaurant_id.is.null)'},['abort'])
+await checkFencedRequest({url:scopedService.replace('service_periods','reservations')},['abort'])
+await checkFencedRequest({url:scopedService,method:'POST'},['abort'])
 assert.ok(COMMERCE_BROWSER_DAEMON.indexOf('if(scope)await installPublicReservationReadRoutes(context')<
   COMMERCE_BROWSER_DAEMON.indexOf('/commerce-browser-config'))
 assert.match(computer,/if\(!reservationPublicRead\)managed=await ensureManagedBrowser/)

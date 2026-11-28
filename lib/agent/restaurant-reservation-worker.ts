@@ -153,12 +153,12 @@ async function notify(actor:AgentActor,message:string){
   await sendWhatsAppMessage(actor.whatsappId,message).catch((err:any)=>console.error('RESTAURANT_RESERVATION_WHATSAPP_FAILED:',err?.message||err))
 }
 
-async function failSafe(params:{action:any;event:any;runId:string;approvalId:string;status:'failed'|'paused'|'outcome_unknown';summary:string;error:string;actionStatus?:'blocked'|'ready';expireApproval?:boolean;actor:AgentActor}){
+async function failSafe(params:{action:any;event:any;runId:string;approvalId:string;status:'failed'|'paused'|'outcome_unknown';summary:string;error:string;actionStatus?:'blocked'|'ready';expireApproval?:boolean;unsubmitted?:boolean;actor:AgentActor}){
   const now=new Date().toISOString(),tg=String(params.actor.legacyTelegramId)
   const actionStatus=params.actionStatus||'blocked'
   const updates:any[]=[
     supabaseAdmin.from('agent_runs').update({status:params.status,summary:params.summary,error:params.error,updated_at:now,completed_at:params.status==='failed'?now:null}).eq('id',params.runId).eq('telegram_id',tg).in('status',['queued','waiting_approval','running','paused']),
-    supabaseAdmin.from('life_event_actions').update({status:actionStatus,payload_json:{...(params.action.payload_json||{}),blockedReason:params.error,updatedAt:now},updated_at:now}).eq('id',params.action.id).eq('telegram_id',tg),
+    supabaseAdmin.from('life_event_actions').update({status:actionStatus,payload_json:{...(params.action.payload_json||{}),blockedReason:params.error,unsubmittedRunId:params.unsubmitted?params.runId:null,updatedAt:now},updated_at:now}).eq('id',params.action.id).eq('telegram_id',tg),
     supabaseAdmin.from('life_events').update({lifecycle_state:'needs_attention',updated_at:now}).eq('id',params.event.id).eq('telegram_id',tg),
   ]
   if(params.expireApproval)updates.push(supabaseAdmin.from('agent_approvals').update({status:'expired',resolved_at:now,resolution_note:params.error}).eq('id',params.approvalId).eq('telegram_id',tg).eq('status','approved'))
@@ -292,8 +292,8 @@ export async function processOne(action:any,reconciledResult?:Awaited<ReturnType
   // browser did not receive its response. Do not claim no booking or hand over
   // a second booking link when the first submission may already have succeeded.
   const possibleSubmit=Array.isArray(result?.actions)&&result.actions.some((a:any)=>(a?.kind==='submit'||a?.consequential===true)&&a?.status!=='skipped')
-  if(isReserveX&&(unboundReserveX||(possibleSubmit&&(result.status!=='completed'||!hasSubmit(result))))){
-    const summary='The ReserveX submission may have reached the provider, but its outcome is not verified. I will not submit again or switch booking routes. Reconcile this same reservation before trying again.'
+  if(unboundReserveX||(possibleSubmit&&(result.status!=='completed'||!hasSubmit(result)))){
+    const summary='The submission may have reached the provider, but its outcome is not verified. I will not submit again or switch booking routes. Reconcile this same reservation before trying again.'
     await failSafe({action,event,runId,approvalId,status:'outcome_unknown',summary,error:'restaurant_reservation_confirmation_unknown',actor})
     await notify(actor,summary)
     await activity(tg,runId,'restaurant_reservation_unknown',summary,{life_event_id:event.id,action_id:action.id})
@@ -344,7 +344,7 @@ export async function processOne(action:any,reconciledResult?:Awaited<ReturnType
     }
     const soldOut=noAvailability(result)
     const summary=soldOut?'No approved in-bounds table was available when the provider opened. Nothing was booked.':'Gogo could not find an approved in-bounds slot and made no booking.'
-    await failSafe({action,event,runId,approvalId,status:'failed',summary,error:soldOut?'restaurant_reservation_no_availability':'restaurant_reservation_not_submitted',expireApproval:true,actor})
+    await failSafe({action,event,runId,approvalId,status:'failed',summary,error:soldOut?'restaurant_reservation_no_availability':'restaurant_reservation_not_submitted',expireApproval:true,unsubmitted:soldOut&&Array.isArray(result.actions)&&!possibleSubmit,actor})
     await notify(actor,slotLink&&!soldOut?reservationUnfinishedReply(slotLink):`🍜 ${summary}`)
     await activity(tg,runId,'restaurant_reservation_not_booked',summary,{life_event_id:event.id,action_id:action.id})
     return{status:'failed' as const,runId}

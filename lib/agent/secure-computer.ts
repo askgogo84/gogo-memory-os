@@ -10,7 +10,7 @@ import { blockedHostsLogLine } from './browser-blocked-hosts'
 import { completeAgentPlanPrompt, completeVisionPrompt } from './planner-provider'
 import { Sandbox } from '@vercel/sandbox'
 import { resolveBrowserProxy, proxyAllowlistHost } from './browser-proxy'
-import { browserPageAllowlist, type PublicReservationReadScope } from './browser-page-network'
+import { browserPageAllowlist, reservationPublicReadScope, type PublicReservationReadScope } from './browser-page-network'
 import { browserTargetUrl } from './sentinel'
 import {BROWSER_PAGE_READINESS} from './browser-page-readiness'
 import { redactBrowserSensitiveText } from './secure-browser-redaction'
@@ -164,12 +164,13 @@ async function canonicalBrowserOwnerId(value:string|number){
   return data?.id?String(data.id):raw
 }
 
-function allowedHosts(url:string){
+function allowedHosts(url:string,publicRead?:PublicReservationReadScope){
   const u=browserTargetUrl(url)
   if(u.protocol!=='https:'&&u.protocol!=='http:')throw new Error('browser_url_not_http')
   const hostname=u.hostname.toLowerCase()
   if(!hostname||hostname==='localhost'||hostname.endsWith('.local'))throw new Error('browser_private_host_blocked')
   const allow=browserPageAllowlist(url)
+  for(const host of publicRead?.hosts||[])allow[host]??=[]
   // When this target egresses through a residential proxy, the sandbox firewall must
   // permit the tunnel to the proxy host as well as the provider host.
   if(resolveBrowserProxy(url)){
@@ -1771,7 +1772,7 @@ async function getComputer(userId:string,targetUrl:string,keepAlive=false,reserv
     {path:`${SANDBOX_WORKDIR}/gogo-vault-login.js`,content:Buffer.from(VAULT_LOGIN_SCRIPT)},
     {path:`${SANDBOX_WORKDIR}/gogo-vault-code.js`,content:Buffer.from(VAULT_CODE_SCRIPT)},
   ])
-  const {allow}=managed||allowedHosts(targetUrl)
+  const {allow}=managed||allowedHosts(targetUrl,reservationPublicRead)
   await sandbox.updateNetworkPolicy({allow} as any)
   return {sandbox,name,releaseOwnerLock,managed}
   }catch(error){if(!keepAlive){await managed?.release().catch(()=>{});await sandbox.stop().catch(()=>{})}await releaseOwnerLock();throw error}
@@ -2542,7 +2543,7 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
     const target=new URL(params.url)
     if(!['http:','https:'].includes(target.protocol))throw new Error('browser_url_not_http')
     if(params.keepAlive&&!params.sessionTaskId)throw new Error('persistent_browser_task_required')
-    const reservationPublicRead=params.reservationPublicRead?{entryUrl:target.toString(),hosts:Object.keys(browserPageAllowlist(target.toString()))}:undefined
+    const reservationPublicRead=params.reservationPublicRead?reservationPublicReadScope(target.toString()):undefined
     const first=await inspect(params.keepAlive?(params.keepAliveOwner||params.userId+':commerce'):params.userId,target.toString(),params.keepAlive,params.sessionTaskId,params.resumePage,readDeadline,reservationPublicRead)
     releaseOwnerLock=first.releaseOwnerLock
     activeSandbox=first.sandbox
@@ -3151,7 +3152,7 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
       draftReady=plan.draftReady
       draftActions=actions
       const currentUrl=String(page.url||target.toString())
-      const {allow}=first.managed||allowedHosts(reservationPublicRead?.entryUrl||currentUrl);await first.sandbox.updateNetworkPolicy({allow} as any)
+      const {allow}=first.managed||allowedHosts(reservationPublicRead?.entryUrl||currentUrl,reservationPublicRead);await first.sandbox.updateNetworkPolicy({allow} as any)
       const plannedAdvance=providerBooking?actions.map(a=>advanceKey(a)):[]
       const payload=Buffer.from(JSON.stringify({url:currentUrl,mode:params.mode,actions,readDeadline,reservationPublicRead:Boolean(reservationPublicRead),googleDiningDiscovery:Boolean(params.googleDiningDiscovery),bookingFlow:providerBooking,bookingTarget:providerBooking?bookingTarget:null,screenshot:providerBooking&&visionEnabled,loginFirst:Boolean(loginFirst),advancePressed:providerBooking?[...bookingAdvancePressed]:[],rehearsal:providerBooking&&params.rehearsal===true,confirmationPattern:approvedOperation?operationPatterns[approvedOperation]:null,keepAlive:params.keepAlive,taskId:params.sessionTaskId,reusePage:params.keepAlive===true||Boolean(first.managed)||Boolean(reservationPublicRead)})).toString('base64')
       if(readDeadline!==undefined&&Date.now()>=readDeadline)throw new Error('browser_read_deadline')

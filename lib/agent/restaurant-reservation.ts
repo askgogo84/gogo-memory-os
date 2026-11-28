@@ -717,12 +717,13 @@ async function replacementSlotBlocked(actor:AgentActor,intent:RestaurantReservat
   try{
     const matches=await matchingReservationEvents(actor,intent,true)
     if(!matches.length)return false
-    // Only an already paused, exact same-route context refresh can proceed.
+    // Only an exact same-route context refresh or definitively unsubmitted
+    // attempt can proceed to a fresh approval.
     if(matches.length!==1||!slotTime)return true
     const row=matches[0],prefs=row.preferences_json||{}
     if(row.metadata_json?.reservationConfirmed===true||row.metadata_json?.reservationUrl!==provider.url||prefs.preferredStart!==slotTime||prefs.preferredEnd!==slotTime||!row.dedupe_key)return true
     const existing=await existingMission(actor.legacyTelegramId,row.dedupe_key)
-    return !(existing?.run?.status==='paused'&&existing.run.error==='restaurant_context_review_required'&&existing.run.metadata_json?.providerConfirmationVerified!==true)
+    return !(existing?.unsubmitted||existing?.run?.status==='paused'&&existing.run.error==='restaurant_context_review_required'&&existing.run.metadata_json?.providerConfirmationVerified!==true)
   }catch{return true}
 }
 function reservationReconciliationReply(runId=''){
@@ -762,11 +763,20 @@ async function existingMission(tg:number,key:string){
   const{data,error}=await supabaseAdmin.from('life_events').select('id,metadata_json,next_action_at,lifecycle_state').eq('telegram_id',String(tg)).eq('dedupe_key',key).maybeSingle()
   if(error)throw new Error('restaurant_objective_event_unverified')
   if(!data?.id)return null
-  const{data:run,error:runError}=await supabaseAdmin.from('agent_runs').select('id,status,error,updated_at,metadata_json').eq('telegram_id',String(tg)).eq('metadata_json->>plan_type','restaurant_reservation_release').eq('metadata_json->>life_event_id',String(data.id)).in('status',['waiting_approval','queued','running','paused','outcome_unknown','completed']).order('started_at',{ascending:false}).limit(1).maybeSingle()
+  const runs=()=>supabaseAdmin.from('agent_runs').select('id,status,error,updated_at,metadata_json').eq('telegram_id',String(tg)).eq('metadata_json->>plan_type','restaurant_reservation_release').eq('metadata_json->>life_event_id',String(data.id))
+  const{data:active,error:runError}=await runs().in('status',['waiting_approval','queued','running','paused','outcome_unknown','completed']).order('started_at',{ascending:false}).limit(1).maybeSingle()
   if(runError)throw new Error('restaurant_objective_run_unverified')
+  const{data:run,error:failedError}=active?{data:active,error:null}:await runs().eq('status','failed').order('started_at',{ascending:false}).limit(1).maybeSingle()
+  if(failedError)throw new Error('restaurant_objective_run_unverified')
   const{data:approval,error:approvalError}=run?.id?await supabaseAdmin.from('agent_approvals').select('id,status').eq('run_id',String(run.id)).eq('telegram_id',String(tg)).eq('action_type','booking').order('requested_at',{ascending:false}).limit(1).maybeSingle():{data:null,error:null}
   if(approvalError)throw new Error('restaurant_objective_approval_unverified')
-  return{event:data,run:run||null,approval:approval||null}
+  let unsubmitted=false
+  if(run?.status==='failed'&&run.error==='restaurant_reservation_no_availability'&&run.metadata_json?.providerConfirmationVerified!==true&&approval?.status==='expired'&&run.metadata_json?.life_event_action_id){
+    const {data:action,error:actionError}=await supabaseAdmin.from('life_event_actions').select('id,status,payload_json').eq('telegram_id',String(tg)).eq('life_event_id',String(data.id)).eq('id',String(run.metadata_json.life_event_action_id)).maybeSingle()
+    if(actionError)throw new Error('restaurant_objective_action_unverified')
+    unsubmitted=action?.status==='blocked'&&action.payload_json?.unsubmittedRunId===run.id&&action.payload_json?.providerConfirmationVerified!==true
+  }
+  return{event:data,run:run||null,approval:approval||null,unsubmitted}
 }
 
 function reservationResearchHash(actor:AgentActor,text:string){
@@ -1178,7 +1188,7 @@ export async function tryRunRestaurantReservation(params:{actor:AgentActor;surfa
   const inspectProvider=(candidate:ReservationProvider,publicOnly=false)=>runSecureBrowser({
       userId:params.actor.userId,
       url:candidate.url,
-      mode:'read',readDeadline,...(publicOnly?{publicOnly:true}:{}),
+      mode:'read',readDeadline,...(publicReserveXVenue(candidate.url)?{publicOnly:true,reservationPublicRead:true}:publicOnly?{publicOnly:true}:{}),
       objective:slotMode?slotReadObjective(intent):`Read only the live reservation state and booking-release rules for ${intent.restaurant}. Determine whether bookings are open, sold out, or scheduled to open later. Capture any explicit next-open date and recurring release weekday/time. Do not sign in, fill personal details, reserve, submit, pay, or change anything.`,
     })
   try{
@@ -1210,8 +1220,10 @@ export async function tryRunRestaurantReservation(params:{actor:AgentActor;surfa
   if(slotMode&&!release.releaseAt){
     const evidence=`${inspected.summary||''}\n${inspected.pageText||''}`
     // Slots count only when the page shows the requested date: a widget left on today must not answer for tomorrow.
+    const pageText=String(inspected.pageText||'')
+    const observedParties=new Set(Array.from(pageText.matchAll(/\b(?:selected\s+)?(?:guests?|party(?:\s+size)?)\s*:\s*(\d{1,2})\b/gi),m=>Number(m[1])))
     const reserveXEvidence=publicReserveXVenue(provider.url)
-      ? new RegExp('\\b'+intent.partySize+'\\s+(?:guests?|people|pax)\\b','i').test(evidence)
+      ? (observedParties.size?observedParties.size===1&&observedParties.has(intent.partySize):new RegExp('\\b'+intent.partySize+'\\s+(?:guests?|people|pax)\\b','i').test(pageText))
         &&/\b(?:available|selectable|open)\s+(?:individual\s+)?(?:time\s+)?slots?\s*:/i.test(evidence)
       : true
     const slots=reserveXEvidence&&reservationSlotDateEvidence(evidence,intent.requestedDate)?extractReservationSlots(evidence):[]
@@ -1356,12 +1368,13 @@ async function prepareReservationApproval(ctx:ReservationApprovalContext){
   }catch{return reservationReconciliationReply()}
   if(existing&&(existing.event.metadata_json?.reservationUrl&&existing.event.metadata_json.reservationUrl!==provider.url))return reservationReconciliationReply(String(existing.run?.id||''))
   if(existing&&!existing.run)return reservationReconciliationReply()
+  if(existing?.run?.status==='failed'&&!existing.unsubmitted)return reservationReconciliationReply(String(existing.run.id||''))
   if(existing?.run?.status==='outcome_unknown'||/restaurant_(?:reservation_(?:outcome|confirmation)_unknown|confirmation_recording|reconciliation_pending)/.test(String(existing?.run?.error||'')))return reservationReconciliationReply(String(existing?.run?.id||''))
   if(existing?.event?.metadata_json?.reservationConfirmed===true||existing?.run?.metadata_json?.providerConfirmationVerified===true)return{runId:String(existing?.run?.id||''),status:'paused' as const,capability:'browser' as const,risk:'low' as const,handledBy:'restaurant-reservation' as const,text:'A provider confirmation is already recorded for this reservation. Do not book it again. Review that same task; specify a different dining date if you intend a separate reservation.'}
   const refreshInProgress=String(existing?.run?.error||'').startsWith('restaurant_context_refresh:')
   const refreshUpdated=Date.parse(String(existing?.run?.updated_at||''))
   const abandonedRefresh=refreshInProgress&&(!Number.isFinite(refreshUpdated)||refreshUpdated<=Date.now()-5*60_000)
-  const refreshing=Boolean(existing?.run?.id&&((existing.run.status==='paused'&&existing.run.error==='restaurant_context_review_required')||abandonedRefresh))
+  const refreshing=Boolean(existing?.run?.id&&(existing.unsubmitted||(existing.run.status==='paused'&&existing.run.error==='restaurant_context_review_required')||abandonedRefresh))
   if(refreshInProgress&&!abandonedRefresh)return{runId:String(existing!.run!.id),status:'paused' as const,capability:'browser' as const,risk:'low' as const,handledBy:'restaurant-reservation' as const,text:'This reservation context is being refreshed. No new booking attempt was made. Retry in five minutes if the refresh is interrupted.'}
   if(existing?.run?.id&&!refreshing){
     const status=String(existing.run.status)
