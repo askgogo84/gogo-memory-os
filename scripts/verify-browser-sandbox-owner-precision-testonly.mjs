@@ -61,7 +61,7 @@ await check('control','query error fails closed',async()=>{
 })
 await check('control','resolved owner names persistent browser sandbox',()=>{
   assert.match(src,/async function getComputer\(userId:string[\s\S]{0,250}canonicalBrowserOwnerId\(userId\)/)
-  assert.match(src,/const name=userSandboxName\(canonicalUserId\)/)
+  assert.match(src,/const name=userSandboxName\(reservationPublicRead\?canonicalUserId\+':restaurant-public-read':canonicalUserId\)/)
   assert.match(src,/Sandbox\.getOrCreate\(\{[\s\S]{0,300}persistent:true/)
 })
 

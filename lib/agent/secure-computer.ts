@@ -10,7 +10,7 @@ import { blockedHostsLogLine } from './browser-blocked-hosts'
 import { completeAgentPlanPrompt, completeVisionPrompt } from './planner-provider'
 import { Sandbox } from '@vercel/sandbox'
 import { resolveBrowserProxy, proxyAllowlistHost } from './browser-proxy'
-import { browserPageAllowlist } from './browser-page-network'
+import { browserPageAllowlist, reservationPublicReadScope, reserveXPublicVenueId, type PublicReservationReadScope } from './browser-page-network'
 import { browserTargetUrl } from './sentinel'
 import {BROWSER_PAGE_READINESS} from './browser-page-readiness'
 import { redactBrowserSensitiveText } from './secure-browser-redaction'
@@ -107,6 +107,7 @@ type BrowserAction =
   | { kind:'list_options'; field:string }
 
 export type SecureBrowserResult = {
+  googleDining?:{partners:string[];links:Array<{url:string;label:string}>;nativeReview:boolean}
   flightEvidence?:{searchControls:string[];resultLabels:string[];fareBasisLabel?:string}
   productEvidence?:{name:string;price:string}
   status:'completed'|'prepared'|'blocked'|'failed'
@@ -163,12 +164,13 @@ async function canonicalBrowserOwnerId(value:string|number){
   return data?.id?String(data.id):raw
 }
 
-function allowedHosts(url:string){
+function allowedHosts(url:string,publicRead?:PublicReservationReadScope){
   const u=browserTargetUrl(url)
   if(u.protocol!=='https:'&&u.protocol!=='http:')throw new Error('browser_url_not_http')
   const hostname=u.hostname.toLowerCase()
   if(!hostname||hostname==='localhost'||hostname.endsWith('.local'))throw new Error('browser_private_host_blocked')
   const allow=browserPageAllowlist(url)
+  for(const host of publicRead?.hosts||[])allow[host]??=[]
   // When this target egresses through a residential proxy, the sandbox firewall must
   // permit the tunnel to the proxy host as well as the provider host.
   if(resolveBrowserProxy(url)){
@@ -999,8 +1001,8 @@ async function isPublicSearchInput(page,selector){
       input.getAttribute('formaction')!==null||input.getAttribute('formmethod')!==null);
   });}catch{return false;}
 }
-async function isConsequentialControl(page,selector,onUnavailable,onContext){
-  try{const decision=await page.locator(selector).first().evaluate(el=>{
+async function isConsequentialControl(page,selector,onUnavailable,onContext,googleDiningDiscovery=false){
+  try{const decision=await page.locator(selector).first().evaluate((el,dining)=>{
     // The observed Google passenger dialog adjusts a public search filter.
     // Its launcher, Add/Remove adult and Done buttons have no type attribute. Scope the
     // exception to this exact HTTPS provider, search region and modal; generic
@@ -1036,6 +1038,14 @@ async function isConsequentialControl(page,selector,onUnavailable,onContext){
       |(/^(?:Add adult|Remove adult|Done|Cancel)$/.test(passengerLabel)?4096:0):undefined;
     const consequential=(()=>{
     if((guardContext&127)===127&&((guardContext&384)===384||(guardContext&7680)===7680))return false;
+    // A literal Reserve a table launcher on Google's public place/search UI
+    // opens the chooser. Never exempt Book/Confirm or anything inside a form.
+    if(dining===true&&/^https:\/\/(?:www\.)?google\.com\/maps(?:\/(?:place|search)(?:[/?]|$)|\/?$)/i.test(location.href)
+      &&/^Reserve a table$/i.test(passengerLabel)&&!el.disabled&&el.getAttribute('aria-disabled')!=='true'
+      &&!el.form&&!el.closest?.('form')&&el.getAttribute('formaction')===null&&el.getAttribute('formmethod')===null
+      &&(el.tagName==='BUTTON'||(el.tagName!=='A'&&el.getAttribute('role')==='button')||(el.tagName==='A'&&/^https:\/\/(?:www\.)?google\.com\/maps\/reserve(?:[/?]|$)/i.test(el.href||'')))
+      &&(!el.href||/^https:\/\/(?:www\.)?google\.com\/maps\/reserve(?:[/?]|$)/i.test(el.href))
+      &&String(el.getAttribute('type')||'').toLowerCase()!=='submit')return false;
     const t=(el.getAttribute('type')||'').toLowerCase();
     const text=[el.textContent,el.getAttribute('aria-label'),el.getAttribute('title'),el.getAttribute('value'),el.getAttribute('name'),el.id].filter(Boolean).join(' ').replace(/([a-z])([A-Z])/g,'$1 $2').replace(/[_-]+/g,' ').replace(/\s+/g,' ').trim().toLowerCase();
     if(/\b(add|remove|increase|decrease)\b/.test(text)||/^[+−-]$/.test(text))return true;
@@ -1089,7 +1099,7 @@ async function isConsequentialControl(page,selector,onUnavailable,onContext){
     if(t==='submit'||(el.tagName==='BUTTON'&&t!=='button')||el.getAttribute('formaction')!==null)return true;
     return false;
     })();return {consequential,guardContext,guardNameShape};
-  },undefined,/^https:\/\/(?:www\.)?google\.com\/travel\/flights(?:[/?]|$)/i.test(page.url?.()||'')?{timeout:2000}:undefined);if(onContext&&Number.isInteger(decision.guardContext))onContext(decision.guardContext,decision.guardNameShape);return decision.consequential;}catch{if(onUnavailable)onUnavailable();return true;}
+  },googleDiningDiscovery,/^https:\/\/(?:www\.)?google\.com\/travel\/flights(?:[/?]|$)/i.test(page.url?.()||'')?{timeout:2000}:undefined);if(onContext&&Number.isInteger(decision.guardContext))onContext(decision.guardContext,decision.guardNameShape);return decision.consequential;}catch{if(onUnavailable)onUnavailable();return true;}
 }
 // 11 Oct live Playo runs: a popup covered the next control and the click failed as "obscured".
 // Close it with Escape and click again; if it still covers the control, click the control itself.
@@ -1291,7 +1301,7 @@ async function instagramPublicRead(page,url,navTimeout){
   const __env=(process&&process.env)||{};
   const __proxyServer=(__env.GOGO_BROWSER_PROXY_URL||'').trim();
   const __proxy=__proxyServer?{server:__proxyServer,username:(__env.GOGO_BROWSER_PROXY_USERNAME||'').trim()||undefined,password:(__env.GOGO_BROWSER_PROXY_PASSWORD||'').trim()||undefined}:undefined;
-  const attached=__env.GOGO_BROWSER_CDP_URL||payload.keepAlive?await chromium.connectOverCDP(__env.GOGO_BROWSER_CDP_URL||'${COMMERCE_CDP_URL}').catch(()=>{throw Error('browser_connection_failed')}):null;
+  const attached=__env.GOGO_BROWSER_CDP_URL||payload.keepAlive||payload.reservationPublicRead?await chromium.connectOverCDP(__env.GOGO_BROWSER_CDP_URL||'${COMMERCE_CDP_URL}').catch(()=>{throw Error('browser_connection_failed')}):null;
   const context=attached?attached.contexts()[0]:await chromium.launchPersistentContext(profile,{headless:true,viewport:{width:1280,height:900},args:['--disable-http2'],...(__proxy?{proxy:__proxy}:{})});
   const page=context.pages()[0]||await context.newPage();
   const pageReadiness=observeBrowserPage(page);
@@ -1305,7 +1315,7 @@ async function instagramPublicRead(page,url,navTimeout){
     let reuse=false;
     // Managed action waves run under the same owner lock and retain dynamic DOM.
     // Cross-request commerce resume additionally requires the task marker below.
-    if(__env.GOGO_BROWSER_CDP_URL&&!payload.keepAlive&&payload.reusePage){if(!page.url().startsWith('http'))throw new Error('browser_live_session_expired');reuse=true;}
+    if((__env.GOGO_BROWSER_CDP_URL||payload.reservationPublicRead)&&!payload.keepAlive&&payload.reusePage){if(!page.url().startsWith('http'))throw new Error('browser_live_session_expired');reuse=true;}
     if(payload.keepAlive){
       const fs=require('fs');let active='';try{active=fs.readFileSync('${SANDBOX_WORKDIR}/commerce-active-task','utf8')}catch{}
       if(payload.reusePage){if(active!==payload.taskId||!page.url().startsWith('http'))throw new Error('browser_live_session_expired');reuse=true;}
@@ -1319,6 +1329,7 @@ async function instagramPublicRead(page,url,navTimeout){
       await page.waitForTimeout([1500,4000,8000][attempt]);
     }}}
     await page.waitForTimeout(900);
+    if(payload.reservationVenueOnly)await page.waitForFunction(()=>/Book a Table\s*\|\s*ReserveX$/i.test(document.title)&&/Table Reservations/i.test(document.body?.innerText||''),null,{timeout:8000}).catch(()=>{});
     // 22 Oct live: instagram.com showed a blank splash, or bounced to /accounts/login, in the cloud browser, so a
     // read of a PUBLIC profile paused for sign-in. For reads only: let it render, close the sign-up popup, and retry
     // the profile once if it was bounced to login. Never types anything; a real login wall still pauses as before.
@@ -1330,6 +1341,7 @@ async function instagramPublicRead(page,url,navTimeout){
       let flightResultSearch=false;
       let chooseShown='',chooseOptions=[];
       try{
+        if(payload.restaurantReservationExecution&&/^(?:www\.)?reservex\.explorex\.co\.in\.*$/i.test(new URL(page.url()).hostname))break;
         if(a.kind==='goto') await page.goto(a.url,{waitUntil:'domcontentloaded',timeout:navTimeout});
         else if(a.kind==='fill') await page.locator(a.selector).first().fill(a.value,{timeout:10000});
         else if(a.kind==='select') await page.locator(a.selector).first().selectOption(a.value,{timeout:10000});
@@ -1549,7 +1561,7 @@ async function instagramPublicRead(page,url,navTimeout){
         else if(a.kind==='click'){
           let unavailable=false;
           let guardContext,guardNameShape;
-          consequential=await isConsequentialControl(page,a.selector,()=>{unavailable=true},(value,shape)=>{guardContext=value;guardNameShape=shape});
+          consequential=await isConsequentialControl(page,a.selector,()=>{unavailable=true},(value,shape)=>{guardContext=value;guardNameShape=shape},payload.mode==='read'&&payload.googleDiningDiscovery===true);
           if(payload.bookingFlow){
             // A provider booking stops before payment: Gogo never presses Pay or Place order.
             const controlText=await page.locator(a.selector).first().evaluate(el=>[el.textContent,el.getAttribute('aria-label'),el.getAttribute('title'),el.getAttribute('value')].filter(Boolean).join(' ')).catch(()=>'');
@@ -1742,9 +1754,9 @@ export async function ensureBrowserSessionWindow(sandbox:any,keepAlive=false){
   if(remaining<window)await sandbox.extendTimeout(Math.ceil(window-remaining))
 }
 
-async function getComputer(userId:string,targetUrl:string,keepAlive=false){
+async function getComputer(userId:string,targetUrl:string,keepAlive=false,reservationPublicRead?:PublicReservationReadScope){
   const canonicalUserId=await canonicalBrowserOwnerId(userId)
-  const name=userSandboxName(canonicalUserId)
+  const name=userSandboxName(reservationPublicRead?canonicalUserId+':restaurant-public-read':canonicalUserId)
   const sandbox=await Sandbox.getOrCreate({
     name, image:SANDBOX_IMAGE, region:SANDBOX_REGION, timeout:20*60*1000, persistent:true,
     ports:BROWSER_PORTS, resources:{vcpus:1},
@@ -1754,15 +1766,15 @@ async function getComputer(userId:string,targetUrl:string,keepAlive=false){
   try{
   // Extend only after ownership is acquired, before bootstrap or any page work.
   await ensureBrowserSessionWindow(sandbox,keepAlive)
-  await ensureBrowserRuntime(sandbox,managedBrowserEnabled()?{'*.browserbase.com':[]}: {})
-  managed=await ensureManagedBrowser(sandbox,name,targetUrl,keepAlive)
-  if(keepAlive&&!managed)await ensurePersistentCommerceBrowser(sandbox,targetUrl)
+  await ensureBrowserRuntime(sandbox,!reservationPublicRead&&managedBrowserEnabled()?{'*.browserbase.com':[]}: {})
+  if(!reservationPublicRead)managed=await ensureManagedBrowser(sandbox,name,targetUrl,keepAlive)
+  if(reservationPublicRead||keepAlive&&!managed)await ensurePersistentCommerceBrowser(sandbox,targetUrl,reservationPublicRead)
   await sandbox.writeFiles([
     {path:`${SANDBOX_WORKDIR}/gogo-browser.js`,content:Buffer.from(BROWSER_SCRIPT)},
     {path:`${SANDBOX_WORKDIR}/gogo-vault-login.js`,content:Buffer.from(VAULT_LOGIN_SCRIPT)},
     {path:`${SANDBOX_WORKDIR}/gogo-vault-code.js`,content:Buffer.from(VAULT_CODE_SCRIPT)},
   ])
-  const {allow}=managed||allowedHosts(targetUrl)
+  const {allow}=managed||allowedHosts(targetUrl,reservationPublicRead)
   await sandbox.updateNetworkPolicy({allow} as any)
   return {sandbox,name,releaseOwnerLock,managed}
   }catch(error){if(!keepAlive){await managed?.release().catch(()=>{});await sandbox.stop().catch(()=>{})}await releaseOwnerLock();throw error}
@@ -1867,10 +1879,10 @@ async function attemptVaultCode(params:{sandbox:any;url:string;code:string;manag
   return JSON.parse(lines[lines.length-1])
 }
 
-async function inspect(userId:string,url:string,keepAlive=false,taskId='',reusePage=false,readDeadline?:number){
-  const {sandbox,name,releaseOwnerLock,managed}=await getComputer(userId,url,keepAlive)
+async function inspect(userId:string,url:string,keepAlive=false,taskId='',reusePage=false,readDeadline?:number,reservationPublicRead?:PublicReservationReadScope,reservationVenueOnly=false){
+  const {sandbox,name,releaseOwnerLock,managed}=await getComputer(userId,url,keepAlive,reservationPublicRead)
   try{
-  const payload=Buffer.from(JSON.stringify({url,mode:'read',actions:[],keepAlive,taskId,reusePage,readDeadline})).toString('base64')
+  const payload=Buffer.from(JSON.stringify({url,mode:'read',actions:[],keepAlive,taskId,reusePage,readDeadline,reservationPublicRead:Boolean(reservationPublicRead),reservationVenueOnly})).toString('base64')
   const result=await sandbox.runCommand({cmd:'bash',args:['-lc',`cd ${SANDBOX_WORKDIR} && node gogo-browser.js "$1"`,'--',payload],env:{...browserProxyEnv(url),...managed?.env}} as any)
   if(result.exitCode===124&&readDeadline!==undefined)throw new Error('browser_read_deadline')
   if(result.exitCode!==0)throw new Error(`secure_browser_read_failed:${safeText(await result.stderr(),700)}`)
@@ -2212,6 +2224,50 @@ function browserSourceUrl(raw:unknown):string|null{
     return source.length<=1200&&safeText(source,1200)===source&&!/redacted|withheld/i.test(source)?source:null
   }catch{return null}
 }
+// Read-only Maps restaurant route. Google is a discovery surface, not authority
+// to spend, choose a different venue or submit a reservation.
+function googleDiningPage(raw:unknown){
+  try{const u=new URL(String(raw||''));return u.protocol==='https:'&&['google.com','www.google.com'].includes(u.hostname)&&!u.username&&!u.password&&!u.port&&/^\/maps(?:\/|$)/.test(u.pathname)}catch{return false}
+}
+function googleDiningEntry(raw:unknown){
+  try{const u=new URL(String(raw||''));return googleDiningPage(raw)&&/^\/maps\/search\/?$/.test(u.pathname)&&u.searchParams.get('api')==='1'&&Boolean(u.searchParams.get('query'))&&[...u.searchParams.keys()].every(k=>k==='api'||k==='query')&&!u.hash}catch{return false}
+}
+export function googleDiningObservation(page:any,restaurant:string):SecureBrowserResult['googleDining']|null{
+  if(!googleDiningPage(page?.url))return null
+  const norm=(v:unknown)=>String(v||'').normalize('NFKC').toLowerCase().replace(/\bmalleshwaram\b/g,'malleshwara').replace(/[^a-z0-9]+/g,' ').trim()
+  const words=norm(restaurant).split(' ').filter(w=>w.length>=2&&!['the','and','restaurant','bengaluru','bangalore','india','at'].includes(w))
+  const body=String(page?.text||'')
+  const title=norm(page?.title)
+  const heading=norm(body.slice(0,900))
+  const contains=(t:string)=>words.every(w=>(' '+t+' ').includes(' '+w+' '))
+  // A generic Maps results list cannot establish that a restaurant is selected.
+  const path=new URL(String(page.url)).pathname
+  if(!words.length||(!contains(title)&&!(/^\/maps\/reserve(?:\/|$)/.test(path)&&contains(heading))))return null
+  const chooser=/\bcontinue with\b/i.test(body)
+  const nativeReview=/\byour reservation\b/i.test(body)&&/\bin partnership with\b/i.test(body)
+  const launcher=/\breserve a table\b/i.test(body)
+  if(!chooser&&!nativeReview&&!launcher)return null
+  const partners=['EazyDiner','District Dining','Swiggy','ReserveX','ReserveGo'].filter(name=>new RegExp('\\b'+name+'\\b','i').test(body))
+  const links:Array<{url:string;label:string}>=[]
+  for(const row of [...(Array.isArray(page.links)?page.links:[]),...(Array.isArray(page.controls)?page.controls:[])]){
+    try{
+      const u=new URL(String(row?.href||''))
+      if(u.protocol!=='https:'||u.username||u.password||u.port||u.hash||u.search)continue
+      const h=u.hostname.replace(/^www\./,'')
+      if(/(?:^|\/)(?:manage|account|login|signin|checkout|confirmation|payment|cancel|my-bookings)(?:\/|$)/i.test(u.pathname))continue
+      const publicWidget=h==='reservex.explorex.co.in'&&/^\/r\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\/?$/i.test(u.pathname)
+      const publicListing=['eazydiner.com','district.in','swiggy.com','zomato.com','dineout.co.in','magicpin.in'].includes(h)
+        &&u.pathname.split('/').filter(Boolean).length>=2&&contains(norm(decodeURIComponent(u.pathname)))
+      if(!publicWidget&&!publicListing)continue
+      const label=String(row?.text||row?.label||'').slice(0,120)
+      if(!label||!(/\b(?:reserve|book|eazydiner|district|swiggy|zomato|dineout|reservex|magicpin)\b/i.test(label)))continue
+      if(!links.some(x=>x.url===u.href))links.push({url:u.href,label:h})
+    }catch{}
+  }
+  if(!links.length&&!chooser&&!nativeReview)return null
+  // No account details, private Maps checkout URL, or raw page copy in result.
+  return {partners:partners.slice(0,5),links:links.slice(0,8),nativeReview}
+}
 function productLinkNeedsDetail(objective:string,raw:unknown):boolean{
   if(!/\b(?:product|item)\s+(?:page\s+)?(?:link|url)\b/i.test(objective))return false
   try{
@@ -2436,7 +2492,16 @@ export async function tryObscuraBrowserRead(
   }
 }
 
-export async function runSecureBrowser(params:{userId:string;runId?:string;accountCreation?:boolean;providerBooking?:boolean;rehearsal?:boolean;slotCheck?:boolean;bookingPhone?:string|null;bookingOtp?:string|null;loginCode?:string|null;phoneLogin?:{number:string;telegramId:string}|null;url:string;objective:string;mode:BrowserMode;vaultCredentialId?:string|null;objectiveTrust?:TrustClass;reserveHumanHandoff?:boolean;reservePasswordHandoff?:boolean;keepAlive?:boolean;keepAliveOwner?:string;sessionTaskId?:string;resumePage?:boolean;recoverFlightSearch?:boolean;readDeadline?:number;publicOnly?:boolean}):Promise<SecureBrowserResult>{
+export async function runSecureBrowser(params:{userId:string;runId?:string;accountCreation?:boolean;providerBooking?:boolean;rehearsal?:boolean;slotCheck?:boolean;bookingPhone?:string|null;bookingOtp?:string|null;loginCode?:string|null;phoneLogin?:{number:string;telegramId:string}|null;url:string;objective:string;mode:BrowserMode;vaultCredentialId?:string|null;objectiveTrust?:TrustClass;reserveHumanHandoff?:boolean;reservePasswordHandoff?:boolean;keepAlive?:boolean;keepAliveOwner?:string;sessionTaskId?:string;resumePage?:boolean;recoverFlightSearch?:boolean;reservationPublicRead?:boolean;reservationVenueOnly?:boolean;restaurantReservationExecution?:boolean;readDeadline?:number;publicOnly?:boolean;googleDiningDiscovery?:{restaurant:string}}):Promise<SecureBrowserResult>{
+  if(params.reservationVenueOnly&&(!params.reservationPublicRead||!reserveXPublicVenueId(params.url)))throw new Error('restaurant_venue_read_scope_invalid')
+  if(params.reservationPublicRead){
+    if(params.mode!=='read'||params.keepAlive||params.resumePage||params.accountCreation||params.providerBooking||params.reserveHumanHandoff||params.reservePasswordHandoff)throw new Error('restaurant_public_read_scope_invalid')
+    params={...params,publicOnly:true,vaultCredentialId:null,phoneLogin:null}
+  }
+  if(params.googleDiningDiscovery){
+    if(params.mode!=='read'||!googleDiningEntry(params.url)||!params.googleDiningDiscovery.restaurant.trim()||params.googleDiningDiscovery.restaurant.length>160)throw new Error('google_dining_read_scope_invalid')
+    params={...params,publicOnly:true,vaultCredentialId:null,phoneLogin:null}
+  }
   if(params.loginCode!=null||params.bookingOtp!=null)throw new Error('human_auth_takeover_required')
   // Launch kill switches, last line of defence for every caller (bookings, sign-ups, saved Vault logins). Thrown
   // before any sandbox, browser or provider request, so nothing was done. A read under GOGO_LOGGED_IN_BROWSER=off
@@ -2454,7 +2519,7 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
   const readDeadline=params.mode==='read'?Math.min(Date.now()+(publicFlightRead?FLIGHT_READ_BUDGET_MS:READ_BUDGET_MS),Number.isFinite(params.readDeadline)?params.readDeadline!:Infinity):undefined
   // The optional public read shares the original read budget and has no
   // authority to intercept a saved login, handoff, booking or execution.
-  const obscuraResult=readDeadline!==undefined
+  const obscuraResult=readDeadline!==undefined&&!params.googleDiningDiscovery&&!params.reservationPublicRead
     ? await tryObscuraBrowserRead(params,readDeadline):null
   if(obscuraResult)return obscuraResult
   const readDiagnostics:BrowserReadDiagnostic[]=[]
@@ -2481,11 +2546,13 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
     const target=new URL(params.url)
     if(!['http:','https:'].includes(target.protocol))throw new Error('browser_url_not_http')
     if(params.keepAlive&&!params.sessionTaskId)throw new Error('persistent_browser_task_required')
-    const first=await inspect(params.keepAlive?(params.keepAliveOwner||params.userId+':commerce'):params.userId,target.toString(),params.keepAlive,params.sessionTaskId,params.resumePage,readDeadline)
+    const reservationPublicRead=params.reservationPublicRead?reservationPublicReadScope(target.toString()):undefined
+    const first=await inspect(params.keepAlive?(params.keepAliveOwner||params.userId+':commerce'):params.userId,target.toString(),params.keepAlive,params.sessionTaskId,params.resumePage,readDeadline,reservationPublicRead,params.reservationVenueOnly)
     releaseOwnerLock=first.releaseOwnerLock
     activeSandbox=first.sandbox
     releaseManaged=first.managed?.release
     let page=first.page
+    if(params.reservationVenueOnly)return {status:'completed',url:safeText(page.url,1200),title:safeText(page.title,300),summary:'',pageText:safeText(page.text,2000),forms:[],actions:[],sandboxName:first.name}
     const blockedHostsAll:Record<string,number>={}
     const failedWhyAll:Record<string,string>={}
     const mergeBlocked=(p:any)=>{if(p&&p.blockedHosts)for(const [h,n] of Object.entries(p.blockedHosts))blockedHostsAll[h]=(blockedHostsAll[h]||0)+(Number(n)||0);if(p&&p.failedWhy)for(const [h,w] of Object.entries(p.failedWhy))if(!failedWhyAll[h]&&/^[a-z0-9.-]{1,120}$/i.test(h))failedWhyAll[h]=String(w||'').replace(/[^A-Za-z0-9_:. -]/g,'').slice(0,40)}
@@ -2508,6 +2575,7 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
     let credentialSelectionRequired=false
     let readAnswer:string|null=null
     let assessedReadPage:any=null
+    let diningObservation:SecureBrowserResult['googleDining']|null=null
     let unchangedReadWaves=0
     let flightSearchRecoveryUsed=false,bookingStartReloaded=false
     // 27 Oct live booking 27507272: Google Flights handed off to Air India, whose edge (Akamai) answered
@@ -2557,7 +2625,14 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
     const bookingTried:string[]=[]
     const loggedOutCue=(p:any)=>(p?.controls||[]).some((c:any)=>/^\s*(?:log\s*in|login|sign\s*in)(?:\s*(?:\/|or|&)\s*(?:sign\s*up|register))?\s*$/i.test(String(c?.label||'')))
     const bookingTarget=providerBooking?bookingTargetFromObjective(params.objective):{}
+    const reserveXRedirect=():SecureBrowserResult|null=>{
+      if(!params.restaurantReservationExecution)return null
+      try{if(!/^(?:www\.)?reservex\.explorex\.co\.in\.*$/i.test(new URL(String(page.url)).hostname))return null}catch{return null}
+      return {status:'blocked',url:'https://reservex.explorex.co.in/',originalUrl:params.url,title:'ReserveX',summary:'The approved provider redirected to ReserveX. Review this reservation directly with the restaurant.',pageText:'',forms:[],actions:normalizeActionLog(actionLog),sandboxName:first.name,blockReason:'provider_access_limited'}
+    }
     for(let wave=0;wave<(params.mode==='read'?readWaves:params.mode==='execute'&&params.accountCreation===true?MAX_SIGNUP_PAGES:providerBooking?MAX_BOOKING_PAGES:1);wave++){
+      const redirected=reserveXRedirect()
+      if(redirected){await activeSandbox?.stop().catch(()=>{});return redirected}
       const beforeReadSnapshot=readSnapshot(page)
       const providerBlock=detectProviderAccessBlock(page)
       if(providerBlock){
@@ -2852,7 +2927,11 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
       // model assessment call on an empty form at each step; final verification
       // remains mandatory, and result signals never establish completion alone.
       const flightProgress=params.mode==='read'?googleFlightReadProgress(page):null
-      if(params.mode==='read'&&wave>0&&(!flightProgress||flightProgress.rowSignals)){
+      if(params.googleDiningDiscovery){
+        diningObservation=googleDiningObservation(page,params.googleDiningDiscovery.restaurant)
+        if(diningObservation){readAnswer='Observed restaurant booking options on Google Maps. Availability and booking are not confirmed.';assessedReadPage=page;break}
+      }
+      if(params.mode==='read'&&!params.googleDiningDiscovery&&wave>0&&(!flightProgress||flightProgress.rowSignals)){
         readAnswer=await withinReadBudget(readDeadline,()=>assessReadOutcome(params.objective,page,diagnose))
         assessedReadPage=page
         if(readAnswer)break
@@ -2935,6 +3014,9 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
       // approved search link once instead; it is the same URL the approval was bound to.
       // The way back is the Google booking page this run already opened, not a link the blocked page offers.
       if(edgeBack)actions.splice(0,actions.length,...edgeBack)
+      if(params.googleDiningDiscovery){
+        for(let i=actions.length-1;i>=0;i--){const a=actions[i];if(a.kind==='goto'&&!googleDiningPage(a.url))actions.splice(i,1)}
+      }
       // 27 Oct 15:50 live search 6a0aaef4: the same blank form appeared on a fare read, and 20+ waves re-typed the search
       // until the read deadline. A flight read reloads its search link once too.
       if((providerBooking||(params.mode==='read'&&params.recoverFlightSearch===true))&&onGoogle&&!bookingStartReloaded&&wave<3){
@@ -3081,9 +3163,9 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
       draftReady=plan.draftReady
       draftActions=actions
       const currentUrl=String(page.url||target.toString())
-      const {allow}=first.managed||allowedHosts(currentUrl);await first.sandbox.updateNetworkPolicy({allow} as any)
+      const {allow}=first.managed||allowedHosts(reservationPublicRead?.entryUrl||currentUrl,reservationPublicRead);await first.sandbox.updateNetworkPolicy({allow} as any)
       const plannedAdvance=providerBooking?actions.map(a=>advanceKey(a)):[]
-      const payload=Buffer.from(JSON.stringify({url:currentUrl,mode:params.mode,actions,readDeadline,bookingFlow:providerBooking,bookingTarget:providerBooking?bookingTarget:null,screenshot:providerBooking&&visionEnabled,loginFirst:Boolean(loginFirst),advancePressed:providerBooking?[...bookingAdvancePressed]:[],rehearsal:providerBooking&&params.rehearsal===true,confirmationPattern:approvedOperation?operationPatterns[approvedOperation]:null,keepAlive:params.keepAlive,taskId:params.sessionTaskId,reusePage:params.keepAlive===true||Boolean(first.managed)})).toString('base64')
+      const payload=Buffer.from(JSON.stringify({url:currentUrl,mode:params.mode,actions,readDeadline,restaurantReservationExecution:params.restaurantReservationExecution===true,reservationPublicRead:Boolean(reservationPublicRead),googleDiningDiscovery:Boolean(params.googleDiningDiscovery),bookingFlow:providerBooking,bookingTarget:providerBooking?bookingTarget:null,screenshot:providerBooking&&visionEnabled,loginFirst:Boolean(loginFirst),advancePressed:providerBooking?[...bookingAdvancePressed]:[],rehearsal:providerBooking&&params.rehearsal===true,confirmationPattern:approvedOperation?operationPatterns[approvedOperation]:null,keepAlive:params.keepAlive,taskId:params.sessionTaskId,reusePage:params.keepAlive===true||Boolean(first.managed)||Boolean(reservationPublicRead)})).toString('base64')
       if(readDeadline!==undefined&&Date.now()>=readDeadline)throw new Error('browser_read_deadline')
       // A sign-up's new-password field: write the generated password as a pending Vault record
       // BEFORE anything is submitted. If that record cannot be written, nothing is submitted.
@@ -3111,6 +3193,8 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
       if(!lines.length)throw new Error('secure_browser_action_empty_output')
       const previousPage=page
       page=JSON.parse(lines[lines.length-1]);actionLog.push(...(page.actions||[]));mergeBlocked(page);if(page?.handoff)console.log('BOOKING_GOOGLE_HANDOFF:',JSON.stringify({runId:params.sessionTaskId||null,...page.handoff}))
+      const redirectedAfterAction=reserveXRedirect()
+      if(redirectedAfterAction){await activeSandbox?.stop().catch(()=>{});return redirectedAfterAction}
       // 28 Oct live booking 926c1b59: "Continue to book with Air India Express" opened a tab that ended on Chrome's own
       // error page (chromewebdata: the airline site did not load), then the planner pressed the same button again and
       // the run stopped. A hand-off that lands on an error page counts as that airline refusing this browser, so the
@@ -3247,7 +3331,10 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
         title:safeText(page.title,300),summary:'Choose your delivery location in the provider browser, then resume this same task. Prices and availability depend on that location.',
         pageText:'Delivery location is required.',forms:[],actions:normalizeActionLog(actionLog),sandboxName:first.name,blockReason:'delivery_location_required'}
     }
-    if(params.mode==='read'&&assessedReadPage!==page)readAnswer=await withinReadBudget(readDeadline,()=>assessReadOutcome(params.objective,page,diagnose))
+    if(params.googleDiningDiscovery){
+      diningObservation=googleDiningObservation(page,params.googleDiningDiscovery.restaurant)
+      readAnswer=diningObservation?'Observed restaurant booking options on Google Maps. Availability and booking are not confirmed.':null
+    }else if(params.mode==='read'&&assessedReadPage!==page)readAnswer=await withinReadBudget(readDeadline,()=>assessReadOutcome(params.objective,page,diagnose))
     if(params.mode==='read'&&!readAnswer){
       // Diagnose the observed 2 Oct lookup failure without logging page content,
       // account details, selectors, input values, cookies or connection URLs.
@@ -3257,7 +3344,7 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
         links:page.links?.length||0,actions:actionLog.map(a=>({kind:a.kind,status:a.status,...(a.failure?{failure:a.failure}:{})})),
         controls:page.controls?.length||0,
         // Where the run ended (path only, no query) and whether the page still offered a sign-in.
-        at:(()=>{try{const u=new URL(String(page.url||''));return u.hostname+u.pathname.slice(0,80)}catch{return null}})(),title:safeText(page.title,80),
+        at:params.googleDiningDiscovery?'google_maps_dining':(()=>{try{const u=new URL(String(page.url||''));return u.hostname+u.pathname.slice(0,80)}catch{return null}})(),title:params.googleDiningDiscovery?'':safeText(page.title,80),
         signInEntry:hasSignInEntry(page),loginForm:pageLooksLikeLogin(page),
         // Shape of what was on screen (no page text): how much text, and which account words appeared.
         textLen:String(page.text||'').length,cues:['order','delivered','address','payment','logout','account'].filter(w=>new RegExp('\\b'+w,'i').test(String(page.text||''))),
@@ -3284,7 +3371,8 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
       :signupVault==='pending'?' The new password is held securely as pending; Gogo could not save it to your Vault yet.':''
     const executionSummary=(accountExists?executionEvidence!.slice(ACCOUNT_EXISTS_PREFIX.length):executionEvidence!)+signupNote
     if(params.mode==='draft'&&(!draftReady||page.draftVerified!==true||draftObjectiveCovered(params.objective,page,draftActions)===false))throw new Error('browser_objective_unverified')
-    if(!params.keepAlive){await releaseManagedOnce();await first.sandbox.stop().catch(()=>{})}
+    if(!params.keepAlive&&!params.reservationPublicRead){await releaseManagedOnce();await first.sandbox.stop().catch(()=>{})}
+    if(params.googleDiningDiscovery&&diningObservation)return {status:'completed',url:params.url,sourceUrl:params.url,title:'Google Maps dining options',summary:readAnswer||'',pageText:'',forms:[],actions:normalizeActionLog(actionLog).map(a=>({...a,detail:''})),sandboxName:first.name,googleDining:diningObservation}
     const prepared=params.mode==='draft'
     const fareBasisLabel=googleFlightReadProgress(page)
       ?String(page.text||'').match(/Prices include required taxes\s*\+\s*fees for (?:one|[1-9]) adults?\b\.?/i)?.[0]:undefined
@@ -3297,8 +3385,8 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
       ...(page.flightEvidence?{flightEvidence:{...page.flightEvidence,...(fareBasisLabel?{fareBasisLabel:safeText(fareBasisLabel,120)}:{})}}:{}),
     }
   } catch (error:any) {
-    if(!params.keepAlive){await releaseManagedOnce();await activeSandbox?.stop().catch(()=>{})}
-    const safeError=safeText(error?.message||error,1000)
+    if(!params.keepAlive&&!params.reservationPublicRead){await releaseManagedOnce();await activeSandbox?.stop().catch(()=>{})}
+    const safeError=params.googleDiningDiscovery?'google_dining_read_failed':safeText(error?.message||error,1000)
     console.error('SECURE_BROWSER_FAILED:',safeError)
     const browserSubmitted=runActionLog.some(a=>a?.kind==='submit'&&a?.status==='done')
     // Why an account creation stopped, without values or selectors: kinds, statuses, last page.
@@ -3310,6 +3398,7 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
     // (persistent commerce / human takeover) sessions are released by their own
     // teardown and the orphan sweep. releaseManagedOnce is idempotent.
     if(!params.keepAlive)await releaseManagedOnce()
+    if(params.reservationPublicRead)await activeSandbox?.stop().catch(()=>{})
     await releaseOwnerLock?.()
     // A generated password that was not resolved stays pending (never discarded on a guess).
     if(signup&&!signupVault)console.error('SIGNUP_PENDING_UNRESOLVED:',JSON.stringify({pendingId:signup.pendingId}))

@@ -1,5 +1,97 @@
 import { browserTargetUrl } from './sentinel'
 
+export type PublicReservationReadScope={entryUrl:string;hosts:string[]}
+export const RESERVEX_PUBLIC_DATA_HOST='ytzbalcnlglmxyekxtrh.supabase.co'
+
+export function reserveXPublicVenueId(value:string):string|null{
+  try{
+    const url=new URL(value)
+    if(url.protocol!=='https:'||url.hostname!=='reservex.explorex.co.in'||url.port||url.username||url.password||url.search||url.hash)return null
+    return /^\/r\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/?$/i.exec(url.pathname)?.[1].toLowerCase()??null
+  }catch{return null}
+}
+
+export function reservationPublicReadScope(entryUrl:string):PublicReservationReadScope{
+  const hosts=Object.keys(browserPageAllowlist(entryUrl))
+  if(reserveXPublicVenueId(entryUrl))hosts.push(RESERVEX_PUBLIC_DATA_HOST)
+  return {entryUrl,hosts}
+}
+
+// These public metadata endpoints are read by ReserveX's venue page. Bind
+// them to the selected venue and disallow redirects and cross-table queries.
+export const RESERVEX_PUBLIC_DATA_ROUTES=String.raw`
+const reserveXPublicDataHost=${JSON.stringify(RESERVEX_PUBLIC_DATA_HOST)};
+const reserveXPublicTables=new Map([
+  ['/rest/v1/restaurants_public','id'],
+  ['/rest/v1/service_periods','restaurant_id'],
+  ['/rest/v1/blackout_dates','restaurant_id'],
+  ['/rest/v1/recurring_blackouts','restaurant_id'],
+  ['/rest/v1/restaurant_sections','restaurant_id'],
+  ['/rest/v1/preferences','restaurant_id'],
+]);
+function reserveXPublicDataAllowed(url, request, venueId) {
+  const filter=reserveXPublicTables.get(url.pathname);
+  const params=url.searchParams;
+  return Boolean(venueId && filter) && url.protocol==='https:' && !url.port && !url.username && !url.password &&
+    !request.isNavigationRequest() && ['fetch','xhr'].includes(request.resourceType()) && ['GET','HEAD'].includes(request.method()) &&
+    params.getAll(filter).length===1 && params.get(filter)==='eq.'+venueId &&
+    params.getAll('select').length<=1 && /^[a-z_0-9,*]*$/i.test(params.get('select')||'') &&
+    [...params.keys()].every(key=>[filter,'select','limit','section_id','is_active'].includes(key));
+}
+async function fulfillPublicReadWithoutRedirect(route) {
+  try {
+    const response = await route.fetch({maxRedirects:0, timeout:10000});
+    try {
+      if (response.status() >= 300 && response.status() < 400) await route.abort();
+      else await route.fulfill({response});
+    } finally {
+      await response.dispose();
+    }
+  } catch {
+    await route.abort().catch(() => {});
+  }
+}
+`
+
+// Embedded in the isolated availability-only browser. Fetch each request
+// without redirects because Playwright route handlers cannot cover every hop of
+// a continued redirect chain.
+export const PUBLIC_RESERVATION_READ_ROUTES=String.raw`
+${RESERVEX_PUBLIC_DATA_ROUTES}
+async function installPublicReservationReadRoutes(context, entryUrl, hosts) {
+  const entry = new URL(entryUrl);
+  const venueId=entry.hostname==='reservex.explorex.co.in'?/^\/r\/([0-9a-f-]{36})\/?$/i.exec(entry.pathname)?.[1].toLowerCase():null;
+  const path = (url) => url.pathname.replace(/\/$/, '');
+  const privatePath = (url) => {
+    try {
+      return /(?:^|[\\/])(?:manage|account|login|sign-in|signin|checkout|confirmation|payments?|cancel|reschedule)(?:[\\/.;_-]|$)/i.test(decodeURIComponent(url.pathname));
+    } catch {
+      return true;
+    }
+  };
+  const allowed = (url) => url.protocol === 'https:' && !url.port && !url.username && !url.password &&
+    !privatePath(url) && hosts.some(host => host.startsWith('*.') ? url.hostname.endsWith(host.slice(1)) : url.hostname === host);
+  if (!allowed(entry)) throw Error('restaurant_public_read_scope_invalid');
+  await context.routeWebSocket('**/*', socket => socket.close());
+  await context.route('**/*', async route => {
+    const request = route.request();
+    try {
+      const url = new URL(request.url());
+      const navigation = request.isNavigationRequest() || request.resourceType() === 'document';
+      if (!allowed(url) || !['GET','HEAD'].includes(request.method()) ||
+        (url.hostname===reserveXPublicDataHost && !reserveXPublicDataAllowed(url,request,venueId)) ||
+        (navigation && (url.origin !== entry.origin || path(url) !== path(entry) || url.search !== entry.search))) {
+        await route.abort();
+        return;
+      }
+      await fulfillPublicReadWithoutRedirect(route);
+    } catch {
+      await route.abort().catch(() => {});
+    }
+  });
+}
+`
+
 // 2 Oct live Instamart journey: its cloud page stayed blank while the same URL
 // rendered locally. These script hosts were observed in the public page DOM.
 // Keep the list explicit; page-supplied URLs must not expand browser authority.
@@ -104,6 +196,10 @@ export function browserPageAllowlist(url:string):Record<string,string[]>{
   if(host==='www.zepto.com'||host==='zepto.com')hosts.push(...ZEPTO_PAGE_DEPENDENCIES)
   if((host==='www.google.com'||host==='google.com') && /^\/travel\/flights(?:\/|$)/.test(target.pathname))
     hosts.push(...GOOGLE_FLIGHTS_PAGE_DEPENDENCIES)
+  // Maps reservation discovery stays on Google; only first-party rendering assets.
+  // Do not grant navigation to booking partners in the discovery sandbox.
+  if((host==='www.google.com'||host==='google.com') && /^\/maps(?:\/|$)/.test(target.pathname))
+    hosts.push('www.gstatic.com','maps.gstatic.com','maps.googleapis.com','fonts.googleapis.com','fonts.gstatic.com')
   // 17 Oct 12:06: on Google Flights' booking page, "Continue to book with IndiGo" opens the airline. A booking
   // follows that one hand-off, so the airlines and Indian agencies Google lists there are reachable from it.
   // 17 Oct 16:52: the managed browser fixes its allowlist from the FIRST url of the run (the search, not

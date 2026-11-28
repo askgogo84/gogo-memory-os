@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { runInNewContext } from 'node:vm'
 import { redactBrowserSensitiveText } from '../lib/agent/secure-browser-redaction'
+import { browserPageAllowlist, PUBLIC_RESERVATION_READ_ROUTES, RESERVEX_PUBLIC_DATA_HOST, reservationPublicReadScope } from '../lib/agent/browser-page-network'
+import { COMMERCE_BROWSER_DAEMON } from '../lib/agent/persistent-commerce-browser'
 
 const computer=readFileSync(new URL('../lib/agent/secure-computer.ts',import.meta.url),'utf8')
 const ticket=readFileSync(new URL('../lib/agent/secure-ticket-reader.ts',import.meta.url),'utf8')
@@ -136,7 +139,7 @@ assert.match(computer,/const normalized=String\(value\?\?''\)[\s\S]*redactBrowse
 assert.match(computer,/links:\(page\.links\|\|\[\]\)[\s\S]*href:safeText/s)
 assert.match(computer,/forms:\(page\.forms\|\|\[\]\)[\s\S]*action:safeText/s)
 assert.match(computer,/SECURE_BROWSER_PLAN_FAILED:',safeText/)
-assert.match(computer,/const safeError=safeText\(error\?\.message\|\|error,1000\)/)
+assert.match(computer,/const safeError=params\.googleDiningDiscovery\?'google_dining_read_failed':safeText\(error\?\.message\|\|error,1000\)/)
 assert.match(computer,/SECURE_BROWSER_FAILED:',safeError/)
 assert.doesNotMatch(computer,/SECURE_BROWSER_FAILED:', error\?\.stack/)
 assert.match(computer,/url:safeText\(page\.url\|\|target,1200\)/)
@@ -169,4 +172,63 @@ for(const [label,src] of [['secure-computer',computer],['secure-ticket-reader',t
 assert.match(computer,/ports:BROWSER_PORTS/)
 assert.match(ticket,/ports: BROWSER_PORTS/)
 assert.match(handoff,/ports:\[BROWSER_HANDOFF_PORT\]|ports:BROWSER_PORTS/)
+
+const installReservationFence=runInNewContext(PUBLIC_RESERVATION_READ_ROUTES+'\ninstallPublicReservationReadRoutes',{URL})
+const restaurantPage='https://bookings.example.test/public/venue'
+let handleRequest:((route:any)=>Promise<void>)|undefined
+let handleSocket:((socket:any)=>void)|undefined
+await installReservationFence({
+  route:async(_pattern:string,handler:typeof handleRequest)=>{handleRequest=handler},
+  routeWebSocket:async(_pattern:string,handler:typeof handleSocket)=>{handleSocket=handler},
+},restaurantPage,['bookings.example.test','assets.example.test'])
+assert.ok(handleRequest)
+let closed=false
+handleSocket?.({close(){closed=true}})
+assert.equal(closed,true)
+async function checkFencedRequest(input:{url:string;document?:boolean;method?:string;status?:number},expected:string[]){
+  const calls:string[]=[]
+  await handleRequest!({
+    request:()=>({url:()=>input.url,method:()=>input.method||'GET',isNavigationRequest:()=>input.document||false,resourceType:()=>input.document?'document':'fetch'}),
+    fetch:async(options:{maxRedirects:number})=>{
+      assert.equal(options.maxRedirects,0)
+      calls.push('fetch')
+      return {status:()=>input.status||200,dispose:async()=>{}}
+    },
+    fulfill:async()=>{calls.push('fulfill')},
+    abort:async()=>{calls.push('abort')},
+  })
+  assert.deepEqual(calls,expected)
+}
+await checkFencedRequest({url:restaurantPage,document:true},['fetch','fulfill'])
+await checkFencedRequest({url:restaurantPage,document:true,status:302},['fetch','abort'])
+await checkFencedRequest({url:'https://bookings.example.test/manage/fixture',document:true},['abort'])
+await checkFencedRequest({url:'https://bookings.example.test/api/manage/fixture'},['abort'])
+await checkFencedRequest({url:restaurantPage+'?view=other',document:true},['abort'])
+await checkFencedRequest({url:'https://assets.example.test/styles.css'},['fetch','fulfill'])
+await checkFencedRequest({url:'https://assets.example.test/styles.css',status:307},['fetch','abort'])
+await checkFencedRequest({url:restaurantPage,method:'POST'},['abort'])
+const venueId='00000000-0000-0000-0000-000000000001'
+const reserveXEntry='https://reservex.explorex.co.in/r/'+venueId
+const scope=reservationPublicReadScope(reserveXEntry)
+assert.ok(scope.hosts.includes(RESERVEX_PUBLIC_DATA_HOST))
+assert.ok(!(RESERVEX_PUBLIC_DATA_HOST in browserPageAllowlist(reserveXEntry)))
+await installReservationFence({
+  route:async(_pattern:string,handler:typeof handleRequest)=>{handleRequest=handler},
+  routeWebSocket:async()=>{},
+},scope.entryUrl,scope.hosts)
+const reserveXData='https://'+RESERVEX_PUBLIC_DATA_HOST+'/rest/v1/'
+const scopedService=reserveXData+'service_periods?select=*&restaurant_id=eq.'+venueId
+await checkFencedRequest({url:scopedService},['fetch','fulfill'])
+await checkFencedRequest({url:scopedService,document:true},['abort'])
+await checkFencedRequest({url:scopedService,status:301},['fetch','abort'])
+await checkFencedRequest({url:scopedService.replace(/0001$/,'0002')},['abort'])
+await checkFencedRequest({url:scopedService+'&or=(restaurant_id.is.null)'},['abort'])
+await checkFencedRequest({url:scopedService.replace('service_periods','reservations')},['abort'])
+await checkFencedRequest({url:scopedService,method:'POST'},['abort'])
+assert.ok(COMMERCE_BROWSER_DAEMON.indexOf('if(scope)await installPublicReservationReadRoutes(context')<
+  COMMERCE_BROWSER_DAEMON.indexOf('/commerce-browser-config'))
+assert.match(computer,/if\(!reservationPublicRead\)managed=await ensureManagedBrowser/)
+assert.match(COMMERCE_BROWSER_DAEMON,/serviceWorkers:'block',acceptDownloads:false/)
+assert.match(computer,/ensurePersistentCommerceBrowser\(sandbox,targetUrl,reservationPublicRead\)/)
+assert.match(computer,/reusePage:params.keepAlive===true\|\|Boolean\(first.managed\)\|\|Boolean\(reservationPublicRead\)/)
 console.log('agent secure browser verification passed')
