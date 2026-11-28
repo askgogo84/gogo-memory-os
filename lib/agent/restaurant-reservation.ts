@@ -1059,11 +1059,43 @@ async function reservationConflictReview(params:{actor:AgentActor;text:string;in
 function availabilityDetailsReply(){
   return{runId:'',status:'paused' as const,capability:'browser' as const,risk:'low' as const,handledBy:'restaurant-reservation' as const,text:'For an availability-only check, please include the restaurant branch, number of guests, date and time. I will not prepare or submit a reservation.'}
 }
+function reserveGoAvailabilityVenue(name:string){
+  return name.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim()
+    .replace(/\bmalleshwara\b/g,'malleshwaram').replace(/\s+(?:bengaluru|bangalore)(?:\s+india)?$/,'')
+}
+// The official 1522 Malleshwaram outlet links to the ReserveGo brand chooser.
+// Its public outlet directory identifies this branch; verify it again on every read.
+const RESERVEGO_1522_MALLESHWARAM='https://widget.reservego.co/reserveOutlets/659bd24b1a33ffb38833a5e9?source=9'
+async function readReserveGoAvailability(intent:RestaurantReservationIntent,entry:string){
+  const url=new URL(entry)
+  if(url.protocol!=='https:'||!['widget.reservego.co','widget.reservego.com'].includes(url.hostname)||url.port||url.username||url.password)return null
+  const id=/^\/reserveOutlets\/([a-f0-9]{24})\/?$/i.exec(url.pathname)?.[1]?.toLowerCase()
+  if(!id)return null
+  const res=await fetch(`https://api.reservego.co/api/accounts/widget/outlets/${id}`,{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(8000)})
+  if(!res.ok)throw Error('reservego_outlet_unavailable')
+  const verified=await res.json(),venue=verified?.outlet
+  if(verified?.code!=='SUCCESS'||venue?._id!==id||venue.active!==true||venue.deleted!==false||venue.timezone!=='Asia/Kolkata'||
+    typeof venue.name!=='string'||reserveGoAvailabilityVenue(venue.name)!==reserveGoAvailabilityVenue(intent.restaurant))return null
+  const {fetchReservegoSlots}=await import('./reservego')
+  const {slots}=await fetchReservegoSlots(id,intent.requestedDate)
+  const decision=reservationSlotDecision(slots,intent.preferredStart,intent.preferredEnd)
+  const label=safe(venue.name,160)
+  const link=`https://widget.reservego.co/reserveOutlets/${id}?source=9`
+  if(decision.kind==='none')return `ReserveGo shows no selectable time for ${label} on ${intent.requestedDate}. ${link}`
+  const times=decision.kind==='available'?[decision.time]:decision.times
+  const availability=decision.kind==='available'?'shows':'shows other selectable times'
+  return `ReserveGo ${availability} ${times.map(reservationClockLabel).join(', ')} on ${intent.requestedDate} (IST) for ${label}. Check the table for ${intent.partySize} guests on the booking page. ${link}`
+}
 async function readRestaurantAvailability(actor:AgentActor,intent:RestaurantReservationIntent){
   const reply=(text:string)=>({runId:'',status:'paused' as const,capability:'browser' as const,risk:'low' as const,handledBy:'restaurant-reservation' as const,text:text+' No reservation was prepared or submitted.'})
   if(!intent.restaurant||!intent.partySize||!intent.requestedDate||intent.dateClarificationNeeded||intent.timeClarificationNeeded||!intent.preferredStart)return availabilityDetailsReply()
   if(reservationRequestedDateCoverage(intent.requestedDate,'Asia/Kolkata',new Date())===null)return reply('The requested date has passed or is invalid.')
   const deadline=Date.now()+165_000
+  const announcedOutlet=!intent.sourceUrl&&reserveGoAvailabilityVenue(intent.restaurant)==='1522 the pub malleshwaram'?RESERVEGO_1522_MALLESHWARAM:null
+  if(announcedOutlet){
+    const observed=await readReserveGoAvailability(intent,announcedOutlet).catch(()=>null)
+    if(observed)return reply(observed)
+  }
   // Public Google Maps first, then an observed direct provider or venue link.
   const maps=(!intent.sourceUrl||publicMapsEntry(intent.sourceUrl))?await discoverGoogleDining(actor,intent,deadline):null
   const direct=await discoverProviders(intent)
@@ -1072,6 +1104,10 @@ async function readRestaurantAvailability(actor:AgentActor,intent:RestaurantRese
   const options=maps?.partners.length?' Google Maps lists '+maps.partners.join(', ')+'.':''
   if(!provider||deadline-Date.now()<20_000)return reply('I could not verify live table availability for '+intent.restaurant+'.'+options)
   try{
+    if(/^https:\/\/widget\.reservego\.co(?:m)?\/reserveOutlets\//i.test(provider.url)){
+      const observed=await readReserveGoAvailability(intent,provider.url)
+      return reply(observed||'I could not verify that the ReserveGo listing belongs to the requested restaurant branch.')
+    }
     const reserveX=publicReserveXVenue(provider.url)
     const result=await runSecureBrowser({userId:actor.userId,url:provider.url,mode:'read',publicOnly:true,reservationPublicRead:true,reservationVenueOnly:reserveX,readDeadline:deadline,objective:reserveX?reserveXVenueReadObjective:slotReadObjective(intent)})
     if(reserveX){

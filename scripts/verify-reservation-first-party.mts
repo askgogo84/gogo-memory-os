@@ -74,7 +74,7 @@ function makeDb(seed:Record<string,any[]>={},faults:{competingClaim?:boolean;inv
 }
 
 type Browser=(p:any)=>Promise<any>
-function loadReservation(opts:{search:(q:string)=>any[];browser:Browser;db?:ReturnType<typeof makeDb>;calendarIncomplete?:boolean;calendarWindows?:any[]}){
+function loadReservation(opts:{search:(q:string)=>any[];browser:Browser;db?:ReturnType<typeof makeDb>;calendarIncomplete?:boolean;calendarWindows?:any[];reserveGoFetch?:typeof fetch;reserveGoSlots?:(id:string,date:string)=>Promise<{slots:string[];feeSlots:string[]}>}){
   const db=opts.db||makeDb({users:[{id:'fixture-owner',telegram_id:123,whatsapp_id:'919800001501',timezone:'Asia/Kolkata',email:null}]})
   const searches:string[]=[],browserCalls:any[]=[],questions:any[]=[]
   const mod:any={}
@@ -85,8 +85,9 @@ function loadReservation(opts:{search:(q:string)=>any[];browser:Browser;db?:Retu
     name==='./reservation-guest-name'?guestNameModule:name==='@/lib/bot/pending-questions'?{openPendingQuestion:async(q:any)=>{questions.push(q);return `q-${questions.length}`}}:
     name==='@/lib/web-search'?{searchWebResults:async(q:string)=>{searches.push(q);return opts.search(q)}}:
     name==='./secure-computer'?{runSecureBrowser:async(p:any)=>{browserCalls.push(p);return opts.browser(p)}}:
+    name==='./reservego'&&opts.reserveGoSlots?{fetchReservegoSlots:opts.reserveGoSlots}:
     name==='./context-brain'?{buildContextPack:contextPack}:{},
-  Date:Clock,Intl,console,URL,Set,Map,Promise})
+  Date:Clock,Intl,console,URL,Set,Map,Promise,AbortSignal,fetch:opts.reserveGoFetch||(()=>{throw Error('unexpected provider transport')})})
   return{mod,db,searches,browserCalls,questions}
 }
 const lines=(t:string)=>String(t||'').split('\n').filter(l=>l.trim()).length
@@ -322,6 +323,29 @@ await check('availability-only authority cannot be removed from queued research 
   assert.match(out.text,/saved request needs review/)
   assert.equal(h.browserCalls.length,0)
   assert.equal(h.db.tables.agent_approvals?.length||0,0)
+})
+await check('1522 availability uses the exact ReserveGo outlet and returns live slot evidence without asking for approval',async()=>{
+  const id='659bd24b1a33ffb38833a5e9'
+  let reads=0
+  const h=loadReservation({search:()=>{throw Error('unexpected search')},browser:async()=>{throw Error('unexpected browser')},
+    reserveGoFetch:async(url,init)=>{
+      assert.equal(url,'https://api.reservego.co/api/accounts/widget/outlets/'+id)
+      assert.equal(init?.redirect,'error')
+      return Response.json({code:'SUCCESS',outlet:{_id:id,name:'1522 The Pub - Malleshwaram',timezone:'Asia/Kolkata',active:true,deleted:false}})
+    },reserveGoSlots:async(outlet,date)=>{reads++;assert.equal(outlet,id);assert.equal(date,'2026-10-20');return {slots:['21:00'],feeSlots:[]}}})
+  const result=await h.mod.tryRunRestaurantReservation({actor,surface:'whatsapp',text:AVAILABILITY_REQUEST})
+  assert.equal(reads,1)
+  assert.match(result.text,/ReserveGo shows 9pm on 2026-10-20 \(IST\) for 1522 The Pub - Malleshwaram/)
+  assert.match(result.text,/Check the table for 2 guests/)
+  assert.match(result.text,/No reservation was prepared or submitted/)
+  assert.equal(h.db.writes.length,0)
+  const wrong=loadReservation({search:()=>[],browser:async p=>({status:'completed',url:p.url,actions:[],googleDining:{partners:[],links:[],nativeReview:false}}),
+    reserveGoFetch:async()=>Response.json({code:'SUCCESS',outlet:{_id:id,name:'1522 The Pub - Koramangala',timezone:'Asia/Kolkata',active:true,deleted:false}}),
+    reserveGoSlots:async()=>{reads++;return {slots:['21:00'],feeSlots:[]}}})
+  const out=await wrong.mod.tryRunRestaurantReservation({actor,surface:'whatsapp',text:AVAILABILITY_REQUEST})
+  assert.equal(reads,1)
+  assert.ok(!out.text.includes(id))
+  assert.equal(wrong.db.writes.length,0)
 })
 await check('read-only dining gets first refusal before retail discovery and generic answers',async()=>{
   const route=readFileSync('app/api/webhooks/whatsapp/route.ts','utf8')
