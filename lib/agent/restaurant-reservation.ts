@@ -55,7 +55,9 @@ function restaurantName(text:string){
   const atName=raw.match(new RegExp('\\b(?:table|reservation|booking|seats?)\\b(?:\\s+for\\s+(?:a\\s+party\\s+of\\s+)?\\d{1,2}(?:\\s+(?:people|persons?|guests?|pax))?)?\\s+(?:at|in)\\s+(.+?)'+NAME_STOP,'i'))?.[1]
   if(atName&&!GENERIC_NAME.test(atName.trim())&&!temporalVenue(atName))return safe(atName,160)
   const direct=raw.match(new RegExp('\\b(?:book|reserve)\\s+(.+?)'+NAME_STOP,'i'))?.[1]
-  const cleaned=direct?direct.replace(/^me\s+/i,'').replace(/^(?:a|an)\s+(?:table\s+at\s+)?/i,'').replace(/^table\s+at\s+/i,'').trim():''
+  const cleaned=direct?direct.replace(/^me\s+/i,'')
+    .replace(/^(?:(?:a|an|the)\s+)?(?:table|reservation|booking|seats?|dinner|lunch|brunch)\s+(?:at|in)\s+/i,'')
+    .replace(/^(?:at|in|a|an)\s+/i,'').trim():''
   if(cleaned&&!/^for\s+/i.test(cleaned)&&!GENERIC_NAME.test(cleaned)&&!temporalVenue(cleaned))return safe(cleaned,160)
   // 20 Oct live: "Book a table for 2 Saturday 8pm at District 6 near Orion mall" asked "Which restaurant?":
   // the date and time sat between "table for 2" and "at <venue>". A reservation ask whose venue follows a

@@ -148,6 +148,11 @@ await check('time-first exact incident and lowercase venue retain party, date an
   const seating=h.mod.parseRestaurantReservationIntent('Book Naru Noodle Bar for 2 tomorrow at the patio at 8pm')
   assert.equal(seating.restaurant,'Naru Noodle Bar')
   assert.equal(seating.preferredStart,'20:00')
+  for(const lead of ['Book at','Reserve in','Book dinner at','Book me a table at']){
+    const parsed=h.mod.parseRestaurantReservationIntent(`${lead} Naru Noodle Bar for 2 tomorrow at 8pm`)
+    assert.equal(parsed.restaurant,'Naru Noodle Bar',lead)
+    assert.equal(parsed.preferredStart,'20:00',lead)
+  }
   assert.equal(h.mod.parseRestaurantReservationIntent('Book a table for 3 at the next available slot between 7 PM and 9 PM.').restaurant,'')
   for(const phrase of ['the next available slot','the first available slot','the earliest open slot','any available time']){
     const parsed=h.mod.parseRestaurantReservationIntent('Book a table for 2 at '+phrase+' at Toit Indiranagar')
