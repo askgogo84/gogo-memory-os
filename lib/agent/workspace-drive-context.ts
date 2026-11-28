@@ -62,7 +62,7 @@ function exactDriveFilename(text:string):{name:string; metadataOnly:boolean}|nul
   const asksForExactMatch=/\bwhether\s+(?:there\s+(?:is|was)|(?:my\s+)?(?:google\s+)?drive\s+(?:has|contains|found|returned))\s+(?:an?\s+)?exact\s+match\b/i.test(questions)
   const asksIfFileExists=/\bwhether\s+(?:(?:the|this|that|a|an|my|exact)\s+)*(?:file(?:\s*name)?|document|title|it|_{2,})\s+(?:exists?|is\s+(?:present|there|in\s+(?:my\s+)?(?:google\s+)?drive))\b/i.test(questions)
   const wantsExistence=asksForExactMatch||asksIfFileExists||/\b(?:existence[- ]only|metadata[- ]only)\b/i.test(request)
-  const restrictions=request.match(/\b(?:do not|don't|dont|never|without)\s+[^.;!?\n]*/gi)||[]
+  const restrictions:string[]=request.match(/\b(?:do not|don't|dont|never|without)\s+[^.;!?\n]*/gi)??[]
   const prohibitsReading=restrictions.some(clause=>{
     const action=/^(?:do not|don't|dont|never|without)\s+(?:open(?:ing)?|read(?:ing)?|summari[sz](?:e|ing)|extract(?:ing)?|review(?:ing)?|(?:show(?:ing)?|display(?:ing)?)\s+(?:me\s+)?(?:the\s+)?(?:other\s+(?:file(?:\s*name)?s?|titles)\s+or\s+)?(?:(?:file|document)\s+)?(?:contents?|text))\b/i.exec(clause)
     return action!==null&&!/^(?:\s+(?:and|or)\s+(?:open|read|review))*\s+(?:(?:any|all|the)\s+)?other\s+(?:files?|docs?|documents?|spreadsheets?|presentations?)\s*$/i.test(clause.slice(action[0].length))
