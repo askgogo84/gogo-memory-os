@@ -687,3 +687,30 @@ assert.equal(JSON.parse(metaRequest!.body).text.preview_url,false)
 assert.equal(deliveryAdapter.governedOutcomeMessageId('whatsapp.meta.outcome.send',{messages:[{id:'wamid.fixture1'}]}),'wamid.fixture1')
 assert.equal(deliveryAdapter.governedOutcomeMessageId('whatsapp.meta.outcome.send',{messages:[{id:'wamid.fixture1'},{id:'wamid.fixture2'}]}),null)
 console.log('Governed task outcome WhatsApp exact recipient, single body, provider-specific acceptance ID, and callback fixtures passed')
+
+const bookingApprovals=await import('../lib/agent/approval-binding')
+const bookingDraft={lifeEventId,title:'Fixture reservation',startAt:'2026-12-01T10:00:00Z',endAt:'2026-12-01T11:00:00Z',
+  timezone:'Asia/Kolkata',calendarAccount:'calendar@example.test',calendarCredentialKey:'a'.repeat(64)}
+let bookingGrant: Record<string,unknown>
+let readReplacementCalendar=0
+const bookingExecutor=isolateSourceFunctions('lib/agent/booking-calendar-execution.ts',[
+  'bookingCalendarApprovalInput','executeApprovedBookingCalendarForAccount'
+],{
+  PLAN_TYPE:'booking_event_calendar',bookingCalendarEventId:()=>bookingExpected.id,bookingCalendarWireBody,validIso:(s:string)=>!!s,
+  assertApprovalBinding:bookingApprovals.assertApprovalBinding,
+  supabaseAdmin:{from(table:string){
+    const q={select:()=>q,eq:()=>q,order:()=>q,limit:()=>q,maybeSingle:async()=>({error:null,data:table==='agent_runs'?
+      {status:'queued',metadata_json:{plan_type:'booking_event_calendar',proposedEvent:bookingDraft}}:bookingGrant})}
+    return q
+  }},
+  isApprovalExpired:()=>false,calendarAccessForUpdate:async()=>({credentialKey:'b'.repeat(64),token:'replacement-access'}),
+  fetchPrimaryCalendarAccount:async()=>{readReplacementCalendar++;return bookingDraft.calendarAccount},
+  governedApprovedBookingCalendarFetch:async()=>{throw Error('unexpected fixture write')},
+})
+const bookingBinding=await bookingExecutor.bookingCalendarApprovalInput(bookingRun,bookingDraft)
+const replacementBinding=await bookingExecutor.bookingCalendarApprovalInput(bookingRun,{...bookingDraft,calendarCredentialKey:'b'.repeat(64)})
+assert.notEqual(bookingApprovals.buildApprovalBinding(bookingBinding).action_hash,bookingApprovals.buildApprovalBinding(replacementBinding).action_hash)
+bookingGrant={...bookingApprovals.buildApprovalBinding(bookingBinding),status:'approved',execution_payload:{action:'create_booking_calendar_event'}}
+await assert.rejects(()=>bookingExecutor.executeApprovedBookingCalendarForAccount({actor:calendarActor,runId:bookingRun},true),/booking_calendar_approved_account_changed/)
+assert.equal(readReplacementCalendar,0)
+console.log('Booking approval rejects a replacement credential even when the Calendar label matches')

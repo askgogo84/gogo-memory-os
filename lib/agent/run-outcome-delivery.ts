@@ -63,7 +63,7 @@ export async function deliverRunOutcomeNotice(runId:string, ownerId:string, rend
       }
     },
     deferUntil:async()=>runOutcomeQuietUntil(timezone,deps.now?deps.now():new Date(),quiet),
-    ready,
+    ready: async () => (!governedRequest || await (await import('./governed-whatsapp-delivery')).governedTaskOutcomeAllowed(ownerId)) && await ready(),
     begin:token=>rpc('begin_run_outcome_delivery',{p_key:key,p_token:token,p_target:phone,p_snapshot:runOutcomeSnapshot(run)}),
     accepted:async()=>{try{await rpc('reconcile_run_outcome_notice_flags',{p_limit:10})}catch{console.error('RUN_NOTICE_COMPAT_ACK_FAILED')}},
     send:async token=>{

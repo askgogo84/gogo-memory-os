@@ -6,6 +6,8 @@ import { deliveryCallbackUrl, persistAcceptedChunk } from '@/lib/services/delive
 import { bindGovernedForegroundOwner, currentGovernedRun, foregroundInTime, foregroundRuntime, withGovernedForeground } from './governed-run-context'
 import { selectedModelOwner } from './governed-model-call'
 import { openPersonalGovernedRuntimeForOwner } from './governed-runtime'
+import { capabilityPermissionLevel } from './adaptive-autonomy'
+import { evaluateAgentExecutionPolicy } from './policy'
 import type { WhatsAppOperation } from './governed-connector-shapes'
 
 type Env = Record<string, string | undefined>
@@ -55,6 +57,11 @@ export function governedOutcomeMessageId(operation: WhatsAppOperation, response:
   return typeof id === 'string' && /^(?:SM|MM)[a-f0-9]{32}$/i.test(id) ? id : null
 }
 
+export async function governedTaskOutcomeAllowed(owner: string): Promise<boolean> {
+  const permissionLevel = await capabilityPermissionLevel(owner, 'tasks')
+  return evaluateAgentExecutionPolicy({ capability: 'tasks', permissionLevel, mode: 'execute', risk: 'low', irreversible: false }).allowed
+}
+
 export async function sendGovernedOutcomeMessage(p: { owner: string; to: string; text: string; token: string; request: MessageRequest; authorize: () => Promise<boolean> }): Promise<string> {
   return withGovernedForeground(async () => {
     bindGovernedForegroundOwner(p.owner, true)
@@ -62,7 +69,7 @@ export async function sendGovernedOutcomeMessage(p: { owner: string; to: string;
     const inTime = () => foregroundInTime(p.owner) && (!active || active.inTime())
     const authorized = async () => {
       const selected = selectedModelOwner(p.owner)
-      if (!inTime() || selected.kind !== 'governed' || selected.owner !== p.owner || !await p.authorize()) return false
+      if (!inTime() || selected.kind !== 'governed' || selected.owner !== p.owner || !await governedTaskOutcomeAllowed(p.owner) || !await p.authorize()) return false
       return JSON.stringify(governedOutcomeMessage(p.to, p.text, p.token)) === JSON.stringify(p.request)
     }
     const runtime = active?.runtime ?? await foregroundRuntime(p.owner, () => openPersonalGovernedRuntimeForOwner(p.owner))
