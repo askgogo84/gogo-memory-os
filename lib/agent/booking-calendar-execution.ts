@@ -29,7 +29,7 @@ function bookingCalendarApprovalInput(runId:string,input:BookingCalendarInput){
       location:String(input.location||''),
       provider:String(input.provider||''),
       endEstimated:Boolean(input.endEstimated),
-      ...(input.calendarAccount?{calendarAccount:input.calendarAccount,wireBody:bookingCalendarWireBody(runId,bookingCalendarEventId(input.lifeEventId),input)}:{}),
+      ...(input.calendarAccount?{calendarAccount:input.calendarAccount,calendarCredentialKey:input.calendarCredentialKey,wireBody:bookingCalendarWireBody(runId,bookingCalendarEventId(input.lifeEventId),input)}:{}),
     },
   }
 }
@@ -37,7 +37,7 @@ function safe(v: unknown, max = 600) { return String(v ?? '').replace(/\s+/g, ' 
 function validIso(v: unknown) { const s=String(v||'').trim(); return s&&Number.isFinite(Date.parse(s))?s:'' }
 export function bookingCalendarEventId(lifeEventId:string){return `gogo${createHash('sha256').update(`booking-life-event:${lifeEventId}`).digest('hex').slice(0,32)}`}
 
-export type BookingCalendarInput={lifeEventId:string;lifeEventActionId?:string;title:string;startAt:string;endAt:string;timezone:string;location?:string|null;provider?:string|null;sourceUrl?:string|null;endEstimated?:boolean;calendarAccount?:string|null}
+export type BookingCalendarInput={lifeEventId:string;lifeEventActionId?:string;title:string;startAt:string;endAt:string;timezone:string;location?:string|null;provider?:string|null;sourceUrl?:string|null;endEstimated?:boolean;calendarAccount?:string|null;calendarCredentialKey?:string|null}
 
 async function withBookingCalendarAuthority<T>(actor:AgentActor,work:(governed:boolean)=>Promise<T>){
   const selected=selectedModelOwner(actor.legacyTelegramId)
@@ -102,16 +102,17 @@ export async function prepareBookingCalendarApproval(params:{actor:AgentActor;in
 
 async function prepareBookingCalendarApprovalForAccount(params:{actor:AgentActor;input:BookingCalendarInput},governed:boolean){
   const start=validIso(params.input.startAt),end=validIso(params.input.endAt);if(!start||!end||Date.parse(end)<=Date.parse(start))return null
-  let calendarAccount:string|null=null
+  let calendarAccount:string|null=null,calendarCredentialKey:string|null=null
   if(governed){
     const candidate=bookingCalendarWireBody('00000000-0000-4000-8000-000000000000',bookingCalendarEventId(params.input.lifeEventId),{...params.input,startAt:start,endAt:end})
     if(!googleRequestShape('google.calendar.booking.create',PRIMARY_CALENDAR_EVENTS,{method:'POST',headers:{Authorization:'Bearer validation'},body:JSON.stringify(candidate)}))throw Error('booking_calendar_event_invalid')
     const access=await calendarAccessForUpdate(params.actor)
     if(!access.credentialKey)throw Error('booking_calendar_authority_unavailable')
+    calendarCredentialKey=access.credentialKey
     calendarAccount=(await fetchPrimaryCalendarAccount(access.token))?.trim().toLowerCase()||null
     if(!calendarAccount)throw Error('booking_calendar_account_unverified')
   }
-  params={...params,input:{...params.input,startAt:start,endAt:end,calendarAccount}}
+  params={...params,input:{...params.input,startAt:start,endAt:end,calendarAccount,calendarCredentialKey}}
   const existing=await existingPending(params.actor,params.input.lifeEventId)
   if(existing){const reused=await relinkExistingPending({actor:params.actor,input:params.input,existing});if(reused)return{runId:existing.runId,approvalId:existing.approvalId}}
   const tg=String(params.actor.legacyTelegramId),now=new Date().toISOString()
@@ -144,7 +145,7 @@ async function executeApprovedBookingCalendarForAccount(params:{actor:AgentActor
   if(governed){
     if(isApprovalExpired(approval)||!['queued','waiting_approval'].includes(run.status))throw Error('approval_required')
     const access=await calendarAccessForUpdate(params.actor)
-    if(!access.credentialKey||(await fetchPrimaryCalendarAccount(access.token))?.trim().toLowerCase()!==linkedEvent.calendarAccount)throw Error('booking_calendar_approved_account_changed')
+    if(!access.credentialKey||access.credentialKey!==linkedEvent.calendarCredentialKey||(await fetchPrimaryCalendarAccount(access.token))?.trim().toLowerCase()!==linkedEvent.calendarAccount)throw Error('booking_calendar_approved_account_changed')
     const expected=bookingCalendarWireBody(params.runId,eventId,linkedEvent),expectedBody=JSON.stringify(expected)
     const {data:claimed,error:claimError}=await supabaseAdmin.from('agent_runs').update({status:'running',updated_at:new Date().toISOString()}).eq('id',params.runId).eq('telegram_id',tg).in('status',['queued','waiting_approval']).select('id').maybeSingle()
     if(claimError||!claimed)throw Error('agent_run_already_claimed')
