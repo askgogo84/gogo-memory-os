@@ -638,7 +638,7 @@ grant select on public.gogo_governed_connector_prices to service_role;
 -- Materialization uses only the database's scoped evidence row. The narrow
 -- definer grants no direct INSERT privilege on reviewed revisions, receipts,
 -- or pointers. Inputs are treated as candidate metadata, never as authority.
-create unique index gogo_recovery_proposal_per_build on public.gogo_skill_revisions(scope_kind,scope_id,skill_id,build_sha) where behavior_profile is not null;
+create index gogo_recovery_proposal_per_build on public.gogo_skill_revisions(scope_kind,scope_id,skill_id,build_sha,expires_at) where behavior_profile is not null;
 create function public.gogo_materialize_recovery_revision(p_owner text,p_skill_id text,p_build_sha text,p_version text,p_static_digest text,p_revision_digest text,p_title text,p_purpose text)
 returns text language plpgsql security definer set search_path='' as $$
 declare c public.gogo_skill_learning_candidates%rowtype; profile text;
@@ -671,7 +671,7 @@ begin
         when 'email.exact.verify' then 'gmail-verification' when 'reminder.exact.read' then 'reminder-query' else 'watcher-status' end
     )<>cardinality(c.evidence_ids) then return 'unavailable'; end if;
   if exists(select 1 from public.gogo_skill_active where scope_kind='personal' and scope_id=p_owner and skill_id=p_skill_id and (revision_id is not null or active_digest<>p_static_digest)) then return 'stale'; end if;
-  if exists(select 1 from public.gogo_skill_revisions where scope_kind='personal' and scope_id=p_owner and skill_id=p_skill_id and build_sha=p_build_sha and behavior_profile is not null) then return 'existing'; end if;
+  if exists(select 1 from public.gogo_skill_revisions where scope_kind='personal' and scope_id=p_owner and skill_id=p_skill_id and build_sha=p_build_sha and behavior_profile is not null and expires_at>clock_timestamp()) then return 'existing'; end if;
   insert into public.gogo_skill_revisions(scope_kind,scope_id,skill_id,version,base_digest,static_digest,revision_digest,build_sha,title,purpose,author_id,evidence_refs,summary,expires_at,behavior_profile)
     values('personal',p_owner,p_skill_id,p_version,p_static_digest,p_static_digest,p_revision_digest,p_build_sha,p_title,p_purpose,'agent:hachi-learning',c.evidence_ids,'Evidence-backed proposal for the code-owned read recovery profile. Independent test and security receipts and explicit owner publication are required.',c.expires_at,profile)
     on conflict do nothing;

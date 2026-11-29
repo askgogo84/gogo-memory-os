@@ -18,7 +18,9 @@ try {
     exports: m.exports, module: m,
     require: name => name === '@/lib/agent/governed-run-context'
       ? { currentGovernedRun: () => null, currentGovernedForeground: () => null }
-      : require(name),
+      : name === '@/lib/services/google-oauth-origin'
+        ? {googleOAuthOrigin:()=> 'https://app.askgogo.in',googleOAuthStateKey:secret=>secret}
+        : require(name),
     process, Buffer, URLSearchParams,
     console, setTimeout, clearTimeout, AbortSignal, fetch: () => { throw Error('network not allowed') },
   }, { filename: 'lib/services/google-gmail.ts' })

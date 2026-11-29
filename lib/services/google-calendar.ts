@@ -1,3 +1,4 @@
+import { googleOAuthOrigin, googleOAuthStateKey } from '@/lib/services/google-oauth-origin'
 import { createHmac, randomBytes, timingSafeEqual } from 'crypto'
 import { decryptGoogleToken } from '@/lib/security/google-token-crypto'
 import { currentGovernedForeground, currentGovernedRun } from '@/lib/agent/governed-run-context'
@@ -13,14 +14,13 @@ export function fetchPrimaryCalendarEventResponse(accessToken:string,eventId:str
     {headers:{Authorization:`Bearer ${accessToken}`},cache:'no-store'})
 }
 
-const CALENDAR_CALLBACK_URL = 'https://app.askgogo.in/api/calendar/callback'
 const CALENDAR_STATE_TTL_MS = 10 * 60 * 1000
 const CALENDAR_CONNECT_TTL_MS = 15 * 60 * 1000
 
 type CalendarState = { tg:number; purpose:'calendar_oauth'|'calendar_connect'; exp:number; nonce:string }
 
 function calendarStateSecret() {
-  return process.env.CALENDAR_OAUTH_STATE_SECRET || process.env.GMAIL_OAUTH_STATE_SECRET || process.env.CRON_SECRET || ''
+  return googleOAuthStateKey(process.env.CALENDAR_OAUTH_STATE_SECRET || process.env.GMAIL_OAUTH_STATE_SECRET || process.env.CRON_SECRET || '')
 }
 function calendarSignature(encoded:string) {
   const secret=calendarStateSecret()
@@ -60,7 +60,7 @@ export function buildCalendarConnectUrl(telegramId:number):string|null {
   if(!Number.isSafeInteger(telegramId)||telegramId===0)return null
   const payload=`${Math.trunc(telegramId)}.${Math.floor((Date.now()+CALENDAR_CONNECT_TTL_MS)/1000).toString(36)}.${randomBytes(8).toString('base64url')}`
   const signature=shortConnectSignature(payload)
-  return signature?`https://app.askgogo.in/api/calendar/connect?token=c1.${payload}.${signature}`:null
+  return signature?`${googleOAuthOrigin()}/api/calendar/connect?token=c1.${payload}.${signature}`:null
 }
 export function verifyCalendarConnectToken(token:string):number|null {
   const value=String(token||'')
@@ -89,10 +89,11 @@ export function getAuthUrl(telegramId: number): string {
   // Do not issue a validly signed OAuth callback state for a rounded BIGINT owner.
   if(!Number.isSafeInteger(telegramId)||telegramId===0)throw new Error('calendar_oauth_owner_invalid')
   const state=encodeCalendarState({tg:telegramId,purpose:'calendar_oauth',exp:Date.now()+CALENDAR_STATE_TTL_MS,nonce:randomBytes(16).toString('base64url')})
-  if(!state)throw new Error('calendar_oauth_state_secret_missing')
+  const origin=googleOAuthOrigin()
+  if(!state||!origin)throw new Error('calendar_oauth_state_secret_missing')
   const params = new URLSearchParams({
     client_id: process.env.GOOGLE_CLIENT_ID!,
-    redirect_uri: CALENDAR_CALLBACK_URL,
+    redirect_uri: origin + '/api/calendar/callback',
     response_type: 'code',
     scope: 'https://www.googleapis.com/auth/calendar.events',
     access_type: 'offline',
@@ -105,6 +106,8 @@ export function getAuthUrl(telegramId: number): string {
 
 export async function exchangeCode(code: string): Promise<{ access_token: string; refresh_token: string } | null> {
   try {
+    const origin = googleOAuthOrigin()
+    if (!origin) return null
     const response = await fetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -112,7 +115,7 @@ export async function exchangeCode(code: string): Promise<{ access_token: string
         code,
         client_id: process.env.GOOGLE_CLIENT_ID!,
         client_secret: process.env.GOOGLE_CLIENT_SECRET!,
-        redirect_uri: CALENDAR_CALLBACK_URL,
+        redirect_uri: origin + '/api/calendar/callback',
         grant_type: 'authorization_code',
       }),
       cache:'no-store',

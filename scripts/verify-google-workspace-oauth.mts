@@ -88,6 +88,38 @@ assert.equal(gmail.buildGmailConnectUrl(Number.NaN), null)
 assert.equal(calendar.buildCalendarConnectUrl(0), null)
 
 
+// Verify both real Google helpers remain bound to the explicit staging origin.
+const priorOrigin = process.env.GOGO_GOOGLE_OAUTH_ORIGIN
+const priorFetch = globalThis.fetch
+try {
+  const stagingOrigin = 'https://askgogo-hachi-staging.example.test'
+  process.env.GOGO_GOOGLE_OAUTH_ORIGIN = stagingOrigin
+  for (const [provider,connect,authorize,consume,exchange,productionState] of [
+    ['calendar',calendar.buildCalendarConnectUrl,calendar.getAuthUrl,calendar.consumeCalendarOauthState,calendar.exchangeCode,calendarState],
+    ['gmail',gmail.buildGmailConnectUrl,gmail.getGmailAuthUrl,gmail.consumeGmailOauthState,gmail.exchangeGmailCode,oauthState],
+  ] as const) {
+    assert.equal(new URL(connect(telegramId)!).origin,stagingOrigin)
+    const request=new URL(authorize(telegramId)!)
+    const redirect=stagingOrigin+'/api/'+provider+'/callback'
+    assert.equal(request.searchParams.get('redirect_uri'),redirect)
+    assert.equal(consume(request.searchParams.get('state')!),telegramId)
+    assert.equal(consume(productionState),null,'staging must not accept production state even with the same fixture key')
+    globalThis.fetch=(async(url,init)=>{
+      assert.equal(String(url),'https://oauth2.googleapis.com/token')
+      assert.equal(new URLSearchParams(String(init?.body)).get('redirect_uri'),redirect)
+      return Response.json({access_token:'fixture-only',refresh_token:'fixture-only'})
+    }) as typeof fetch
+    assert.equal((await exchange('fixture-code'))?.access_token,'fixture-only')
+  }
+  process.env.GOGO_GOOGLE_OAUTH_ORIGIN='https://app.askgogo.in/'
+  assert.equal(gmail.buildGmailConnectUrl(telegramId),null)
+  assert.equal(calendar.buildCalendarConnectUrl(telegramId),null)
+} finally {
+  globalThis.fetch = priorFetch
+  if (priorOrigin===undefined) delete process.env.GOGO_GOOGLE_OAUTH_ORIGIN
+  else process.env.GOGO_GOOGLE_OAUTH_ORIGIN=priorOrigin
+}
+
 // Composio Google consent is owner-bound. Exercise the ACTUAL transpiled GET
 // handler with inert session/provider mocks; no real OAuth, credentials or fetch.
 const gmailConnectSource = readFileSync(new URL('../app/api/email/google/connect/route.ts', import.meta.url), 'utf8')

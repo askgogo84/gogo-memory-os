@@ -123,7 +123,7 @@ assert.deepEqual(exactRecoveryMatch([{title:' Rent '}],r=>r.title,'rent',true),{
 const rb=catalogBaseDefinitions('personal').find(d=>d.id==='calendar.exact.read')!
 const rn={...rb,sopVersion:'1.0.1',runtimeProfile:'calendar_exact_v1' as const}
 const rd=skillRevisionDigest(rb),nd=skillRevisionDigest(rn)
-const materialize=(owner:string)=>db.query<{r:string}>('select public.gogo_materialize_recovery_revision($1,$2,$3,$4,$5,$6,$7,$8) as r',[owner,rb.id,sha,rn.sopVersion,rd,nd,rb.title,rb.purpose]).then(x=>x.rows[0].r)
+const materialize=(owner:string,version=rn.sopVersion,digest=nd)=>db.query<{r:string}>('select public.gogo_materialize_recovery_revision($1,$2,$3,$4,$5,$6,$7,$8) as r',[owner,rb.id,sha,version,rd,digest,rb.title,rb.purpose]).then(x=>x.rows[0].r)
 assert.equal(await materialize('102'),'unavailable')
 assert.equal(await materialize('101'),'proposed')
 assert.equal(await materialize('101'),'existing')
@@ -148,6 +148,20 @@ assert.equal(await change('personal','101','101',rb.id,'publish',proposal.id,0,r
 await db.exec("update public.user_consent_settings set memory_enabled=true where telegram_id=101")
 assert.equal(await change('personal','101','101',rb.id,'publish',proposal.id,0,rd,rd),'changed')
 assert.equal(await change('personal','101','101',rb.id,'rollback',null,1,nd,rd),'changed')
+// Expiration cannot make this build permanently ineligible for fresh evidence.
+await db.exec('reset role')
+await db.query("update public.gogo_skill_revisions set expires_at=now()-interval '1 hour' where id=$1",[proposal.id])
+await db.query("update public.gogo_skill_learning_candidates set expires_at=now()-interval '1 hour' where scope_id='101' and skill_id=$1",[rb.id])
+await db.exec('set role service_role')
+const renewed={...rn,sopVersion:'1.0.2'}
+const renewedDigest=skillRevisionDigest(renewed)
+assert.equal(await materialize('101',renewed.sopVersion,renewedDigest),'unavailable')
+assert.equal(await propose('101'),'created')
+assert.equal(await materialize('101',renewed.sopVersion,renewedDigest),'proposed')
+assert.equal(await materialize('101','1.0.3',skillRevisionDigest({...rn,sopVersion:'1.0.3'})),'existing')
+const replacement=(await db.query<{id:string}>("select id from public.gogo_skill_revisions where skill_id=$1 and version=$2",[rb.id,renewed.sopVersion])).rows[0]
+assert.notEqual(replacement.id,proposal.id)
+assert.equal(await change('personal','101','101',rb.id,'publish',replacement.id,2,rd,rd),'unreviewed')
 assert.equal(await workspace(ws,'102'),'forbidden')
 assert.equal(await workspace(ws,'103'),'forbidden')
 assert.equal(await workspace(otherWs,'101'),'forbidden')

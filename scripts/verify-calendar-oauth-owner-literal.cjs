@@ -26,6 +26,7 @@ const js = ts.transpileModule(original, {
 const moduleStub = { exports: {} }
 new Function('require', 'module', 'exports', js)(
   name => {
+    if (name === '@/lib/services/google-oauth-origin') return {googleOAuthOrigin:()=> 'https://app.askgogo.in',googleOAuthStateKey:secret=>secret}
     if (name === 'crypto' || name === 'node:crypto') return require('node:crypto')
     if (name === '@/lib/security/google-token-crypto') return {
       decryptGoogleToken() { throw new Error('NO_REAL_TOKEN_ACCESS') },

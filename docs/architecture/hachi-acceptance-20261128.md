@@ -217,3 +217,7 @@ After an Instamart handoff, ask `check instamart order <exact order ID>` to veri
 The Browserbase control plane now checks project, context, session identifier and deployment-owned scope/owner metadata before a new or reused session can attach. A mismatched read-back cannot trigger replacement or release of the returned ID. Separate Hachi budget and live provider journeys remain open.
 
 A current workspace owner or admin may use `revoke sop <revision id>` for a published SOP in their scope. Revoked contents are excluded from review and lookup. The previous revision is not reactivated for dates covered by the revoked revision. A fresh proposal still requires a separate publisher. Revocation records actor and timestamp for audit.
+
+For isolated Google staging, configure `GOGO_GOOGLE_OAUTH_ORIGIN` to the protected staging app HTTPS origin. Register the same origin with `/api/calendar/callback` and `/api/gmail/callback` in the staging OAuth client. Both initiation and exchange use that origin, and staging states are origin-bound. The usual production origin applies when the override is absent. [Google OAuth redirect contract](https://developers.google.com/identity/protocols/oauth2/web-server).
+
+Expired recovery proposals remain immutable. Once a new evidence candidate exists on the same build, Hachi can propose a new revision. A replacement requires its own independent test and security receipts.

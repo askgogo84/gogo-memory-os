@@ -1,3 +1,4 @@
+import { googleOAuthOrigin, googleOAuthStateKey } from '@/lib/services/google-oauth-origin'
 import { currentGovernedForeground, currentGovernedRun } from '@/lib/agent/governed-run-context'
 
 async function governedRead(operation:import('@/lib/agent/governed-connector-shapes').GoogleOperation,url:string,init:RequestInit={},owner?:string|number){
@@ -21,7 +22,6 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   })
 }
 
-const GMAIL_CALLBACK_URL = 'https://app.askgogo.in/api/gmail/callback'
 const CONNECT_TTL_MS = 15 * 60 * 1000
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000
 
@@ -45,7 +45,7 @@ type SignedGoogleState = {
 }
 
 function stateSecret() {
-  return process.env.GMAIL_OAUTH_STATE_SECRET || process.env.CRON_SECRET || ''
+  return googleOAuthStateKey(process.env.GMAIL_OAUTH_STATE_SECRET || process.env.CRON_SECRET || '')
 }
 
 function sign(encoded: string) {
@@ -95,7 +95,7 @@ export function buildGmailConnectUrl(telegramId: number): string | null {
     exp: Date.now() + CONNECT_TTL_MS,
     nonce: randomBytes(16).toString('base64url'),
   })
-  return token ? `https://app.askgogo.in/api/gmail/connect?token=${encodeURIComponent(token)}` : null
+  return token ? `${googleOAuthOrigin()}/api/gmail/connect?token=${encodeURIComponent(token)}` : null
 }
 
 export function verifyGmailConnectToken(token: string): number | null {
@@ -110,7 +110,7 @@ export function buildGmailSendConnectUrl(telegramId:number):string|null {
     exp:Date.now()+CONNECT_TTL_MS,
     nonce:randomBytes(16).toString('base64url'),
   })
-  return token?`https://app.askgogo.in/api/gmail/send/connect?token=${encodeURIComponent(token)}`:null
+  return token?`${googleOAuthOrigin()}/api/gmail/send/connect?token=${encodeURIComponent(token)}`:null
 }
 
 export function verifyGmailSendConnectToken(token:string):number|null {
@@ -147,10 +147,11 @@ export function consumeGmailSendOauthState(state:string):number|null {
 
 export function getGmailAuthUrl(telegramId: number): string | null {
   const state = issueGmailOauthState(telegramId)
-  if (!state) return null
+  const origin = googleOAuthOrigin()
+  if (!state || !origin) return null
   const params = new URLSearchParams({
     client_id: process.env.GOOGLE_CLIENT_ID || '',
-    redirect_uri: GMAIL_CALLBACK_URL,
+    redirect_uri: origin + '/api/gmail/callback',
     response_type: 'code',
     scope: GOOGLE_WORKSPACE_READ_SCOPES.join(' '),
     access_type: 'offline',
@@ -164,10 +165,11 @@ export function getGmailAuthUrl(telegramId: number): string | null {
 
 export function getGmailSendAuthUrl(telegramId:number):string|null {
   const state=issueGmailSendOauthState(telegramId)
-  if(!state)return null
+  const origin=googleOAuthOrigin()
+  if(!state||!origin)return null
   const params=new URLSearchParams({
     client_id:process.env.GOOGLE_CLIENT_ID||'',
-    redirect_uri:GMAIL_CALLBACK_URL,
+    redirect_uri:origin + '/api/gmail/callback',
     response_type:'code',
     scope:[...GOOGLE_WORKSPACE_READ_SCOPES,GOOGLE_GMAIL_SEND_SCOPE].join(' '),
     access_type:'offline',
@@ -182,6 +184,8 @@ export async function exchangeGmailCode(
   code: string
 ): Promise<{ access_token: string; refresh_token?: string; expires_in?: number; scope?: string; token_type?: string } | null> {
   try {
+    const origin = googleOAuthOrigin()
+    if (!origin) return null
     const response = await fetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -189,7 +193,7 @@ export async function exchangeGmailCode(
         code,
         client_id: process.env.GOOGLE_CLIENT_ID || '',
         client_secret: process.env.GOOGLE_CLIENT_SECRET || '',
-        redirect_uri: GMAIL_CALLBACK_URL,
+        redirect_uri: origin + '/api/gmail/callback',
         grant_type: 'authorization_code',
       }),
       cache: 'no-store',
