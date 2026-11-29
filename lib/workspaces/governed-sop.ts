@@ -51,13 +51,14 @@ export async function governedWorkspaceSop(owner: string, id: string, command: S
   if (result.error) throw new WorkspaceError('workspace_unavailable')
   await requireRole()
   const row = result.data
+  const department = typeof row?.department === 'string' ? ' · department ' + row.department : ''
   let answer = 'The SOP is unavailable for this workspace, date, or role.'
   if (row?.state === 'proposed') {
     answer = 'SOP proposal ' + row.id + ' is waiting for a different owner or admin. Use “review sop ' + row.id + '” to inspect the pasted content and source.'
   } else if (row?.state === 'published') {
-    answer = 'Published ' + row.slug + ' with effect from ' + row.effective + '.'
+    answer = 'Published ' + row.slug + ' with effect from ' + row.effective + department + '.'
   } else if (row?.state === 'read' || row?.state === 'review') {
-    answer = [row.slug + ' · effective ' + row.effective, 'Proposer-supplied source: ' + row.source, '', row.content,
+    answer = [row.slug + ' · effective ' + row.effective + department, 'Proposer-supplied source: ' + row.source, '', row.content,
       ...(row.state === 'review' ? ['', 'To approve this exact version, use “publish sop ' + row.id + '”.'] : [])].join('\n')
   }
   return { answer, source: { label: 'Workspace SOP records', checkedAt: new Date().toISOString(), firstRecordAt: null, lastRecordAt: null } }

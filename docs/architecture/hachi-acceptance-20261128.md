@@ -199,3 +199,9 @@ A governed workspace can now use exact `stage cancellation review <recorded-orde
 - AskGogo can review available Instamart payment methods for an exact verified cart using `review instamart checkout <task-id>`. It matches the cart ID, saved address, basket and total on both sides of the provider payment-method lookup. Final checkout remains in the Swiggy app. [Swiggy payment-method contract](https://mcp.swiggy.com/builders/docs/reference/instamart/get_payment_options/)
 
 These paths were exercised with inert HTTP shapes or isolated SQL fixtures. The connection and policy setup in the release candidate still requires owner-reviewed tariffs, a private test workspace, test WhatsApp and Calendar identities, and approved provider effects. Managed browser pricing and enforcement, commerce checkout/payment across the partner handoff, and external SecondBrain actions remain open. Live evidence for this checkpoint is 0/52.
+
+### Department SOP access
+
+SecondBrain workspaces with actor policies enabled now scope SOP proposals, publication and historical reads to the current department assignment. A publisher must be a different owner or admin in that department. Publication rechecks the proposer’s assignment, and disabling department policies cannot make existing department SOPs workspace-wide. Isolated database fixtures cover cross-department reads and publication, reassignment, policy changes and existing workspace-wide records.
+
+The selected SecondBrain workspace now also accepts a short UTF-8 text file as an SOP proposal through the existing Ask endpoint. The file name is recorded as the proposer-supplied source. The document is handled as inert text and a separate authorized publisher is still required. PDF, office documents and mailbox ingestion remain open.

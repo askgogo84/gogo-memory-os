@@ -804,6 +804,7 @@ create table public.gogo_workspace_sops (
   id uuid primary key default gen_random_uuid(),
   scope_kind text not null default 'workspace' check(scope_kind='workspace'),
   scope_id text not null,
+  department_id text,
   slug text not null check(slug ~ '^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$'),
   effective_on date not null check(effective_on >= date '2000-01-01' and effective_on <= date '9999-12-31'),
   source_label text not null check(length(trim(source_label)) between 1 and 160),
@@ -813,8 +814,9 @@ create table public.gogo_workspace_sops (
   publisher text check(publisher<>proposer),
   published_at timestamptz,
   check((publisher is null)=(published_at is null)),
-  unique(scope_id,slug,effective_on),
-  foreign key(scope_kind,scope_id) references public.gogo_governed_policies(scope_kind,scope_id) on delete restrict
+  unique nulls not distinct(scope_id,department_id,slug,effective_on),
+  foreign key(scope_kind,scope_id) references public.gogo_governed_policies(scope_kind,scope_id) on delete restrict,
+  foreign key(scope_id,department_id) references public.gogo_governed_departments(scope_id,department_id) on delete restrict
 );
 alter table public.gogo_workspace_sops enable row level security;
 revoke all on public.gogo_workspace_sops from public,anon,authenticated,service_role;
@@ -825,6 +827,8 @@ create function public.gogo_workspace_sop_action(p_scope text,p_actor text,p_act
 returns jsonb language plpgsql security invoker set search_path='' as $$
 declare
   actor_role text;
+  requires_department boolean;
+  actor_department text;
   revision public.gogo_workspace_sops%rowtype;
 begin
   if p_scope is null or p_scope !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' or
@@ -832,7 +836,8 @@ begin
     p_action is null or p_action not in ('propose','publish','read','review') then
     return jsonb_build_object('state','unavailable');
   end if;
-  perform 1 from public.gogo_governed_policies where scope_kind='workspace' and scope_id=p_scope and enabled and valid_until>clock_timestamp() for share;
+  select require_actor_policy into requires_department from public.gogo_governed_policies
+    where scope_kind='workspace' and scope_id=p_scope and enabled and valid_until>clock_timestamp() for share;
   if not found then return jsonb_build_object('state','unavailable'); end if;
   perform 1 from public.users where telegram_id::text=p_actor and access_status='active' for share;
   if not found then return jsonb_build_object('state','unavailable'); end if;
@@ -840,6 +845,15 @@ begin
   if not found or actor_role not in ('owner','admin','member','viewer') then return jsonb_build_object('state','unavailable'); end if;
   perform 1 from public.workspaces where id::text=p_scope and pilot_read_only=true for share;
   if not found then return jsonb_build_object('state','unavailable'); end if;
+
+  if requires_department then
+    select a.department_id into actor_department
+      from public.gogo_governed_workspace_actors a
+      join public.gogo_governed_departments d on d.scope_id=a.scope_id and d.department_id=a.department_id
+      where a.scope_id=p_scope and a.actor_id=p_actor and a.enabled and a.valid_until>clock_timestamp()
+        and d.enabled and d.valid_until>clock_timestamp() for share of a,d;
+    if not found then return jsonb_build_object('state','unavailable'); end if;
+  end if;
 
   if p_action='propose' then
     if actor_role='viewer' or p_slug is null or p_slug !~ '^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?$' or
@@ -850,7 +864,7 @@ begin
       return jsonb_build_object('state','unavailable');
     end if;
     perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('workspace-sop:'||p_scope,0));
-    select * into revision from public.gogo_workspace_sops where scope_id=p_scope and slug=p_slug and effective_on=p_date;
+    select * into revision from public.gogo_workspace_sops where scope_id=p_scope and department_id is not distinct from actor_department and slug=p_slug and effective_on=p_date;
     if found then
       if revision.proposer=p_actor and revision.source_label=p_source and revision.content=p_content and revision.publisher is null then
         return jsonb_build_object('state','proposed','id',revision.id);
@@ -860,18 +874,18 @@ begin
     if (select count(*) from public.gogo_workspace_sops where scope_id=p_scope and publisher is null)>=100 then
       return jsonb_build_object('state','unavailable');
     end if;
-    insert into public.gogo_workspace_sops(scope_id,slug,effective_on,source_label,content,proposer)
-      values(p_scope,p_slug,p_date,p_source,p_content,p_actor) returning * into revision;
+    insert into public.gogo_workspace_sops(scope_id,department_id,slug,effective_on,source_label,content,proposer)
+      values(p_scope,actor_department,p_slug,p_date,p_source,p_content,p_actor) returning * into revision;
     return jsonb_build_object('state','proposed','id',revision.id);
   end if;
 
   if p_action='read' then
-    select * into revision from public.gogo_workspace_sops where scope_id=p_scope and slug=p_slug and publisher is not null and
+    select * into revision from public.gogo_workspace_sops where scope_id=p_scope and department_id is not distinct from actor_department and slug=p_slug and publisher is not null and
       effective_on<=coalesce(p_date,(clock_timestamp() at time zone 'Asia/Kolkata')::date)
       order by effective_on desc limit 1;
   else
     if actor_role not in ('owner','admin') then return jsonb_build_object('state','unavailable'); end if;
-    select * into revision from public.gogo_workspace_sops where scope_id=p_scope and id=p_id;
+    select * into revision from public.gogo_workspace_sops where scope_id=p_scope and department_id is not distinct from actor_department and id=p_id;
   end if;
   if revision.id is null then return jsonb_build_object('state','unavailable'); end if;
 
@@ -882,13 +896,19 @@ begin
     perform 1 from public.workspace_members where workspace_id::text=p_scope and telegram_id::text=revision.proposer and
       role::text in ('owner','admin','member') for share;
     if not found then return jsonb_build_object('state','unavailable'); end if;
+    if requires_department then
+      perform 1 from public.gogo_governed_workspace_actors
+        where scope_id=p_scope and actor_id=revision.proposer and department_id=actor_department
+          and enabled and valid_until>clock_timestamp() for share;
+      if not found then return jsonb_build_object('state','unavailable'); end if;
+    end if;
     update public.gogo_workspace_sops set publisher=p_actor,published_at=clock_timestamp()
       where scope_id=p_scope and id=revision.id and publisher is null returning * into revision;
     if not found then return jsonb_build_object('state','unavailable'); end if;
-    return jsonb_build_object('state','published','slug',revision.slug,'effective',revision.effective_on);
+    return jsonb_build_object('state','published','slug',revision.slug,'effective',revision.effective_on,'department',revision.department_id);
   end if;
   return jsonb_build_object('state',p_action,'id',revision.id,'slug',revision.slug,'effective',revision.effective_on,
-    'source',revision.source_label,'content',revision.content);
+    'source',revision.source_label,'content',revision.content,'department',revision.department_id);
 end $$;
 revoke all on function public.gogo_workspace_sop_action(text,text,text,text,date,uuid,text,text) from public,anon,authenticated,service_role;
 grant execute on function public.gogo_workspace_sop_action(text,text,text,text,date,uuid,text,text) to service_role;

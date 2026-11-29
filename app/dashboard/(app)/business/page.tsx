@@ -29,6 +29,8 @@ export default async function BusinessPage({ searchParams }: { searchParams?: Pr
   const session = await getSession()
   const wanted = (await searchParams)?.ws
   const loaded = await load(String(session?.telegramId || ''), wanted)
+  const hachi = loaded.state === 'ok' && !!loaded.detail && process.env.GOGO_HACHI_ENFORCEMENT === '1' &&
+    String(process.env.GOGO_HACHI_WORKSPACES || '').split(',').some(id => id.trim() === loaded.detail?.id)
   return (
     <div className="mx-auto w-full max-w-[1000px] pb-10">
       {loaded.state === 'setup' && <Header />}
@@ -47,8 +49,8 @@ export default async function BusinessPage({ searchParams }: { searchParams?: Pr
           <CreateWorkspaceForm />
         </section>
       </>}
-      {loaded.state === 'ok' && loaded.detail && <BusinessWorkspace workspaces={loaded.workspaces} detail={loaded.detail} />}
-      {loaded.state==='ok'&&loaded.detail&&['owner','admin'].includes(loaded.detail.myRole)&&process.env.GOGO_HACHI_ENFORCEMENT==='1'&&String(process.env.GOGO_HACHI_WORKSPACES||'').split(',').map(x=>x.trim()).includes(loaded.detail.id)&&<HachiSkillReview key={loaded.detail.id} workspaceId={loaded.detail.id}/>}
+      {loaded.state === 'ok' && loaded.detail && <BusinessWorkspace workspaces={loaded.workspaces} detail={loaded.detail} hachi={hachi} />}
+      {loaded.state==='ok'&&loaded.detail&&['owner','admin'].includes(loaded.detail.myRole)&&hachi&&<HachiSkillReview key={loaded.detail.id} workspaceId={loaded.detail.id}/>}
     </div>
   )
 }
