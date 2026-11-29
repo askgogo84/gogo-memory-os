@@ -11,6 +11,7 @@ import {gmailConsentState} from './gmail-consent'
 import {selectedModelOwner,GovernedModelError} from './governed-model-call'
 import {currentGovernedRun,currentGovernedForeground,foregroundRuntime,foregroundInTime} from './governed-run-context'
 import {openPersonalGovernedRuntimeForOwner,type GovernedRuntime} from './governed-runtime'
+import {exactCalendarAccount} from './governed-calendar-create'
 import {googleRequestShape,type GoogleOperation,type GoogleRequest} from './governed-connector-shapes'
 type Family='calendar'|'workspace'
 type TokenBinding={owner:string;family:Family;sourceHash:string;expiresAt:number}
@@ -62,11 +63,16 @@ async function permission(owner:string,op:GoogleOperation):Promise<boolean>{
 type SendAuthority={actorId:string;senderAccount:string;expectedBody:string;authorize:()=>Promise<boolean>}
 type MoveAuthority={actorId:string;credentialKey:string;expectedUrl:string;expectedBody:string;expectedEtag:string;authorize:()=>Promise<boolean>}
 type BookingAuthority=Omit<MoveAuthority,'expectedEtag'>
+type CreateAuthority=BookingAuthority&{secondaryCalendar?:string}
 type DeleteAuthority=Omit<MoveAuthority,'expectedBody'>
-type WriteAuthority=({kind:'gmail'}&SendAuthority)|({kind:'calendar'}&MoveAuthority)|({kind:'calendar_booking'}&BookingAuthority)|({kind:'calendar_delete';expectedBody:undefined}&DeleteAuthority)
-async function primaryMoveSnapshot(owner:string,actorId:string,credentialKey:string):Promise<CredentialSnapshot|null>{
+type WriteAuthority=({kind:'gmail'}&SendAuthority)|({kind:'calendar'}&MoveAuthority)|({kind:'calendar_booking'}&BookingAuthority)|({kind:'calendar_create'}&CreateAuthority)|({kind:'calendar_delete';expectedBody:undefined}&DeleteAuthority)
+async function calendarMutationSnapshot(owner:string,actorId:string,credentialKey:string,secondaryCalendar?:string):Promise<CredentialSnapshot|null>{
   const r=await supabaseAdmin.from('users').select('id,telegram_id::text,access_status,google_calendar_connected,google_refresh_token').eq('id',actorId).eq('telegram_id',owner).maybeSingle()
-  if(r.error||r.data?.id!==actorId||typeof r.data.telegram_id!=='string'||exactSessionOwnerId(r.data.telegram_id)!==owner||r.data.access_status!=='active'||r.data.google_calendar_connected!==true||nonemptyHash(r.data.google_refresh_token)!==credentialKey)return null
+  if(r.error||r.data?.id!==actorId||typeof r.data.telegram_id!=='string'||exactSessionOwnerId(r.data.telegram_id)!==owner||r.data.access_status!=='active')return null
+  if(secondaryCalendar){
+    const extra=await supabaseAdmin.from('google_calendar_accounts').select('email,refresh_token').eq('telegram_id',owner).eq('email',secondaryCalendar).maybeSingle()
+    if(extra.error||extra.data?.email!==secondaryCalendar||nonemptyHash(extra.data.refresh_token)!==credentialKey)return null
+  }else if(r.data.google_calendar_connected!==true||nonemptyHash(r.data.google_refresh_token)!==credentialKey)return null
   return {refreshHashes:new Set([credentialKey]),accessHashes:new Set<string>()}
 }
 async function primarySendSnapshot(owner:string,actorId:string,senderAccount:string):Promise<CredentialSnapshot|null>{
@@ -102,9 +108,10 @@ export async function governedApprovedBookingCalendarFetch(url:string,init:Reque
   if(!authority?.actorId||!/^[a-f0-9]{64}$/.test(authority.credentialKey)||url!==authority.expectedUrl||init.body!==authority.expectedBody||typeof authority.authorize!=='function')throw new GovernedModelError('exact_calendar_approval_required')
   return governedGoogleRequest('google.calendar.booking.create',url,init,owner,deps,{...authority,kind:'calendar_booking'})
 }
-export async function governedApprovedCalendarCreateFetch(url:string,init:RequestInit,owner:string,authority:BookingAuthority,deps?:Deps):Promise<Response>{
+export async function governedApprovedCalendarCreateFetch(url:string,init:RequestInit,owner:string,authority:CreateAuthority,deps?:Deps):Promise<Response>{
   if(!authority?.actorId||!/^[a-f0-9]{64}$/.test(authority.credentialKey)||url!==authority.expectedUrl||init.body!==authority.expectedBody||typeof authority.authorize!=='function')throw new GovernedModelError('exact_calendar_approval_required')
-  return governedGoogleRequest('google.calendar.create',url,init,owner,deps,{...authority,kind:'calendar_booking'})
+  if(authority.secondaryCalendar&&(!exactCalendarAccount.test(authority.secondaryCalendar)||authority.secondaryCalendar!==authority.secondaryCalendar.toLowerCase()))throw new GovernedModelError('exact_calendar_approval_required')
+  return governedGoogleRequest('google.calendar.create',url,init,owner,deps,{...authority,kind:'calendar_create'})
 }
 export async function governedApprovedCalendarDeleteFetch(url:string,init:RequestInit,owner:string,authority:DeleteAuthority,deps?:Deps):Promise<Response>{
   if(!authority?.actorId||!/^[a-f0-9]{64}$/.test(authority.credentialKey)||url!==authority.expectedUrl||
@@ -134,10 +141,10 @@ async function governedGoogleRequest(operation:GoogleOperation,url:string,init:R
   }
   const check=async()=>{
     if(!stillGoverned())return false
-    if(write&&(pinned.body!==write.expectedBody||await write.authorize()!==true||write.kind==='gmail'&&operation!=='google.gmail.send'||write.kind==='calendar'&&(operation!=='google.calendar.move'||request.url!==write.expectedUrl||new Headers(pinned.headers).get('if-match')!==write.expectedEtag)||write.kind==='calendar_delete'&&(operation!=='google.calendar.delete'||request.url!==write.expectedUrl||new Headers(pinned.headers).get('if-match')!==write.expectedEtag)||write.kind==='calendar_booking'&&((operation!=='google.calendar.booking.create'&&operation!=='google.calendar.create')||request.url!==write.expectedUrl)))return false
+    if(write&&(pinned.body!==write.expectedBody||await write.authorize()!==true||write.kind==='gmail'&&operation!=='google.gmail.send'||write.kind==='calendar'&&(operation!=='google.calendar.move'||request.url!==write.expectedUrl||new Headers(pinned.headers).get('if-match')!==write.expectedEtag)||write.kind==='calendar_delete'&&(operation!=='google.calendar.delete'||request.url!==write.expectedUrl||new Headers(pinned.headers).get('if-match')!==write.expectedEtag)||write.kind==='calendar_booking'&&(operation!=='google.calendar.booking.create'||request.url!==write.expectedUrl)||write.kind==='calendar_create'&&(operation!=='google.calendar.create'||request.url!==write.expectedUrl)))return false
     if(parent&&await parent.authorize()!==true)return false
     if(!(await (deps?.permission||permission)(owner,operation)))return false
-    const current=deps?await deps.snapshot(owner,which):write?.kind==='gmail'?await primarySendSnapshot(owner,write.actorId,write.senderAccount):write?await primaryMoveSnapshot(owner,write.actorId,write.credentialKey):await readCredentialSnapshot(owner,which)
+    const current=deps?await deps.snapshot(owner,which):write?.kind==='gmail'?await primarySendSnapshot(owner,write.actorId,write.senderAccount):write?await calendarMutationSnapshot(owner,write.actorId,write.credentialKey,write.kind==='calendar_create'?write.secondaryCalendar:undefined):await readCredentialSnapshot(owner,which)
     return !!current&&credentialAuthorized(request,owner,current,minted.get(runtime)?.get(hash(request.credential)),now())&&(!parent||await parent.authorize()===true)&&(!write||await write.authorize()===true)&&stillGoverned()
   }
   const inTime=()=>now()<deadline&&!pinned.signal?.aborted&&(parent?parent.inTime():foreground?foregroundInTime(owner):!!deps)

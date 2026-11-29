@@ -8,18 +8,18 @@ import { evaluateAgentExecutionPolicy } from './policy'
 import { evaluateAgentSentinel } from './sentinel'
 import type { AgentActor } from './actor'
 import {createHash} from 'node:crypto'
-import {calendarCreateReadbackMatches,calendarCreateWireBody} from './governed-calendar-create'
-import {googleRequestShape,PRIMARY_CALENDAR_EVENTS} from './governed-connector-shapes'
+import {calendarCreateReadbackMatches,calendarCreateWireBody,exactCalendarAccount} from './governed-calendar-create'
+import {googleRequestShape,PRIMARY_CALENDAR_EVENTS,PRIMARY_CALENDAR_IDENTITY} from './governed-connector-shapes'
 import {decryptGoogleToken} from '@/lib/security/google-token-crypto'
 import {exactSessionOwnerId} from '@/lib/dashboard/owner-identity'
 import {bindGovernedForegroundOwner, currentGovernedForeground, currentGovernedRun, withGovernedForeground} from './governed-run-context'
 
-type CalendarDraft={eventId:string;title:string;startIso:string;endIso:string;timezone:string;calendarAccount?:string;calendarCredentialKey?:string;governanceVersion?:'calendar-move-v1'|'calendar-move-v2'}
+type CalendarDraft={eventId:string;title:string;startIso:string;endIso:string;timezone:string;secondaryCalendar?:string;calendarAccount?:string;calendarCredentialKey?:string;governanceVersion?:'calendar-move-v1'|'calendar-move-v2'}
 export type CalendarUpdate=CalendarDraft&{operation?:'delete'|'create';oldStart?:string;oldEnd?:string;etag?:string}
 const reply=(text:string,status:string,runId='')=>({text,status,runId,handledBy:'calendar-update',capability:'calendar' as const,risk:'medium' as const})
 const binding=(runId:string,draft:CalendarUpdate)=>({missionId:runId,stepId:'update',capability:'calendar',actionType:'calendar_change',target:`google_calendar:primary:${draft.eventId}`,payload:draft})
 export function governedCalendarSelected(actor:AgentActor){const env=(globalThis as any).process?.env||{};return env.GOGO_HACHI_ENFORCEMENT==='1'&&String(env.GOGO_HACHI_PERSONAL_OWNERS||'').split(',').map((v:string)=>v.trim()).includes(String(actor.legacyTelegramId))}
-export async function calendarAccessForUpdate(actor:AgentActor,readOnly=false){
+export async function calendarAccessForUpdate(actor:AgentActor,readOnly=false,secondaryCalendar?:string){
   const level=await capabilityPermissionLevel(actor.legacyTelegramId,'calendar')
   if(level==='off'||(!readOnly&&(level==='read'||level==='draft')))throw new Error('permission_insufficient')
   const governed=governedCalendarSelected(actor)
@@ -38,13 +38,29 @@ export async function calendarAccessForUpdate(actor:AgentActor,readOnly=false){
     !('access_status' in data)||data.access_status!=='active')){
     throw new Error('calendar_owner_unverified')
   }
-  if(!data?.google_calendar_connected||!data.google_refresh_token)throw new Error('calendar_not_connected')
-  const credential=governed?decryptGoogleToken(data.google_refresh_token):null
+  let refreshToken=data?.google_calendar_connected ? data.google_refresh_token : null
+  if(secondaryCalendar){
+    if(!governed||!ownerId)throw Error('calendar_owner_unverified')
+    const extra=await supabaseAdmin.from('google_calendar_accounts').select('email,refresh_token').eq('telegram_id',ownerId).eq('email',secondaryCalendar).maybeSingle()
+    if(extra.error||extra.data?.email!==secondaryCalendar)throw Error('calendar_not_connected')
+    refreshToken=extra.data.refresh_token
+  }
+  if(!refreshToken)throw new Error('calendar_not_connected')
+  const credential=governed?decryptGoogleToken(refreshToken):null
   if(governed&&!credential)throw Error('calendar_token_unavailable')
   const credentialKey=credential?createHash('sha256').update(credential).digest('hex'):null
-  const token=await refreshAccessToken(data.google_refresh_token)
+  const token=await refreshAccessToken(refreshToken)
   if(!token)throw new Error('calendar_token_unavailable')
   return {token,timezone:String(data.timezone||'Asia/Kolkata'),level,credentialKey}
+}
+async function readCalendarIdentity(token:string,owner:string) {
+  const { governedGoogleFetch } = await import('./governed-google-read')
+  const response=await governedGoogleFetch('google.calendar.read',PRIMARY_CALENDAR_IDENTITY,{
+    headers:{Authorization:'Bearer '+token},cache:'no-store',
+  },owner)
+  if(!response.ok)return null
+  const id=(await response.json())?.id
+  return typeof id==='string'&&id.length<=254&&exactCalendarAccount.test(id)?id.toLowerCase():null
 }
 export async function readExactCalendarEvent(token:string,eventId:string){
   const r=await fetchPrimaryCalendarEventResponse(token,eventId)
@@ -59,8 +75,8 @@ function isDeletablePrimaryEvent(event:any):boolean{
     !event.recurringEventId&&(!event.recurrence||Array.isArray(event.recurrence)&&event.recurrence.length===0)&&
     (!event.eventType||event.eventType==='default')
 }
-export async function stageCalendarCreation(actor:AgentActor,input:{title:string;startIso:string;endIso:string},text:string,surface:string){
-  const eventId='g0g0'+createHash('sha256').update(JSON.stringify([String(actor.legacyTelegramId),input.title,input.startIso,input.endIso])).digest('hex').slice(0,32)
+export async function stageCalendarCreation(actor:AgentActor,input:{title:string;startIso:string;endIso:string;secondaryCalendar?:string},text:string,surface:string){
+  const eventId='g0g0'+createHash('sha256').update(JSON.stringify([String(actor.legacyTelegramId),input.title,input.startIso,input.endIso,input.secondaryCalendar||'primary'])).digest('hex').slice(0,32)
   return stageCalendarUpdate(actor,{operation:'create',eventId,...input,timezone:'UTC'},text,surface)
 }
 export async function stageCalendarUpdate(actor:AgentActor,draft:CalendarUpdate,text:string,surface:string){
@@ -68,17 +84,19 @@ export async function stageCalendarUpdate(actor:AgentActor,draft:CalendarUpdate,
   if(!sentinel.allowed&&sentinel.reason!=='approval_missing')throw new Error(`sentinel_${sentinel.reason}`)
   const deleting=draft.operation==='delete',creating=draft.operation==='create',verb=creating?'Create':deleting?'Delete':'Move'
   if((deleting||creating)&&!governedCalendarSelected(actor))throw Error('calendar_fresh_exact_approval_required')
-  const access=await calendarAccessForUpdate(actor)
+  if(draft.secondaryCalendar&&!creating)throw Error('calendar_approval_source_unverified')
+  const access=await calendarAccessForUpdate(actor,false,draft.secondaryCalendar)
+  if((creating||deleting)&&!governedCalendarSelected(actor))throw Error('calendar_fresh_exact_approval_required')
   if(governedCalendarSelected(actor)){
-    const account=await fetchPrimaryCalendarAccount(access.token)
-    if(!account||!access.credentialKey)throw Error('calendar_approval_source_unverified')
+    const account=creating?await readCalendarIdentity(access.token,String(actor.legacyTelegramId)):(await fetchPrimaryCalendarAccount(access.token))?.trim().toLowerCase()
+    if(!account||!access.credentialKey||draft.secondaryCalendar&&draft.secondaryCalendar!==account)throw Error('calendar_approval_source_unverified')
     if(draft.operation==='create'){
       if(!googleRequestShape('google.calendar.create',PRIMARY_CALENDAR_EVENTS,{method:'POST',headers:{Authorization:'Bearer validation'},body:JSON.stringify(calendarCreateWireBody('00000000-0000-4000-8000-000000000000',draft))}))throw Error('calendar_create_payload_invalid')
     }else{
       const current=await readExactCalendarEvent(access.token,draft.eventId)
       if(current.etag!==draft.etag||current.summary!==draft.title||current.start?.dateTime!==draft.oldStart||current.end?.dateTime!==draft.oldEnd||deleting&&!isDeletablePrimaryEvent(current))throw Error('calendar_approval_source_unverified')
     }
-    draft={...draft,calendarAccount:account.trim().toLowerCase(),calendarCredentialKey:access.credentialKey,governanceVersion:'calendar-move-v2'}
+    draft={...draft,calendarAccount:account,calendarCredentialKey:access.credentialKey,governanceVersion:'calendar-move-v2'}
   }
   const {data:prior,error:priorError}=await supabaseAdmin.from('agent_runs').select('id,status,metadata_json').eq('telegram_id',String(actor.legacyTelegramId)).eq('type','calendar_update').in('status',['running','outcome_unknown','waiting_approval','queued']).eq('metadata_json->draft->>eventId',draft.eventId).order('started_at',{ascending:false}).limit(1).maybeSingle()
   if(priorError)throw new Error('calendar_update_history_unavailable')
@@ -133,8 +151,9 @@ export async function executeApprovedCalendarUpdate({actor,runId}:{actor:AgentAc
   const deleting=draft.operation==='delete',creating=draft.operation==='create'
   if((deleting||creating)&&!governed)throw Error('calendar_fresh_exact_approval_required')
   assertApprovalBinding(binding(runId,draft),approval)
-  const {token,level,credentialKey}=await calendarAccessForUpdate(actor)
-  if(governed&&(credentialKey!==draft.calendarCredentialKey||(await fetchPrimaryCalendarAccount(token))?.trim().toLowerCase()!==draft.calendarAccount))throw Error('calendar_approved_account_changed')
+  if(draft.secondaryCalendar&&(!creating||draft.secondaryCalendar!==draft.calendarAccount))throw Error('calendar_approval_source_unverified')
+  const {token,level,credentialKey}=await calendarAccessForUpdate(actor,false,draft.secondaryCalendar)
+  if(governed&&(credentialKey!==draft.calendarCredentialKey||(creating?await readCalendarIdentity(token,tg):(await fetchPrimaryCalendarAccount(token))?.trim().toLowerCase())!==draft.calendarAccount))throw Error('calendar_approved_account_changed')
   const policy=evaluateAgentExecutionPolicy({capability:'calendar',permissionLevel:level,mode:'execute',risk:'medium',irreversible:true,approvalStatus:'approved'})
   if(!policy.allowed)throw new Error(`policy_${policy.reason}`)
   const sentinel=evaluateAgentSentinel({capability:'calendar',mode:'execute',risk:'medium',irreversible:true,approved:true,instruction:String(run.metadata_json.learning_text||''),actionCount:1})
@@ -172,7 +191,7 @@ export async function executeApprovedCalendarUpdate({actor,runId}:{actor:AgentAc
         const expected=calendarCreateWireBody(runId,draft),wire=JSON.stringify(expected)
         const receipt=await governedApprovedCalendarCreateFetch(PRIMARY_CALENDAR_EVENTS,{
           method:'POST',headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:wire,cache:'no-store',
-        },tg,{actorId:actor.userId,credentialKey,expectedUrl:PRIMARY_CALENDAR_EVENTS,expectedBody:wire,authorize})
+        },tg,{actorId:actor.userId,credentialKey,expectedUrl:PRIMARY_CALENDAR_EVENTS,expectedBody:wire,secondaryCalendar:draft.secondaryCalendar,authorize})
         patchAccepted=receipt.ok
         rejected=!patchAccepted&&receipt.status!==409
         if(!rejected){

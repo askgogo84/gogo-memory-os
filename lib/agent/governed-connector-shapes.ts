@@ -10,6 +10,7 @@ export const CONNECTOR_OPERATIONS=[...GOOGLE_OPERATIONS,...VOICE_OPERATIONS,...W
 export type ConnectorOperation=typeof CONNECTOR_OPERATIONS[number]
 export type GoogleRequest={operation:GoogleOperation;url:string;method:'GET'|'POST'|'PATCH'|'DELETE';credential:string}
 const ID='[A-Za-z0-9_.@%+-]{1,1024}'
+export const PRIMARY_CALENDAR_IDENTITY='https://www.googleapis.com/calendar/v3/calendars/primary?fields=id'
 const calendar=new RegExp('^/calendar/v3/calendars/primary/events(?:/'+ID+')?$')
 const gmail=new RegExp('^/gmail/v1/users/me/(?:profile|messages(?:/'+ID+'(?:/attachments/'+ID+')?)?|threads(?:/'+ID+')?)$')
 const drive=new RegExp('^/drive/v3/files(?:/'+ID+'(?:/export)?)?$')
@@ -91,7 +92,7 @@ export function googleRequestShape(operation:GoogleOperation,raw:string,init:Req
   }
   if(method!=='GET'||init.body!=null)return null
   let accepted=false
-  if(operation==='google.calendar.read')accepted=u.hostname==='www.googleapis.com'&&calendar.test(u.pathname)&&boundedInt(u.searchParams.get('maxResults'),250)
+  if(operation==='google.calendar.read')accepted=u.href===PRIMARY_CALENDAR_IDENTITY||u.hostname==='www.googleapis.com'&&calendar.test(u.pathname)&&boundedInt(u.searchParams.get('maxResults'),250)
   if(operation==='google.gmail.read')accepted=u.hostname==='gmail.googleapis.com'&&gmail.test(u.pathname)&&boundedInt(u.searchParams.get('maxResults'),100)
   if(operation==='google.drive.read')accepted=u.hostname==='www.googleapis.com'&&drive.test(u.pathname)&&boundedInt(u.searchParams.get('pageSize'),100)
   if(operation==='google.contacts.read')accepted=u.hostname==='people.googleapis.com'&&contacts.test(u.pathname)&&boundedInt(u.searchParams.get('pageSize'),30)

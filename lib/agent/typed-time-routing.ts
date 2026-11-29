@@ -82,11 +82,11 @@ export async function tryTypedTimeRouting(p:{actor:AgentActor;text:string;surfac
   if(/^create calendar event\b/i.test(text)&&governedCalendarSelected(p.actor)){
     const {parseCalendarCreation}=await import('./governed-calendar-create')
     const request=parseCalendarCreation(text)
-    if(!request)return response('Use create calendar event TITLE | YYYY-MM-DDTHH:MMZ | YYYY-MM-DDTHH:MMZ. Provide both UTC times.','paused','calendar')
+    if(!request)return response('Use create calendar event TITLE | YYYY-MM-DDTHH:MMZ | YYYY-MM-DDTHH:MMZ. Provide both UTC times. To use a connected secondary account, append | ACCOUNT_EMAIL.','paused','calendar')
     try{
       const {stageCalendarCreation}=await import('./calendar-update')
       return await stageCalendarCreation(p.actor,request,original,p.surface)
-    }catch{return response('I could not prepare an exact primary Calendar approval. Check the Calendar connection and write permission.','paused','calendar')}
+    }catch{return response('I could not prepare an exact Calendar approval. Check the Calendar connection and write permission.','paused','calendar')}
   }
   const request=parseTypedTimeRequest(text)
   const deletion=/^delete calendar event (.{1,200})$/i.exec(text)?.[1]?.trim()

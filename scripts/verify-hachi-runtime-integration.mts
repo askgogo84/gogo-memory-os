@@ -503,23 +503,23 @@ await assert.rejects(()=>calendarAccessForUpdate({...calendarActor,legacyTelegra
 assert.equal(calendarQueries.length,beforeUnsafe)
 assert.equal(tokenRefreshes,2)
 
-const {readCredentialSnapshot,primaryMoveSnapshot}=isolateSourceFunctions('lib/agent/governed-google-read.ts',[
-  'nonemptyHash','addHash','readCredentialSnapshot','primaryMoveSnapshot'
+const {readCredentialSnapshot,calendarMutationSnapshot}=isolateSourceFunctions('lib/agent/governed-google-read.ts',[
+  'nonemptyHash','addHash','readCredentialSnapshot','calendarMutationSnapshot'
 ],{...calendarBindings,hash:fingerprint})
 for(const owner of [exactOwner,adjacentOwner,'-9223372036854775808']){
   calendarRow={...activeCalendarRow,telegram_id:owner}
   const snapshots=await Promise.all([
-    readCredentialSnapshot(owner,'calendar'),primaryMoveSnapshot(owner,calendarActor.userId,moveAuthority.credentialKey)
+    readCredentialSnapshot(owner,'calendar'),calendarMutationSnapshot(owner,calendarActor.userId,moveAuthority.credentialKey)
   ])
   for(const snapshot of snapshots)assert.equal(snapshot?.refreshHashes.has(moveAuthority.credentialKey),true)
 }
 for(const telegram_id of [adjacentOwner,Number(exactOwner),'invalid','9223372036854775808']){
   calendarRow={...activeCalendarRow,telegram_id}
   assert.equal(await readCredentialSnapshot(exactOwner,'calendar'),null)
-  assert.equal(await primaryMoveSnapshot(exactOwner,calendarActor.userId,moveAuthority.credentialKey),null)
+  assert.equal(await calendarMutationSnapshot(exactOwner,calendarActor.userId,moveAuthority.credentialKey),null)
 }
 calendarRow={...activeCalendarRow,telegram_id:exactOwner,id:'foreign'}
-assert.equal(await primaryMoveSnapshot(exactOwner,calendarActor.userId,moveAuthority.credentialKey),null)
+assert.equal(await calendarMutationSnapshot(exactOwner,calendarActor.userId,moveAuthority.credentialKey),null)
 console.log('Calendar access and credential gates preserve exact owner IDs and reject invalid readbacks before dispatch')
 
 const {updateCalendarEvent,fetchPrimaryCalendarEventResponse}=await import('../lib/services/google-calendar')
@@ -832,3 +832,28 @@ assert.ok(calendarCreateReadbackMatches(createReceipt,createBody))
 assert.equal(calendarCreateReadbackMatches({...createReceipt,summary:'Wrong event'},createBody),false)
 assert.equal(calendarCreateReadbackMatches({...createReceipt,organizer:{self:false}},createBody),false)
 console.log('Primary Calendar create binds the exact approved body and validates a separate provider readback')
+
+const secondaryCreation=parseCalendarCreation('create calendar event Work event | 2027-01-02T10:00Z | 2027-01-02T11:00Z | WORK@example.test')
+assert.equal(secondaryCreation?.secondaryCalendar,'work@example.test')
+assert.equal(parseCalendarCreation('create calendar event Work event | 2027-01-02T10:00Z | 2027-01-02T11:00Z | https://example.test'),null)
+const {PRIMARY_CALENDAR_IDENTITY}=await import('../lib/agent/governed-connector-shapes')
+assert.ok(googleRequestShape('google.calendar.read',PRIMARY_CALENDAR_IDENTITY,{headers:{Authorization:'Bearer access-fixture'}}))
+assert.equal(googleRequestShape('google.calendar.read',PRIMARY_CALENDAR_IDENTITY.replace('/primary?', '/other?'),{headers:{Authorization:'Bearer access-fixture'}}),null)
+let secondaryToken='secondary-owned'
+const accountFilters: string[]=[]
+const {calendarMutationSnapshot: secondaryCalendarSnapshot}=isolateSourceFunctions('lib/agent/governed-google-read.ts',['calendarMutationSnapshot'],{
+  exactSessionOwnerId:(v:string)=>v,nonemptyHash:(v:string)=>v,
+  supabaseAdmin:{from(table:string){
+    const q={select:()=>q,eq:(k:string,v:string)=>{accountFilters.push([table,k,v].join('/'));return q},maybeSingle:async()=>({error:null,data:
+      table==='users'?{id:'fixture-user',telegram_id:'101',access_status:'active',google_calendar_connected:true,google_refresh_token:'primary-owned'}:
+        {email:'work@example.test',refresh_token:secondaryToken}})}
+    return q
+  }},
+})
+assert.ok((await secondaryCalendarSnapshot('101','fixture-user','secondary-owned','work@example.test'))?.refreshHashes.has('secondary-owned'))
+assert.ok(accountFilters.includes('google_calendar_accounts/telegram_id/101'))
+assert.ok(accountFilters.includes('google_calendar_accounts/email/work@example.test'))
+assert.equal(await secondaryCalendarSnapshot('101','fixture-user','primary-owned','work@example.test'),null)
+secondaryToken='changed'
+assert.equal(await secondaryCalendarSnapshot('101','fixture-user','secondary-owned','work@example.test'),null)
+console.log('Secondary Calendar creation requires the exact owner, extra account, provider ID and unchanged credential')
