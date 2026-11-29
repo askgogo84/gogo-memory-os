@@ -408,6 +408,31 @@ assert.equal((await governedApprovedCalendarMoveFetch(moveUrl,moveInit,'101',mov
 assert.equal(moveDispatches,1)
 console.log('Calendar exact event/version/time approval boundary passed in inert fixture')
 
+const {PRIMARY_CALENDAR_EVENTS}=await import('../lib/agent/governed-connector-shapes')
+const {bookingCalendarWireBody,bookingCalendarReadbackMatches}=await import('../lib/agent/governed-calendar-booking')
+const {governedApprovedBookingCalendarFetch}=await import('../lib/agent/governed-google-read')
+const bookingRun='00000000-0000-4000-8000-000000000001',lifeEventId='00000000-0000-4000-8000-000000000002'
+const bookingExpected=bookingCalendarWireBody(bookingRun,'gogo'+'a'.repeat(32),{lifeEventId,title:'Fixture reservation',startAt:'2026-12-01T10:00:00Z',endAt:'2026-12-01T11:00:00Z',timezone:'Asia/Kolkata',sourceUrl:'https://example.invalid/private'})
+const bookingWire=JSON.stringify(bookingExpected)
+const bookingInit={method:'POST',headers:{Authorization:'Bearer access-fixture'},body:bookingWire}
+assert.ok(!bookingWire.includes('example.invalid'))
+assert.ok(googleRequestShape('google.calendar.booking.create',PRIMARY_CALENDAR_EVENTS,bookingInit))
+assert.equal(googleRequestShape('google.calendar.booking.create',PRIMARY_CALENDAR_EVENTS+'?sendUpdates=all',bookingInit),null)
+assert.equal(googleRequestShape('google.calendar.booking.create',PRIMARY_CALENDAR_EVENTS,{...bookingInit,body:JSON.stringify({...bookingExpected,attendees:[{email:'fixture@example.invalid'}]})}),null)
+assert.equal(bookingCalendarReadbackMatches({...bookingExpected,status:'confirmed'},bookingExpected),true)
+assert.equal(bookingCalendarReadbackMatches({...bookingExpected,status:'confirmed',start:{dateTime:'2026-12-01T09:00:00Z'}},bookingExpected),false)
+assert.equal(bookingCalendarReadbackMatches({...bookingExpected,status:'confirmed',extendedProperties:{private:{askgogo_run_id:'foreign'}}},bookingExpected),false)
+assert.equal(bookingCalendarReadbackMatches({...bookingExpected,status:'cancelled'},bookingExpected),false)
+let bookingDispatches=0,bookingAuthorized=false
+const bookingDeps={...connectorDeps,fetcher:async()=>{bookingDispatches++;return Response.json({id:bookingExpected.id},{status:201})}}
+const bookingAuthority={actorId:'fixture-user',credentialKey:fingerprint('refresh-fixture'),expectedUrl:PRIMARY_CALENDAR_EVENTS,expectedBody:bookingWire,authorize:async()=>bookingAuthorized}
+await assert.rejects(()=>governedGoogleFetch('google.calendar.booking.create',PRIMARY_CALENDAR_EVENTS,bookingInit,'101',bookingDeps),/exact_send_approval_required/)
+await assert.rejects(()=>governedApprovedBookingCalendarFetch(PRIMARY_CALENDAR_EVENTS,bookingInit,'101',bookingAuthority,bookingDeps),/not_authorized/)
+assert.equal(bookingDispatches,0)
+bookingAuthorized=true
+assert.equal((await governedApprovedBookingCalendarFetch(PRIMARY_CALENDAR_EVENTS,bookingInit,'101',bookingAuthority,bookingDeps)).status,201)
+assert.equal(bookingDispatches,1)
+
 // Run the database-facing source with a closed fake PostgREST client. Raw bigint
 // JSON rounds adjacent IDs, while an explicit text projection preserves them.
 function isolateSourceFunctions(path:string,names:string[],bindings:Record<string,unknown>){
@@ -641,3 +666,24 @@ try{
   }
 }
 console.log('Real model/search entry points deny revoked, nested and closed scopes and preserve never-selected requests')
+
+const deliveryAdapter=await import('../lib/agent/governed-whatsapp-delivery')
+const deliveryToken='00000000-0000-4000-8000-000000000012'
+const twilioEnv={TWILIO_ACCOUNT_SID:'AC'+'a'.repeat(32),TWILIO_AUTH_TOKEN:'fixture-auth',TWILIO_WHATSAPP_NUMBER:'whatsapp:+15555550133',TWILIO_STATUS_CALLBACK_URL:'https://example.test/status'}
+const twilioRequest=deliveryAdapter.governedOutcomeMessage('15555550123','Task complete',deliveryToken,twilioEnv)
+assert.equal(twilioRequest?.operation,'whatsapp.twilio.outcome.send')
+assert.equal(new URLSearchParams(twilioRequest?.body).get('To'),'whatsapp:+15555550123')
+assert.equal(new URL(new URLSearchParams(twilioRequest?.body).get('StatusCallback')!).searchParams.get('delivery_token'),deliveryToken)
+assert.equal(deliveryAdapter.governedOutcomeMessage('15555550123,15555550133','Task complete',deliveryToken,twilioEnv),null)
+assert.equal(deliveryAdapter.governedOutcomeMessage('15555550123','x'.repeat(1551),deliveryToken,twilioEnv),null)
+assert.equal(deliveryAdapter.governedOutcomeMessage('15555550123','Task complete',deliveryToken,{...twilioEnv,TWILIO_STATUS_CALLBACK_URL:'http://example.test/status'}),null)
+assert.equal(deliveryAdapter.governedOutcomeMessageId('whatsapp.twilio.outcome.send',{sid:'SM'+'a'.repeat(32)}),'SM'+'a'.repeat(32))
+assert.equal(deliveryAdapter.governedOutcomeMessageId('whatsapp.twilio.outcome.send',{id:'SM'+'a'.repeat(32)}),null)
+const metaRequest=deliveryAdapter.governedOutcomeMessage('+15555550123','Task complete https://example.test',deliveryToken,
+  {GOGO_WA_PROVIDER:'meta',GOGO_META_WA_TOKEN:'fixture-auth',GOGO_META_WA_PHONE_ID:'123456'})
+assert.equal(metaRequest?.operation,'whatsapp.meta.outcome.send')
+assert.equal(JSON.parse(metaRequest!.body).to,'15555550123')
+assert.equal(JSON.parse(metaRequest!.body).text.preview_url,false)
+assert.equal(deliveryAdapter.governedOutcomeMessageId('whatsapp.meta.outcome.send',{messages:[{id:'wamid.fixture1'}]}),'wamid.fixture1')
+assert.equal(deliveryAdapter.governedOutcomeMessageId('whatsapp.meta.outcome.send',{messages:[{id:'wamid.fixture1'},{id:'wamid.fixture2'}]}),null)
+console.log('Governed task outcome WhatsApp exact recipient, single body, provider-specific acceptance ID, and callback fixtures passed')

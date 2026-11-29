@@ -49,7 +49,7 @@ export function credentialAuthorized(request:GoogleRequest,owner:string,snapshot
 }
 async function permission(owner:string,op:GoogleOperation):Promise<boolean>{
   const permitted=async(c:AgentCapability)=>allowedLevel(await capabilityPermissionLevel(owner,c))
-  if(op==='google.calendar.move')return ['ask','auto'].includes(String(await capabilityPermissionLevel(owner,'calendar')))
+  if(op==='google.calendar.move'||op==='google.calendar.booking.create')return ['ask','auto'].includes(String(await capabilityPermissionLevel(owner,'calendar')))
   if(op.startsWith('google.calendar.'))return permitted('calendar')
   if(op==='google.gmail.read')return (await gmailConsentState(owner))==='on'&&await permitted('email')
   if(op==='google.gmail.send')return (await gmailConsentState(owner))==='on'&&['draft','ask','auto'].includes(String(await capabilityPermissionLevel(owner,'email')))
@@ -61,7 +61,8 @@ async function permission(owner:string,op:GoogleOperation):Promise<boolean>{
 }
 type SendAuthority={actorId:string;senderAccount:string;expectedBody:string;authorize:()=>Promise<boolean>}
 type MoveAuthority={actorId:string;credentialKey:string;expectedUrl:string;expectedBody:string;expectedEtag:string;authorize:()=>Promise<boolean>}
-type WriteAuthority=({kind:'gmail'}&SendAuthority)|({kind:'calendar'}&MoveAuthority)
+type BookingAuthority=Omit<MoveAuthority,'expectedEtag'>
+type WriteAuthority=({kind:'gmail'}&SendAuthority)|({kind:'calendar'}&MoveAuthority)|({kind:'calendar_booking'}&BookingAuthority)
 async function primaryMoveSnapshot(owner:string,actorId:string,credentialKey:string):Promise<CredentialSnapshot|null>{
   const r=await supabaseAdmin.from('users').select('id,telegram_id::text,access_status,google_calendar_connected,google_refresh_token').eq('id',actorId).eq('telegram_id',owner).maybeSingle()
   if(r.error||r.data?.id!==actorId||typeof r.data.telegram_id!=='string'||exactSessionOwnerId(r.data.telegram_id)!==owner||r.data.access_status!=='active'||r.data.google_calendar_connected!==true||nonemptyHash(r.data.google_refresh_token)!==credentialKey)return null
@@ -83,7 +84,7 @@ type Deps={
   fetcher:typeof fetch
 }
 export async function governedGoogleFetch(operation:GoogleOperation,url:string,init:RequestInit={},explicit?:string|number,deps?:Deps):Promise<Response>{
-  if(operation==='google.gmail.send'||operation==='google.calendar.move')throw new GovernedModelError('exact_send_approval_required')
+  if(operation==='google.gmail.send'||operation==='google.calendar.move'||operation==='google.calendar.booking.create')throw new GovernedModelError('exact_send_approval_required')
   return governedGoogleRequest(operation,url,init,explicit,deps)
 }
 // Only the existing claimed Gmail send executor may provide this trusted
@@ -95,6 +96,10 @@ export async function governedApprovedGmailFetch(url:string,init:RequestInit,own
 export async function governedApprovedCalendarMoveFetch(url:string,init:RequestInit,owner:string,authority:MoveAuthority,deps?:Deps):Promise<Response>{
   if(!authority?.actorId||!(/^[a-f0-9]{64}$/).test(authority.credentialKey)||url!==authority.expectedUrl||init.body!==authority.expectedBody||new Headers(init.headers).get('if-match')!==authority.expectedEtag||typeof authority.authorize!=='function')throw new GovernedModelError('exact_calendar_approval_required')
   return governedGoogleRequest('google.calendar.move',url,init,owner,deps,{...authority,kind:'calendar'})
+}
+export async function governedApprovedBookingCalendarFetch(url:string,init:RequestInit,owner:string,authority:BookingAuthority,deps?:Deps):Promise<Response>{
+  if(!authority?.actorId||!/^[a-f0-9]{64}$/.test(authority.credentialKey)||url!==authority.expectedUrl||init.body!==authority.expectedBody||typeof authority.authorize!=='function')throw new GovernedModelError('exact_calendar_approval_required')
+  return governedGoogleRequest('google.calendar.booking.create',url,init,owner,deps,{...authority,kind:'calendar_booking'})
 }
 async function governedGoogleRequest(operation:GoogleOperation,url:string,init:RequestInit={},explicit?:string|number,deps?:Deps,write?:WriteAuthority):Promise<Response>{
   const select=()=>deps?deps.selection():selectedModelOwner(explicit)
@@ -119,10 +124,10 @@ async function governedGoogleRequest(operation:GoogleOperation,url:string,init:R
   }
   const check=async()=>{
     if(!stillGoverned())return false
-    if(write&&(pinned.body!==write.expectedBody||await write.authorize()!==true||write.kind==='gmail'&&operation!=='google.gmail.send'||write.kind==='calendar'&&(operation!=='google.calendar.move'||request.url!==write.expectedUrl||new Headers(pinned.headers).get('if-match')!==write.expectedEtag)))return false
+    if(write&&(pinned.body!==write.expectedBody||await write.authorize()!==true||write.kind==='gmail'&&operation!=='google.gmail.send'||write.kind==='calendar'&&(operation!=='google.calendar.move'||request.url!==write.expectedUrl||new Headers(pinned.headers).get('if-match')!==write.expectedEtag)||write.kind==='calendar_booking'&&(operation!=='google.calendar.booking.create'||request.url!==write.expectedUrl)))return false
     if(parent&&await parent.authorize()!==true)return false
     if(!(await (deps?.permission||permission)(owner,operation)))return false
-    const current=deps?await deps.snapshot(owner,which):write?.kind==='gmail'?await primarySendSnapshot(owner,write.actorId,write.senderAccount):write?.kind==='calendar'?await primaryMoveSnapshot(owner,write.actorId,write.credentialKey):await readCredentialSnapshot(owner,which)
+    const current=deps?await deps.snapshot(owner,which):write?.kind==='gmail'?await primarySendSnapshot(owner,write.actorId,write.senderAccount):write?await primaryMoveSnapshot(owner,write.actorId,write.credentialKey):await readCredentialSnapshot(owner,which)
     return !!current&&credentialAuthorized(request,owner,current,minted.get(runtime)?.get(hash(request.credential)),now())&&(!parent||await parent.authorize()===true)&&(!write||await write.authorize()===true)&&stillGoverned()
   }
   const inTime=()=>now()<deadline&&!pinned.signal?.aborted&&(parent?parent.inTime():foreground?foregroundInTime(owner):!!deps)

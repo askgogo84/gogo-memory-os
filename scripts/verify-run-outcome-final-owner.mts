@@ -92,7 +92,7 @@ function harness(options: Partial<State> = {}) {
     },
   }
   runInNewContext(load, {
-    exports, console, Date, Intl, URL, Promise, String, Number, Math, Boolean, Object, Error, JSON,
+    exports, console, Date, Intl, URL, Promise, String, Number, Math, Boolean, Object, Error, JSON, process: {env:{}},
     require: (name: string) => {
       if (!(name in deps)) throw Error('unexpected dependency: ' + name)
       return deps[name]

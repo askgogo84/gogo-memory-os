@@ -1,10 +1,12 @@
 // Pure protocol constraints. The operation is chosen by existing trusted
 // server adapters, never from a model's URL or an arbitrary HTTP tool.
-export const GOOGLE_OPERATIONS=['google.calendar.refresh','google.calendar.read','google.calendar.move','google.workspace.refresh','google.gmail.read','google.gmail.send','google.drive.read','google.contacts.read'] as const
+export const GOOGLE_OPERATIONS=['google.calendar.refresh','google.calendar.read','google.calendar.move','google.calendar.booking.create','google.workspace.refresh','google.gmail.read','google.gmail.send','google.drive.read','google.contacts.read'] as const
 export type GoogleOperation=typeof GOOGLE_OPERATIONS[number]
 export const VOICE_OPERATIONS=['bolna.call.v1','bolna.execution.read.v1'] as const
 export type VoiceOperation=typeof VOICE_OPERATIONS[number]
-export const CONNECTOR_OPERATIONS=[...GOOGLE_OPERATIONS,...VOICE_OPERATIONS] as const
+export const WHATSAPP_OPERATIONS=['whatsapp.twilio.outcome.send','whatsapp.meta.outcome.send'] as const
+export type WhatsAppOperation=typeof WHATSAPP_OPERATIONS[number]
+export const CONNECTOR_OPERATIONS=[...GOOGLE_OPERATIONS,...VOICE_OPERATIONS,...WHATSAPP_OPERATIONS] as const
 export type ConnectorOperation=typeof CONNECTOR_OPERATIONS[number]
 export type GoogleRequest={operation:GoogleOperation;url:string;method:'GET'|'POST'|'PATCH';credential:string}
 const ID='[A-Za-z0-9_.@%+-]{1,1024}'
@@ -19,6 +21,12 @@ const urlParams:Record<string,string[]>={
   'google.contacts.read':['query','readMask','pageSize','sources']
 }
 function boundedInt(raw:string|null,max:number){return raw===null||/^[1-9]\d{0,3}$/.test(raw)&&Number(raw)<=max}
+export const PRIMARY_CALENDAR_EVENTS='https://www.googleapis.com/calendar/v3/calendars/primary/events'
+function validCalendarTime(x:any){
+  return !!x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===2&&
+    typeof x.dateTime==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(x.dateTime)&&Number.isFinite(Date.parse(x.dateTime))&&
+    typeof x.timeZone==='string'&&x.timeZone.length<=100&&!!new Intl.DateTimeFormat('en',{timeZone:x.timeZone}).resolvedOptions().timeZone
+}
 export function googleRequestShape(operation:GoogleOperation,raw:string,init:RequestInit={}):GoogleRequest|null{
   if(!(GOOGLE_OPERATIONS as readonly string[]).includes(operation)||typeof raw!=='string'||raw.length>16_000)return null
   let u:URL
@@ -40,11 +48,23 @@ export function googleRequestShape(operation:GoogleOperation,raw:string,init:Req
       const headers=new Headers(init.headers),etag=headers.get('if-match'),token=/^Bearer ([^\s]{1,8192})$/.exec(headers.get('authorization')||'')?.[1]
       if(!etag||etag==='*'||etag.length>500||!/^(?:W\/)?"[^"\r\n]+"$/.test(etag)||!token)return null
       const body=JSON.parse(init.body)
-      const validTime=(x:any)=>!!x&&typeof x==='object'&&!Array.isArray(x)&&Object.keys(x).length===2&&
-        typeof x.dateTime==='string'&&/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?(?:Z|[+-]\d{2}:\d{2})$/.test(x.dateTime)&&Number.isFinite(Date.parse(x.dateTime))&&
-        typeof x.timeZone==='string'&&x.timeZone.length<=100&&!!new Intl.DateTimeFormat('en',{timeZone:x.timeZone}).resolvedOptions().timeZone
-      if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==2||!validTime(body.start)||!validTime(body.end)||body.start.timeZone!==body.end.timeZone||Date.parse(body.end.dateTime)<=Date.parse(body.start.dateTime))return null
+      if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).length!==2||!validCalendarTime(body.start)||!validCalendarTime(body.end)||body.start.timeZone!==body.end.timeZone||Date.parse(body.end.dateTime)<=Date.parse(body.start.dateTime))return null
       return {operation,url:u.href,method:'PATCH',credential:token}
+    }catch{return null}
+  }
+  if(operation==='google.calendar.booking.create'){
+    if(method!=='POST'||u.href!==PRIMARY_CALENDAR_EVENTS||typeof init.body!=='string'||init.body.length>3000)return null
+    try{
+      const body=JSON.parse(init.body),props=body?.extendedProperties?.private
+      if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(key=>!['id','summary','location','start','end','extendedProperties'].includes(key))||
+        typeof body.id!=='string'||!/^gogo[a-f0-9]{32}$/.test(body.id)||typeof body.summary!=='string'||!body.summary.trim()||body.summary.length>240||
+        (body.location!==undefined&&(typeof body.location!=='string'||body.location.length>300))||
+        !validCalendarTime(body.start)||!validCalendarTime(body.end)||body.start.timeZone!==body.end.timeZone||Date.parse(body.end.dateTime)<=Date.parse(body.start.dateTime)||
+        !props||typeof props!=='object'||Array.isArray(props)||Object.keys(body.extendedProperties).length!==1||Object.keys(props).length!==3||props.askgogo_source!=='booking_event_calendar'||
+        typeof props.askgogo_run_id!=='string'||typeof props.askgogo_life_event_id!=='string'||
+        !/^[a-f0-9-]{36}$/.test(props.askgogo_run_id)||!/^[a-f0-9-]{36}$/.test(props.askgogo_life_event_id))return null
+      const token=/^Bearer ([^\s]{1,8192})$/.exec(new Headers(init.headers).get('authorization')||'')?.[1]
+      return token?{operation,url:u.href,method:'POST',credential:token}:null
     }catch{return null}
   }
   if(operation==='google.gmail.send'){

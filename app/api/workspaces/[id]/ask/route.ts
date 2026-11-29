@@ -16,11 +16,15 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
   if (raw.length > 4096) return NextResponse.json({ error: 'invalid_question' }, { status: 400 })
   let body: any
   try { body = JSON.parse(raw) } catch { return NextResponse.json({ error: 'invalid_question' }, { status: 400 }) }
-  if (typeof body?.question !== 'string' || !body.question.trim() || body.question.length > 300) return NextResponse.json({ error: 'invalid_question' }, { status: 400 })
+  if (typeof body?.question !== 'string' || !body.question.trim()) return NextResponse.json({ error: 'invalid_question' }, { status: 400 })
   const { id } = await context.params
   try {
     const env=(globalThis as any).process?.env||{}
     const governed=env.GOGO_HACHI_ENFORCEMENT==='1'&&String(env.GOGO_HACHI_WORKSPACES||'').split(',').map((x:string)=>x.trim()).includes(id)
+    if (body.question.length > 300 && (!governed || body.question.length > 2400 ||
+      (await import('@/lib/workspaces/governed-sop')).workspaceSopCommand(body.question)?.action !== 'propose')) {
+      return NextResponse.json({ error: 'invalid_question' }, { status: 400 })
+    }
     const answer=governed
       ?await import('@/lib/workspaces/governed-ask').then(m=>m.governedWorkspaceAsk(session.telegramId,id,body.question))
       :await askWorkspace(session.telegramId,id,body.question)

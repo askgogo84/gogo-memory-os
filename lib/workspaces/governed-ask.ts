@@ -4,6 +4,7 @@ import { askWorkspace, type WorkspaceAnswer } from './ask'
 import { openWorkspaceGovernedRuntime } from '@/lib/agent/governed-runtime'
 import { skillQuery, workspaceSkillCatalog } from '@/lib/agent/governed-skill-catalog'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import {workspaceSopCommand, governedWorkspaceSop} from './governed-sop'
 import {workspaceIncidentCommand,governedWorkspaceIncident} from './governed-incident'
 export async function governedWorkspaceAsk(owner:string,id:string,question:string):Promise<WorkspaceAnswer>{
   await requireWorkspaceRole(owner,id,'view')
@@ -14,6 +15,12 @@ export async function governedWorkspaceAsk(owner:string,id:string,question:strin
   const deadline=Date.now()+20_000
   const query=skillQuery(question)
   const incident=workspaceIncidentCommand(question)
+  const sop=workspaceSopCommand(question)
+  if(sop){
+    const result=await runtime.local('workspace_sop',()=>governedWorkspaceSop(owner,id,sop),()=>Date.now()<deadline)
+    await requireWorkspaceRole(owner,id,'view')
+    return result.state==='completed'?result.value:unavailable()
+  }
   const readCatalog=async():Promise<WorkspaceAnswer>=>{
     await requireWorkspaceRole(owner,id,'view')
     const row=await supabaseAdmin.from('workspaces').select('id,pilot_read_only').eq('id',id).maybeSingle()
