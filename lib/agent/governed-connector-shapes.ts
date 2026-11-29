@@ -1,6 +1,6 @@
 // Pure protocol constraints. The operation is chosen by existing trusted
 // server adapters, never from a model's URL or an arbitrary HTTP tool.
-export const GOOGLE_OPERATIONS=['google.calendar.refresh','google.calendar.read','google.calendar.move','google.calendar.delete','google.calendar.booking.create','google.workspace.refresh','google.gmail.read','google.gmail.send','google.drive.read','google.contacts.read'] as const
+export const GOOGLE_OPERATIONS=['google.calendar.refresh','google.calendar.read','google.calendar.move','google.calendar.delete','google.calendar.create','google.calendar.booking.create','google.workspace.refresh','google.gmail.read','google.gmail.send','google.drive.read','google.contacts.read'] as const
 export type GoogleOperation=typeof GOOGLE_OPERATIONS[number]
 export const VOICE_OPERATIONS=['bolna.call.v1','bolna.execution.read.v1'] as const
 export type VoiceOperation=typeof VOICE_OPERATIONS[number]
@@ -62,17 +62,18 @@ export function googleRequestShape(operation:GoogleOperation,raw:string,init:Req
       return {operation,url:u.href,method:'PATCH',credential:token}
     }catch{return null}
   }
-  if(operation==='google.calendar.booking.create'){
+  if(operation==='google.calendar.booking.create'||operation==='google.calendar.create'){
+    const booking=operation==='google.calendar.booking.create'
     if(method!=='POST'||u.href!==PRIMARY_CALENDAR_EVENTS||typeof init.body!=='string'||init.body.length>3000)return null
     try{
       const body=JSON.parse(init.body),props=body?.extendedProperties?.private
       if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(key=>!['id','summary','location','start','end','extendedProperties'].includes(key))||
-        typeof body.id!=='string'||!/^gogo[a-f0-9]{32}$/.test(body.id)||typeof body.summary!=='string'||!body.summary.trim()||body.summary.length>240||
+        typeof body.id!=='string'||!(booking?/^gogo[a-f0-9]{32}$/:/^g0g0[a-f0-9]{32}$/).test(body.id)||typeof body.summary!=='string'||!body.summary.trim()||body.summary.length>240||
         (body.location!==undefined&&(typeof body.location!=='string'||body.location.length>300))||
         !validCalendarTime(body.start)||!validCalendarTime(body.end)||body.start.timeZone!==body.end.timeZone||Date.parse(body.end.dateTime)<=Date.parse(body.start.dateTime)||
-        !props||typeof props!=='object'||Array.isArray(props)||Object.keys(body.extendedProperties).length!==1||Object.keys(props).length!==3||props.askgogo_source!=='booking_event_calendar'||
-        typeof props.askgogo_run_id!=='string'||typeof props.askgogo_life_event_id!=='string'||
-        !/^[a-f0-9-]{36}$/.test(props.askgogo_run_id)||!/^[a-f0-9-]{36}$/.test(props.askgogo_life_event_id))return null
+        !props||typeof props!=='object'||Array.isArray(props)||Object.keys(body.extendedProperties).length!==1||Object.keys(props).length!==(booking?3:2)||props.askgogo_source!==(booking?'booking_event_calendar':'calendar_update')||
+        typeof props.askgogo_run_id!=='string'||!/^[a-f0-9-]{36}$/.test(props.askgogo_run_id)||
+        (booking?(typeof props.askgogo_life_event_id!=='string'||!/^[a-f0-9-]{36}$/.test(props.askgogo_life_event_id)):(body.location!==undefined||u.search!=='')))return null
       const token=/^Bearer ([^\s]{1,8192})$/.exec(new Headers(init.headers).get('authorization')||'')?.[1]
       return token?{operation,url:u.href,method:'POST',credential:token}:null
     }catch{return null}

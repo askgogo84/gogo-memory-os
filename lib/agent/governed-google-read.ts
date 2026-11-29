@@ -49,7 +49,7 @@ export function credentialAuthorized(request:GoogleRequest,owner:string,snapshot
 }
 async function permission(owner:string,op:GoogleOperation):Promise<boolean>{
   const permitted=async(c:AgentCapability)=>allowedLevel(await capabilityPermissionLevel(owner,c))
-  if(op==='google.calendar.move'||op==='google.calendar.delete'||op==='google.calendar.booking.create')return ['ask','auto'].includes(String(await capabilityPermissionLevel(owner,'calendar')))
+  if(op==='google.calendar.move'||op==='google.calendar.delete'||op==='google.calendar.booking.create'||op==='google.calendar.create')return ['ask','auto'].includes(String(await capabilityPermissionLevel(owner,'calendar')))
   if(op.startsWith('google.calendar.'))return permitted('calendar')
   if(op==='google.gmail.read')return (await gmailConsentState(owner))==='on'&&await permitted('email')
   if(op==='google.gmail.send')return (await gmailConsentState(owner))==='on'&&['draft','ask','auto'].includes(String(await capabilityPermissionLevel(owner,'email')))
@@ -85,7 +85,7 @@ type Deps={
   fetcher:typeof fetch
 }
 export async function governedGoogleFetch(operation:GoogleOperation,url:string,init:RequestInit={},explicit?:string|number,deps?:Deps):Promise<Response>{
-  if(operation==='google.gmail.send'||operation==='google.calendar.move'||operation==='google.calendar.delete'||operation==='google.calendar.booking.create')throw new GovernedModelError('exact_send_approval_required')
+  if(operation==='google.gmail.send'||operation==='google.calendar.move'||operation==='google.calendar.delete'||operation==='google.calendar.booking.create'||operation==='google.calendar.create')throw new GovernedModelError('exact_send_approval_required')
   return governedGoogleRequest(operation,url,init,explicit,deps)
 }
 // Only the existing claimed Gmail send executor may provide this trusted
@@ -101,6 +101,10 @@ export async function governedApprovedCalendarMoveFetch(url:string,init:RequestI
 export async function governedApprovedBookingCalendarFetch(url:string,init:RequestInit,owner:string,authority:BookingAuthority,deps?:Deps):Promise<Response>{
   if(!authority?.actorId||!/^[a-f0-9]{64}$/.test(authority.credentialKey)||url!==authority.expectedUrl||init.body!==authority.expectedBody||typeof authority.authorize!=='function')throw new GovernedModelError('exact_calendar_approval_required')
   return governedGoogleRequest('google.calendar.booking.create',url,init,owner,deps,{...authority,kind:'calendar_booking'})
+}
+export async function governedApprovedCalendarCreateFetch(url:string,init:RequestInit,owner:string,authority:BookingAuthority,deps?:Deps):Promise<Response>{
+  if(!authority?.actorId||!/^[a-f0-9]{64}$/.test(authority.credentialKey)||url!==authority.expectedUrl||init.body!==authority.expectedBody||typeof authority.authorize!=='function')throw new GovernedModelError('exact_calendar_approval_required')
+  return governedGoogleRequest('google.calendar.create',url,init,owner,deps,{...authority,kind:'calendar_booking'})
 }
 export async function governedApprovedCalendarDeleteFetch(url:string,init:RequestInit,owner:string,authority:DeleteAuthority,deps?:Deps):Promise<Response>{
   if(!authority?.actorId||!/^[a-f0-9]{64}$/.test(authority.credentialKey)||url!==authority.expectedUrl||
@@ -130,7 +134,7 @@ async function governedGoogleRequest(operation:GoogleOperation,url:string,init:R
   }
   const check=async()=>{
     if(!stillGoverned())return false
-    if(write&&(pinned.body!==write.expectedBody||await write.authorize()!==true||write.kind==='gmail'&&operation!=='google.gmail.send'||write.kind==='calendar'&&(operation!=='google.calendar.move'||request.url!==write.expectedUrl||new Headers(pinned.headers).get('if-match')!==write.expectedEtag)||write.kind==='calendar_delete'&&(operation!=='google.calendar.delete'||request.url!==write.expectedUrl||new Headers(pinned.headers).get('if-match')!==write.expectedEtag)||write.kind==='calendar_booking'&&(operation!=='google.calendar.booking.create'||request.url!==write.expectedUrl)))return false
+    if(write&&(pinned.body!==write.expectedBody||await write.authorize()!==true||write.kind==='gmail'&&operation!=='google.gmail.send'||write.kind==='calendar'&&(operation!=='google.calendar.move'||request.url!==write.expectedUrl||new Headers(pinned.headers).get('if-match')!==write.expectedEtag)||write.kind==='calendar_delete'&&(operation!=='google.calendar.delete'||request.url!==write.expectedUrl||new Headers(pinned.headers).get('if-match')!==write.expectedEtag)||write.kind==='calendar_booking'&&((operation!=='google.calendar.booking.create'&&operation!=='google.calendar.create')||request.url!==write.expectedUrl)))return false
     if(parent&&await parent.authorize()!==true)return false
     if(!(await (deps?.permission||permission)(owner,operation)))return false
     const current=deps?await deps.snapshot(owner,which):write?.kind==='gmail'?await primarySendSnapshot(owner,write.actorId,write.senderAccount):write?await primaryMoveSnapshot(owner,write.actorId,write.credentialKey):await readCredentialSnapshot(owner,which)
@@ -144,6 +148,10 @@ async function governedGoogleRequest(operation:GoogleOperation,url:string,init:R
     // work. Transport errors and ambiguous server outcomes remain reserved.
     if(!response.ok&&![400,401,403,404,409,410,412,422,429].includes(response.status))throw Error('google_transport_outcome_unverified')
     if(response.ok&&operation==='google.calendar.delete'&&response.status!==204)throw Error('calendar_delete_receipt_unverified')
+    if(response.ok&&operation==='google.calendar.create'){
+      const value=await response.clone().json().catch(()=>null)
+      if(value?.id!==JSON.parse(String(pinned.body)).id||value?.status!=='confirmed')throw Error('calendar_create_receipt_unverified')
+    }
     if(response.ok&&operation==='google.calendar.move'){
       const value=await response.clone().json().catch(()=>null)
       const id=decodeURIComponent(new URL(request.url).pathname.split('/').at(-1)||'')

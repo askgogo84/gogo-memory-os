@@ -79,6 +79,15 @@ export async function tryTypedTimeRouting(p:{actor:AgentActor;text:string;surfac
   const original=p.text
   // A real explicit correction is bound to the previous identified production decision.
   const text=original.replace(/^no[,!]\s*(?:i meant\s+)?/i,'').trim().replace(/^please\s+/i,'')
+  if(/^create calendar event\b/i.test(text)&&governedCalendarSelected(p.actor)){
+    const {parseCalendarCreation}=await import('./governed-calendar-create')
+    const request=parseCalendarCreation(text)
+    if(!request)return response('Use create calendar event TITLE | YYYY-MM-DDTHH:MMZ | YYYY-MM-DDTHH:MMZ. Provide both UTC times.','paused','calendar')
+    try{
+      const {stageCalendarCreation}=await import('./calendar-update')
+      return await stageCalendarCreation(p.actor,request,original,p.surface)
+    }catch{return response('I could not prepare an exact primary Calendar approval. Check the Calendar connection and write permission.','paused','calendar')}
+  }
   const request=parseTypedTimeRequest(text)
   const deletion=/^delete calendar event (.{1,200})$/i.exec(text)?.[1]?.trim()
   const deleteTarget=deletion&&governedCalendarSelected(p.actor)?deletion:null

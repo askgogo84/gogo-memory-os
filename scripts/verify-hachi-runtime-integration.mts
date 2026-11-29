@@ -801,3 +801,34 @@ assert.equal(metaTemplateData.text,undefined)
 assert.deepEqual(metaTemplateData.template,{name:'task_outcome_update',language:{code:'en_US'}})
 assert.equal(deliveryAdapter.governedOutcomeMessageId('whatsapp.meta.outcome.template',{messages:[{id:'wamid.fixture1'}]}),'wamid.fixture1')
 console.log('Configured WhatsApp templates use distinct tariffs, omit task contents and preserve provider receipt shape')
+
+const {parseCalendarCreation,calendarCreateWireBody,calendarCreateReadbackMatches}=await import('../lib/agent/governed-calendar-create')
+const {governedApprovedCalendarCreateFetch}=await import('../lib/agent/governed-google-read')
+const createDraft=parseCalendarCreation('create calendar event Private test event | 2027-01-02T10:00Z | 2027-01-02T11:00Z')
+assert.ok(createDraft)
+assert.equal(parseCalendarCreation('create calendar event Invalid | 2027-02-30T10:00Z | 2027-03-02T11:00Z'),null)
+assert.equal(parseCalendarCreation('create calendar event Invalid | 2027-01-02T11:00Z | 2027-01-02T11:00Z'),null)
+const createBody=calendarCreateWireBody(bookingRun,{...createDraft,eventId:'g0g0'+'a'.repeat(32),timezone:'UTC'})
+const createInit={method:'POST',headers:{Authorization:'Bearer access-fixture','Content-Type':'application/json'},body:JSON.stringify(createBody)}
+assert.ok(googleRequestShape('google.calendar.create',PRIMARY_CALENDAR_EVENTS,createInit))
+assert.equal(googleRequestShape('google.calendar.create',PRIMARY_CALENDAR_EVENTS, {...createInit,body:JSON.stringify({...createBody,attendees:[{email:'blocked@example.test'}]})}),null)
+assert.equal(googleRequestShape('google.calendar.create',PRIMARY_CALENDAR_EVENTS.replace('/primary/','/secondary/'),createInit),null)
+let createAllowed=false,createCalls=0
+const createAuthority={actorId:'fixture-user',credentialKey:fingerprint('refresh-fixture'),expectedUrl:PRIMARY_CALENDAR_EVENTS,expectedBody:createInit.body,authorize:async()=>createAllowed}
+const createReceipt={...createBody,status:'confirmed',organizer:{self:true}}
+const createDeps={...connectorDeps,fetcher:async(url:RequestInfo|URL,init?:RequestInit)=>{
+  assert.equal(url,PRIMARY_CALENDAR_EVENTS)
+  assert.equal(init?.body,createInit.body)
+  createCalls++
+  return Response.json(createReceipt)
+}}
+await assert.rejects(()=>governedGoogleFetch('google.calendar.create',PRIMARY_CALENDAR_EVENTS,createInit,'101',createDeps),/exact_send_approval_required/)
+await assert.rejects(()=>governedApprovedCalendarCreateFetch(PRIMARY_CALENDAR_EVENTS,createInit,'101',createAuthority,createDeps),/not_authorized|revoked/)
+assert.equal(createCalls,0)
+createAllowed=true
+assert.equal((await governedApprovedCalendarCreateFetch(PRIMARY_CALENDAR_EVENTS,createInit,'101',createAuthority,createDeps)).status,200)
+assert.equal(createCalls,1)
+assert.ok(calendarCreateReadbackMatches(createReceipt,createBody))
+assert.equal(calendarCreateReadbackMatches({...createReceipt,summary:'Wrong event'},createBody),false)
+assert.equal(calendarCreateReadbackMatches({...createReceipt,organizer:{self:false}},createBody),false)
+console.log('Primary Calendar create binds the exact approved body and validates a separate provider readback')

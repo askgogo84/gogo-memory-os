@@ -120,6 +120,28 @@ try {
   else process.env.GOGO_GOOGLE_OAUTH_ORIGIN=priorOrigin
 }
 
+// Dashboard sign-in and connection callbacks must stay on the same staging host.
+process.env.NEXT_PUBLIC_SUPABASE_URL ||= 'https://fixture.supabase.test'
+process.env.SUPABASE_SERVICE_ROLE_KEY ||= 'fixture-only'
+const dashboard=await import('../lib/dashboard/google-login')
+const originalOrigin=process.env.GOGO_GOOGLE_OAUTH_ORIGIN
+const dashboardFetch=globalThis.fetch
+try {
+  process.env.GOGO_GOOGLE_OAUTH_ORIGIN='https://hachi-staging.example.test'
+  const expected='https://hachi-staging.example.test/api/dashboard/google/callback'
+  assert.equal(new URL(dashboard.buildGoogleDashboardAuthUrl('fixture-state')).searchParams.get('redirect_uri'),expected)
+  globalThis.fetch=(async(input,init)=>{
+    assert.equal(String(input),'https://oauth2.googleapis.com/token')
+    assert.equal(new URLSearchParams(String(init?.body)).get('redirect_uri'),expected)
+    return Response.json({access_token:'dashboard-fixture'})
+  }) as typeof fetch
+  assert.equal(await dashboard.exchangeGoogleDashboardCode('fixture-code'),'dashboard-fixture')
+} finally {
+  globalThis.fetch=dashboardFetch
+  if(originalOrigin===undefined)delete process.env.GOGO_GOOGLE_OAUTH_ORIGIN
+  else process.env.GOGO_GOOGLE_OAUTH_ORIGIN=originalOrigin
+}
+
 // Composio Google consent is owner-bound. Exercise the ACTUAL transpiled GET
 // handler with inert session/provider mocks; no real OAuth, credentials or fetch.
 const gmailConnectSource = readFileSync(new URL('../app/api/email/google/connect/route.ts', import.meta.url), 'utf8')
