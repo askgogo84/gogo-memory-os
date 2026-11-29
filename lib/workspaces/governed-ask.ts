@@ -6,13 +6,30 @@ import { skillQuery, workspaceSkillCatalog } from '@/lib/agent/governed-skill-ca
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import {workspaceSopCommand, governedWorkspaceSop} from './governed-sop'
 import {workspaceIncidentCommand,governedWorkspaceIncident} from './governed-incident'
-export async function governedWorkspaceAsk(owner:string,id:string,question:string):Promise<WorkspaceAnswer>{
-  await requireWorkspaceRole(owner,id,'view')
-  const authorize=async()=>{await requireWorkspaceRole(owner,id,'view');return true}
+export async function governedWorkspaceAsk(owner:string,id:string,question:string|{sopUpload:Request}):Promise<WorkspaceAnswer>{
+  const upload=typeof question!=='string'
+  const authorize=async()=>{
+    const access=await requireWorkspaceRole(owner,id,'view')
+    return !upload||access.role!=='viewer'
+  }
+  if(!await authorize())throw new WorkspaceError('workspace_forbidden')
   const runtime=await openWorkspaceGovernedRuntime(owner,id,authorize)
   const unavailable=():WorkspaceAnswer=>({answer:'The governed workspace read is unavailable or has reached its limits. No business action was performed.',source:{label:'Governed workspace read · no result verified',checkedAt:new Date().toISOString(),firstRecordAt:null,lastRecordAt:null}})
   if(!runtime)return unavailable()
   const deadline=Date.now()+20_000
+  if(typeof question!=='string'){
+    const result=await runtime.local('workspace_sop',async()=>{
+      const {readWorkspaceSopUpload}=await import('./sop-upload')
+      const command=await readWorkspaceSopUpload(question.sopUpload)
+      if(!command)return null
+      if(Date.now()>=deadline)throw new WorkspaceError('workspace_unavailable')
+      return governedWorkspaceSop(owner,id,command)
+    },()=>Date.now()<deadline)
+    await requireWorkspaceRole(owner,id,'view')
+    if(result.state!=='completed')return unavailable()
+    if(!result.value)throw new WorkspaceError('invalid_sop_upload')
+    return result.value
+  }
   const query=skillQuery(question)
   const incident=workspaceIncidentCommand(question)
   const sop=workspaceSopCommand(question)

@@ -74,19 +74,27 @@ export function ensurePdfJsServerlessGlobals(){
 }
 
 
-export async function extractServerlessPdfText(pdfBuffer:Buffer,maxChars?:number):Promise<string>{
+export async function extractServerlessPdfText(pdfBuffer:Buffer,maxChars?:number,maxPages?:number):Promise<string>{
   ensurePdfJsServerlessGlobals()
   const mod:any=await import('pdf-parse')
   let text=''
   if(typeof mod.PDFParse==='function'){
-    const parser=new mod.PDFParse({data:pdfBuffer})
+    const parser=new mod.PDFParse(maxPages===undefined?{data:pdfBuffer}:{data:pdfBuffer,isEvalSupported:false,stopAtErrors:true})
     try{
-      const result=await parser.getText()
-      text=String(result?.text||'')
+      const result=await parser.getText(maxPages===undefined?undefined:{first:maxPages,parseHyperlinks:false})
+      if(maxPages===undefined)text=String(result?.text||'')
+      else{
+        if(!Number.isInteger(result?.total)||result.total<1||result.total>maxPages||
+           result.pages?.length!==result.total||result.pages.some((page:{text:string})=>!page.text?.trim())){
+          throw new Error('workspace_pdf_text_unavailable')
+        }
+        text=result.pages.map((page:{text:string})=>page.text.trim()).join('\n\n')
+      }
     }finally{
       await parser.destroy?.()
     }
   }else{
+    if(maxPages!==undefined)throw new Error('workspace_pdf_parser_unavailable')
     const legacy=mod.default||mod
     if(typeof legacy!=='function')throw new Error('workspace_pdf_parser_unavailable')
     const result=await legacy(pdfBuffer)
