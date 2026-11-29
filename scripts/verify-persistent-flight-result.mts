@@ -81,6 +81,7 @@ function harness(instruction = request,flightCount = 1) {
  }
  const general=load('lib/agent/general-planner.ts')
  const runtime=load('lib/agent/autonomous-runtime.ts',{
+  './governed-run-context':{currentGovernedRun:()=>null,currentGovernedForeground:()=>null},
   '@/lib/metering/core':{runMeteredTask:(_owner:any,_trace:any,fn:any)=>fn()},
   './specialist-registry':{capabilityForSpecialist,selectSpecialistRoute:()=>({primary:'tasks',supporting:[]})},
   './run-notify':{notifyRunOutcome:async()=>{}},

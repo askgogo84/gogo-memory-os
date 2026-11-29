@@ -258,6 +258,7 @@ for (const w of writes) assert.ok(w.filters.some(([op, c, v]: any) => op === 'eq
       './approval-binding': { assertApprovalBinding: () => { throw Error('Unexpected runtime approval use') } },
     './approval-ttl': { isApprovalExpired: () => { throw Error('Unexpected runtime approval use') } },
     './specialist-registry': { selectSpecialistRoute: () => ({ primary: 'research', supporting: [] }) },
+      './governed-run-context': { currentGovernedRun: () => null, currentGovernedForeground: () => null },
       './run-notify': { notifyRunOutcome: async (r: any) => { notified.push(r); return { status: 'sent' } } },
     }
     runInNewContext(output, { exports, require: (n: string) => { if (n in requireMap) return requireMap[n]; throw new Error(`unexpected import ${n}`) }, console, Date, Promise, Math, Number, String, Array, Set, Map, Object, JSON, Error, Boolean })

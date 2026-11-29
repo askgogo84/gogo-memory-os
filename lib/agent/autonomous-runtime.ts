@@ -6,6 +6,7 @@ import type { AgentActor } from './actor'
 import { notifyRunOutcome } from './run-notify'
 import { assertApprovalBinding } from './approval-binding'
 import { isApprovalExpired, type ApprovalTtlRow } from './approval-ttl'
+import { currentGovernedForeground, currentGovernedRun } from './governed-run-context'
 
 export const AUTONOMOUS_RUNTIME_VERSION = 'gogo-autonomous-v1'
 const DEFAULT_LEASE_MINUTES = 10
@@ -51,6 +52,7 @@ export type RuntimeStepMetadata = {
   approvalAction?: RuntimeApprovalAction | null
   verifiedAt?: string | null
   lastError?: string | null
+  governanceRequired?: boolean
   /** Active Focus: the step reached a point only the person can pass (sign-in, OTP, captcha, a page handed back, a payment). */
   waitingUser?: WaitingUser | null
 }
@@ -98,6 +100,12 @@ function isoPlusMinutes(minutes: number) {
   return new Date(Date.now() + Math.max(1, minutes) * 60_000).toISOString()
 }
 
+function requiresWorkerGovernance(owner:string){
+  const env:Record<string,string|undefined>=typeof process==='undefined'?{}:process.env
+  return !!currentGovernedRun()||currentGovernedForeground()?.governanceRequired===true||
+    env.GOGO_HACHI_ENFORCEMENT==='1'&&String(env.GOGO_HACHI_PERSONAL_OWNERS||'').split(',').some(value=>value.trim()===owner)
+}
+
 function runtimeMeta(row: RuntimeStepRow): RuntimeStepMetadata {
   const runtime = (row.output_json as any)?.runtime || {}
   return {
@@ -109,6 +117,7 @@ function runtimeMeta(row: RuntimeStepRow): RuntimeStepMetadata {
     requiresApproval: Boolean(runtime.requiresApproval),
     verificationRequired: Boolean(runtime.verificationRequired),
     mutation: Boolean(runtime.mutation),
+    ...(runtime.governanceRequired===true?{governanceRequired:true}:{}),
     idempotencyKey: safe(runtime.idempotencyKey || '', 200),
     leaseUntil: runtime.leaseUntil || null,
     retryAt: runtime.retryAt || null,
@@ -136,7 +145,7 @@ function dispatchInputDigest(run:RuntimeRunInputs,row:RuntimeStepRow) {
   const definition={...row} as Record<string,unknown>
   for(const key of ['status','started_at','completed_at','error','updated_at','output_json'])delete definition[key]
   const policy={...runtimeMeta(row)} as Record<string,unknown>
-  for(const key of ['attempt','leaseUntil','retryAt','approvalId','approvalGrantedId','verifiedAt','lastError'])delete policy[key]
+  for(const key of ['attempt','leaseUntil','retryAt','approvalId','approvalGrantedId','verifiedAt','lastError','governanceRequired'])delete policy[key]
   const output={...(row.output_json||{})};delete output.runtime
   const stable=(value:unknown):unknown=>Array.isArray(value)?value.map(stable):value&&typeof value==='object'
     ?Object.fromEntries(Object.keys(value).sort().map(key=>[key,stable((value as Record<string,unknown>)[key])])):value
@@ -196,6 +205,7 @@ export async function createAutonomousRun(params: {
 }) {
   validatePlan(params.plan)
   const telegramId = String(params.actor.legacyTelegramId)
+  const governanceRequired=requiresWorkerGovernance(telegramId)
   const route = params.plan.route || selectSpecialistRoute(params.plan.objective)
   const now = new Date().toISOString()
   const { data: run, error } = await supabaseAdmin.from('agent_runs').insert({
@@ -214,6 +224,7 @@ export async function createAutonomousRun(params: {
       plan_revision: 1,
       state: 'executing',
       ...(params.plan.metadata || {}),
+      hachi_governance_required:governanceRequired,
       route,
     },
     started_at: now,
@@ -287,10 +298,10 @@ export async function loadAutonomousRun(runId: string, telegramId: string) {
   return { run, steps: (steps || []) as RuntimeStepRow[] }
 }
 
-async function claimStep(row: RuntimeStepRow, telegramId: string) {
+async function claimStep(row: RuntimeStepRow, telegramId: string, governanceRequired:boolean) {
   const meta = runtimeMeta(row)
   const attempt = meta.attempt + 1
-  const nextMeta: RuntimeStepMetadata = { ...meta, attempt, leaseUntil: isoPlusMinutes(DEFAULT_LEASE_MINUTES), retryAt: null, lastError: null }
+  const nextMeta: RuntimeStepMetadata = { ...meta, ...(governanceRequired?{governanceRequired:true}:{}), attempt, leaseUntil: isoPlusMinutes(DEFAULT_LEASE_MINUTES), retryAt: null, lastError: null }
   const now = new Date().toISOString()
   let claim = supabaseAdmin.from('agent_steps').update({
     status: 'running',
@@ -440,12 +451,14 @@ export async function executeAutonomousRun(params: {
   const telegramId = String(params.actor.legacyTelegramId)
   const { run, steps } = await loadAutonomousRun(params.runId, telegramId)
   if (!isReconcilable(run)) return { runId: params.runId, status: run.status, executed: 0 }
+  const governanceRequired=run.metadata_json?.hachi_governance_required===true||
+    steps.some(step=>runtimeMeta(step).governanceRequired===true)||requiresWorkerGovernance(telegramId)
   const objective = safe((run.metadata_json as any)?.objective || run.title, 4000)
   const candidates = readyAutonomousSteps(steps).slice(0, Math.max(1, Math.min(8, Number(params.maxParallel || 3))))
   if (!candidates.length) return { runId: params.runId, status: await reconcileRun(params.runId, telegramId, { notifyOutcome: params.notifyOutcome }), executed: 0 }
 
   const executions = await Promise.all(candidates.map(async (row) => {
-    const claimed = await claimStep(row, telegramId)
+    const claimed = await claimStep(row, telegramId, governanceRequired)
     if (!claimed) return { stepId: row.id, claimed: false }
     const handler = params.registry[row.tool_name]
     if (!handler) {
@@ -469,7 +482,7 @@ export async function executeAutonomousRun(params: {
       const fresh = current.steps.find(step => step.id === row.id)
       const authority = fresh ? runtimeMeta(fresh) : null
       if (!isReconcilable(current.run) || fresh?.status !== 'running' || authority?.attempt !== claimed.attempt
-        || authority.idempotencyKey !== claimed.idempotencyKey || authority.approvalId !== claimed.approvalId
+        || authority.idempotencyKey !== claimed.idempotencyKey || authority.approvalId !== claimed.approvalId || authority.governanceRequired!==claimed.governanceRequired
         || authority.approvalGrantedId !== claimed.approvalGrantedId || dispatchInputDigest(run,row) !== dispatchInputDigest(current.run,fresh) || !authority.leaseUntil
         || !Number.isFinite(Date.parse(authority.leaseUntil)) || Date.parse(authority.leaseUntil) <= Date.now()) {
         return { stepId: row.id, claimed: true, status: 'superseded' }
@@ -482,16 +495,16 @@ export async function executeAutonomousRun(params: {
         }
       }
       const invoke=()=>runMeteredTask(telegramId, {runId:params.runId,stepId:row.id,attempt:claimed.attempt,approvalId:claimed.approvalGrantedId||claimed.approvalId||undefined}, () => handler({ actor: params.actor, runId: params.runId, objective, step: row, runtime: claimed, idempotencyKey: claimed.idempotencyKey }))
-      const env=(globalThis as any).process?.env||{}
-      const governed=env.GOGO_HACHI_ENFORCEMENT==='1'&&String(env.GOGO_HACHI_PERSONAL_OWNERS||'').split(',').map((x:string)=>x.trim()).includes(telegramId)
       let result:AutonomousToolResult
-      if(governed){
+      if(!claimed.governanceRequired&&requiresWorkerGovernance(telegramId)){
+        result={status:'blocked',error:'governed_worker_policy_changed'}
+      }else if(claimed.governanceRequired){
         // Recheck the actual claimed row, immutable dispatch digest, lease and
         // exact approval after the budget RPCs, before every nested dispatch.
         const authorize=async()=>{
           const latest=await loadAutonomousRun(params.runId,telegramId)
           const step=latest.steps.find(x=>x.id===row.id),meta=step?runtimeMeta(step):null
-          if(!step||!meta||!isReconcilable(latest.run)||step.status!=='running'||meta.attempt!==claimed.attempt||meta.idempotencyKey!==claimed.idempotencyKey||meta.approvalId!==claimed.approvalId||meta.approvalGrantedId!==claimed.approvalGrantedId||dispatchInputDigest(run,row)!==dispatchInputDigest(latest.run,step)||!(Date.parse(meta.leaseUntil||'')>Date.now()))return false
+          if(!step||!meta||!isReconcilable(latest.run)||step.status!=='running'||meta.governanceRequired!==true||meta.attempt!==claimed.attempt||meta.idempotencyKey!==claimed.idempotencyKey||meta.approvalId!==claimed.approvalId||meta.approvalGrantedId!==claimed.approvalGrantedId||dispatchInputDigest(run,row)!==dispatchInputDigest(latest.run,step)||!(Date.parse(meta.leaseUntil||'')>Date.now()))return false
           if(claimed.requiresApproval){
             const r=await supabaseAdmin.from('agent_approvals').select('id,status,run_id,action_hash,policy_version,requested_at,execution_payload').eq('id',claimed.approvalGrantedId||'').eq('telegram_id',telegramId).eq('run_id',params.runId).eq('status','approved').maybeSingle()
             if(r.error||!r.data)return false

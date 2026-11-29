@@ -24,7 +24,7 @@ function harness(mutation = false, status = 'queued') {
     runInNewContext(ts.transpileModule(readFileSync('lib/agent/autonomous-runtime.ts', 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, { exports, require: (id: string) => { if(id==='@/lib/metering/core')return {runMeteredTask}; if (id === './approval-binding') return { assertApprovalBinding: () => { throw Error('Unexpected runtime approval use') } }; if (id === './approval-ttl') return { isApprovalExpired: () => { throw Error('Unexpected runtime approval use') } }; if (id === 'node:crypto')
             return { createHash }; if (id === '@/lib/supabase-admin')
             return { supabaseAdmin: db }; if (id === './specialist-registry')
-            return { selectSpecialistRoute: () => ({ primary: 'research', supporting: [] }) }; if (id === './run-notify')
+            return { selectSpecialistRoute: () => ({ primary: 'research', supporting: [] }) }; if (id === './governed-run-context') return { currentGovernedRun: () => null, currentGovernedForeground: () => null }; if (id === './run-notify')
             return { notifyRunOutcome: async () => { } }; throw Error('Unmocked ' + id); }, console, Date, Promise });
     return { run, step, tables, runtime: exports, execute: (handler: any) => exports.executeAutonomousRun({ actor, runId: 'r', registry: { fixture: handler } }) };
 }
