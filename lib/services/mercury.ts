@@ -3,6 +3,8 @@
 // MERCURY_WEB_ANSWERS is not "0". Any error, timeout or empty reply returns null so the caller
 // falls back to Claude; it never throws.
 
+import { requiresGovernedProviderBoundary } from '@/lib/agent/governed-run-context'
+
 const BASE_URL = 'https://api.inceptionlabs.ai/v1/chat/completions'
 export const MERCURY_TIMEOUT_MS = 8000
 
@@ -47,7 +49,7 @@ export async function askMercury(
     }
     return res.json()
     }
-    const data:any=(globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT==='1'
+    const data:any=requiresGovernedProviderBoundary()
       ?await import('@/lib/agent/governed-model-call').then(g=>g.governedModelCall(model,invoke,g.openAICompatibleReceipt))
       :await invoke(false)
     if(!data)return null

@@ -21,6 +21,7 @@ import { SONNET_MODEL, forModel, isAdaptiveOnlyModel, resolveSonnetModel, textOf
 import { redactSecretShapedText } from '@/lib/bot/memory-redaction'
 import { stripUnrequestedAddress } from '@/lib/services/claude'
 import type { GovernedRuntime } from './governed-runtime'
+import { currentGovernedForeground, currentGovernedRun, foregroundRuntime, requiresGovernedProviderBoundary } from './governed-run-context'
 
 export type ToolClass = 'read' | 'prepare' | 'act'
 export type LoopTool = {
@@ -138,7 +139,7 @@ export const runBrainLoopShadow = (p: LoopParams): Promise<LoopResult> => runBra
  *  live:   read tools run, and prepare tools that have a run function (the person's own private drafts). Act tools
  *          never run in any mode: they answer "not done, only the person can approve".
  *  `alreadyReplied` is what Gogo has already sent for this message: the pass then looks only for a further step. */
-export async function runBrainLoop(p: LoopParams & { mode: 'shadow' | 'live'; alreadyReplied?: string }): Promise<LoopResult> {
+export async function runBrainLoop(p: LoopParams & { mode: 'shadow' | 'live'; alreadyReplied?: string; requireGovernance?:boolean }): Promise<LoopResult> {
   const L = { ...LOOP_LIMITS, ...(p.limits || {}) }, clock = p.clock || Date.now, t0 = clock()
   const model = p.model || resolveSonnetModel(process.env.GOGO_BRAIN_LOOP_MODEL, SONNET_MODEL)
   const total: BrainUsage = { input: 0, output: 0, cacheRead: 0, cacheCreation: 0 }
@@ -155,14 +156,17 @@ export async function runBrainLoop(p: LoopParams & { mode: 'shadow' | 'live'; al
   if (validateTools(p.tools).length) return done('error')
   // Disabled unless the exact actor is an operator-selected canary. If enabled,
   // opening a policy-backed run is mandatory; never fall back to unmetered calls.
-  const env=(globalThis as any).process?.env||{}
-  const selected=env.GOGO_HACHI_ENFORCEMENT==='1'&&String(env.GOGO_HACHI_PERSONAL_OWNERS||'').split(',').map((x:string)=>x.trim()).includes(String(p.actor.legacyTelegramId))
-  if((selected||governed)&&p.mode==='shadow'){governance={reason:'shadow_disabled'};return done('final',{kind:'nothing',text:''})}
-  if(selected&&!governed){
+  const owner=p.actor.legacyTelegramId
+  const boundary=requiresGovernedProviderBoundary()?await import('./governed-model-call'):null
+  const selection=boundary?.selectedModelOwner(owner)
+  const required=p.requireGovernance||selection&&selection.kind!=='legacy'
+  if((required||governed)&&p.mode==='shadow'){governance={reason:'shadow_disabled'};return done('final',{kind:'nothing',text:''})}
+  if(required&&selection?.kind!=='governed'){governance={reason:'governance_revoked'};return done('error')}
+  if(selection?.kind==='governed'&&!governed){
     try{
-      const c=await import('./governed-run-context'),m=await import('./governed-runtime'),owner=String(p.actor.legacyTelegramId)
-      const foreground=c.currentGovernedForeground()
-      governed=(foreground&&!foreground.closed?await c.foregroundRuntime(owner,()=>m.openPersonalGovernedRuntime(p.actor)):await m.openPersonalGovernedRuntime(p.actor))||undefined
+      const parent=currentGovernedRun(),foreground=currentGovernedForeground()
+      const open=async()=> (await import('./governed-runtime')).openPersonalGovernedRuntime(p.actor)
+      governed=(parent?.runtime??(foreground?await foregroundRuntime(selection.owner,open):await open()))||undefined
     }catch{/* fail closed */}
     if(!governed){governance={reason:'policy_unavailable'};return done('error')}
   }
@@ -189,7 +193,13 @@ export async function runBrainLoop(p: LoopParams & { mode: 'shadow' | 'live'; al
           const metered=await governed.model(model,invoke,()=>left()>=1500)
           if(metered.state!=='completed'){governance={reason:metered.reason};return done('error')}
           res=metered.value
-        }else res=await invoke()
+        }else{
+          if(requiresGovernedProviderBoundary()&&(await import('./governed-model-call')).modelGoverned(owner)){
+            governance={reason:'governance_changed'}
+            return done('error')
+          }
+          res=await invoke()
+        }
       }
       catch (e) { try { p.onModelCall?.({ model, ms: clock() - c0, ok: false, usage: brainUsage(null) }) } catch { /* never */ } throw e }
       add(brainUsage(res))

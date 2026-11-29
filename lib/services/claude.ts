@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk'
+import { requiresGovernedProviderBoundary } from '@/lib/agent/governed-run-context'
 import { askMercury, mercuryWebAnswersEnabled } from './mercury'
 import OpenAI from 'openai'
 // Per-user gate (21 Nov): the switch, the key, the production approval AND the person served being in GOGO_SARVAM_USERS.
@@ -21,10 +22,9 @@ const openai = process.env.OPENAI_API_KEY ? new OpenAI({ apiKey: process.env.OPE
 const OPENAI_FALLBACK_MODEL = process.env.OPENAI_FALLBACK_MODEL || 'gpt-4o-mini'
 
 // Existing SDK behavior is unchanged outside the exact selected owner canary.
-const hachiModelGate=()=>((globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT==='1')
 const isGovernanceError=(e:unknown)=>e instanceof Error&&e.name==='GovernedModelError'
 async function completeAnthropic(params:Anthropic.MessageCreateParamsNonStreaming){
-  if(!hachiModelGate())return client.messages.create(params)
+  if(!requiresGovernedProviderBoundary())return client.messages.create(params)
   const g=await import('@/lib/agent/governed-model-call')
   return g.governedModelCall(params.model,guarded=>guarded?client.messages.create(params,{maxRetries:0,timeout:25_000}):client.messages.create(params),value=>value)
 }
@@ -40,7 +40,7 @@ async function askOpenAiFallback(params:{system?:string;messages:Message[];maxTo
       ...params.messages.map(m=>({role:m.role,content:m.content})),
     ],
   }
-  const response=hachiModelGate()
+  const response=requiresGovernedProviderBoundary()
     ?await import('@/lib/agent/governed-model-call').then(g=>g.governedModelCall<OpenAI.Chat.Completions.ChatCompletion>(OPENAI_FALLBACK_MODEL,guarded=>guarded?openai!.chat.completions.create(request,{maxRetries:0,timeout:25_000}):openai!.chat.completions.create(request),value=>g.openAICompatibleReceipt(value)))
     :await openai.chat.completions.create(request)
   return response.choices?.[0]?.message?.content?.trim()||''

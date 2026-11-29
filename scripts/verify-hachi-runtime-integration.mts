@@ -559,3 +559,85 @@ const driveBinarySource=isolateSourceFunctions('lib/agent/google-workspace-drive
 await assert.rejects(()=>driveBinarySource.governedRead('google.drive.read',driveUrl),/governed connector revoked/)
 assert.equal(unreservedDriveCalls,0)
 console.log('Pinned Workspace reads deny both native and Composio legacy fallback after governance revocation')
+
+const providerFixtureKeys={GOGO_HACHI_ENFORCEMENT:'1',GOGO_HACHI_PERSONAL_OWNERS:'101',
+  TAVILY_API_KEY:'fixture',SERPER_API_KEY:'fixture',INCEPTION_API_KEY:'fixture',ANTHROPIC_API_KEY:'fixture',SEARCH_PROVIDER_ORDER:'tavily,serper'}
+const previousProviderEnv=Object.fromEntries(Object.keys(providerFixtureKeys).map(key=>[key,process.env[key]]))
+const priorProviderFetch=globalThis.fetch
+let modelDispatches=0,searchDispatches=0
+try{
+  Object.assign(process.env,providerFixtureKeys)
+  globalThis.fetch=async input=>{
+    assert.equal(String(input),'https://api.tavily.com/search','provider fixture must never open an unexpected transport')
+    searchDispatches++
+    return Response.json({results:[{title:'Fixture source',content:'Fixture result',url:'https://example.invalid/fixture'}]})
+  }
+  const {decide}=await import('../lib/agent/brain')
+  const {runBrainLoop}=await import('../lib/agent/brain-loop')
+  const {searchWebResults,searchWithAnthropic}=await import('../lib/web-search')
+  const legacySearch=await import('../lib/services/web-search')
+  const {askMercury}=await import('../lib/services/mercury')
+  const {askClaude}=await import('../lib/services/claude')
+  const {sarvamChat,sarvamPrism}=await import('../lib/services/sarvam')
+  const {runDeepResearch}=await import('../lib/agent/deep-research')
+  const ctx={turns:[],trackedFlights:[],sections:{},name:'Fixture',timezone:'Asia/Kolkata'}
+  const modelClient={messages:{create:async()=>{
+    modelDispatches++
+    return {content:[{type:'tool_use',name:'reply',input:{text:'Fixture answer'},id:'fixture'}]}
+  }}} as unknown as NonNullable<Parameters<typeof decide>[0]['client']>
+  const decideOnce=()=>decide({text:'Fixture request',ctx,client:modelClient,telegramId:101,model:'claude-fixture',meter:()=>{}})
+  const searchOnce=()=>searchWebResults('fixture search',{pageTextOnly:true})
+  const denied=async()=>{
+    assert.doesNotMatch(JSON.stringify(await decideOnce()),/Fixture answer/)
+    assert.equal((await runBrainLoop({actor:{...calendarActor,name:'Fixture',whatsappId:'fixture'},text:'Fixture request',ctx,
+      tools:[],client:modelClient,mode:'live'})).stop,'error')
+    await assert.rejects(searchOnce,/governed_model_/)
+    await assert.rejects(()=>searchWebResults('Convert 100 USD to INR'),/governed_model_/)
+    await assert.rejects(()=>legacySearch.searchWeb('fixture search'),/governed_model_/)
+    await assert.rejects(()=>searchWithAnthropic('fixture search'),/unpriced_server_search/)
+    await assert.rejects(()=>askMercury('fixture request'),/governed_model_/)
+    await assert.rejects(()=>askClaude('fixture request',[],[],'Fixture'),/governed_model_/)
+    await assert.rejects(()=>sarvamChat({messages:[{role:'user',content:'fixture'}],apiKey:'fixture'}),/governed_model_/)
+    await assert.rejects(()=>sarvamPrism({state:'fixture',questions:{check:{type:'noul',instructions:'fixture'}},apiKey:'fixture'}),/unpriced_prism/)
+    await runDeepResearch('Research a public fixture',{search:async()=>[]})
+    assert.equal(modelDispatches,0)
+    assert.equal(searchDispatches,0)
+  }
+  let releaseClosed!:()=>void
+  const whenClosed=new Promise<void>(resolve=>{releaseClosed=resolve})
+  let closedCheck!:Promise<void>
+  await withGovernedForeground(async()=>{
+    bindGovernedForegroundOwner('101')
+    process.env.GOGO_HACHI_ENFORCEMENT='0'
+    await denied()
+    closedCheck=whenClosed.then(denied)
+  })
+  releaseClosed()
+  await closedCheck
+  await withGovernedPersonalRun('101',searchRt,()=>true,denied)
+  await withGovernedForeground(async()=>{
+    bindGovernedForegroundOwner('101')
+    assert.equal((await decideOnce()).kind,'reply')
+    assert.equal((await searchOnce())[0]?.title,'Fixture source')
+  })
+  assert.equal(modelDispatches,1)
+  assert.equal(searchDispatches,1)
+  globalThis.fetch=async input=>{
+    assert.equal(String(input),'https://api.tavily.com/search')
+    searchDispatches++
+    // The first attempt began as legacy, then the foreground owner became selected.
+    bindGovernedForegroundOwner('101',true)
+    return Response.json({results:[]})
+  }
+  await withGovernedForeground(async()=>{
+    bindGovernedForegroundOwner('101')
+    await assert.rejects(searchOnce,/governed_model_/)
+  })
+  assert.equal(searchDispatches,2)
+}finally{
+  globalThis.fetch=priorProviderFetch
+  for(const [key,value] of Object.entries(previousProviderEnv)){
+    if(value===undefined)delete process.env[key];else process.env[key]=value
+  }
+}
+console.log('Real model/search entry points deny revoked, nested and closed scopes and preserve never-selected requests')

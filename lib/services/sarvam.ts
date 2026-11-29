@@ -3,6 +3,8 @@
  * feature flag is explicitly enabled. Provider host is fixed (not user input).
  * Official contracts: /v1/chat/completions and /v2/systemone.
  */
+import { requiresGovernedProviderBoundary } from '@/lib/agent/governed-run-context'
+
 export type SarvamChatModel = 'sarvam-105b' | 'sarvam-105b-conversations'
 export type SarvamMessage = { role: 'system' | 'user' | 'assistant'; content: string }
 export type SarvamTool = { name: string; description: string; input_schema: Record<string, unknown> }
@@ -89,7 +91,7 @@ export async function sarvamChat(params: {
     model, messages: params.messages, max_tokens: Math.max(64, Math.min(params.maxTokens || 1600, 4096)),
     reasoning_effort: null, ...(tools?.length ? { tools, tool_choice: params.toolChoice || 'auto' } : {}),
   }, params)
-  const result:any=(globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT==='1'
+  const result:any=requiresGovernedProviderBoundary()
     ?await import('@/lib/agent/governed-model-call').then(g=>g.governedModelCall(model,invoke,g.openAICompatibleReceipt,params.governedOwner))
     :await invoke()
   const choice = result?.choices?.[0]
@@ -130,7 +132,7 @@ export async function sarvamPrism(params: { state: string | Record<string, unkno
   }
   // Prism's usage receipt has a different contract. Do not let it bypass
   // the selected owner's budget while that contract is unverified.
-  if((globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT==='1'){
+  if(requiresGovernedProviderBoundary()){
     const g=await import('@/lib/agent/governed-model-call')
     if(g.modelGoverned())throw new g.GovernedModelError('unpriced_prism')
   }

@@ -27,6 +27,11 @@ type Foreground={owner:string|null;closed:boolean;deadline:number;governanceRequ
 const foregroundStore:AsyncLocalStorage<Foreground>=(globalThis as any).__gogoGovernedForegroundStore||new AsyncLocalStorage<Foreground>()
 ;(globalThis as any).__gogoGovernedForegroundStore=foregroundStore
 export function currentGovernedForeground():Foreground|null{return foregroundStore.getStore()||null}
+// Keep using the provider boundary after revocation or timeout. The boundary
+// checks current permission and refuses an expired or revoked scope.
+export function requiresGovernedProviderBoundary():boolean{
+  return process.env.GOGO_HACHI_ENFORCEMENT==='1'||!!currentGovernedRun()||currentGovernedForeground()?.governanceRequired===true
+}
 export async function withGovernedForeground<T>(work:()=>Promise<T>,maxMs=120_000):Promise<T>{
   const old=foregroundStore.getStore()
   if(old){if(old.closed||Date.now()>=old.deadline)throw Error('governed_foreground_closed');return work()}

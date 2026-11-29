@@ -16,6 +16,7 @@ import { personAsk } from '@/lib/agent/people'
 import { ORDER_LIST_RE } from './order-tracking'
 import { PAYMENT_GATE } from './payment-confirmation'
 import Anthropic from '@anthropic-ai/sdk'
+import { currentGovernedForeground, currentGovernedRun, requiresGovernedProviderBoundary } from './governed-run-context'
 // Keep the optional provider lazily loaded so existing inert security harnesses remain provider-free.
 // Per-user gate (21 Nov): the switch, the key, the production approval AND the person served being in GOGO_SARVAM_USERS.
 import { sarvamEnabled } from '../services/sarvam-gate'
@@ -373,7 +374,7 @@ export const SARVAM_HANDOFF_NOTE = 'Gogo\'s handlers read English. When you call
 // One provider attempt per reservation on the selected canary. Existing
 // tests and non-selected requests retain their original SDK retry settings.
 async function completeBrainModel(client:Pick<Anthropic,'messages'>,params:Anthropic.MessageCreateParamsNonStreaming,options:{timeout:number;maxRetries:number},owner?:number){
-  if((globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT!=='1')return client.messages.create(params,options)
+  if(!requiresGovernedProviderBoundary())return client.messages.create(params,options)
   const g=await import('./governed-model-call')
   return g.governedModelCall(params.model,guarded=>client.messages.create(params,guarded?{timeout:options.timeout,maxRetries:0}:options),x=>x,owner)
 }
@@ -384,7 +385,7 @@ export async function decide(p: { text: string; ctx: BrainContext; now?: Date; c
   let usage: BrainUsage = brainUsage(null)
   let ok = false
   try {
-    const governed=(globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT==='1'&&await import('./governed-model-call').then(m=>m.modelGoverned(p.telegramId))
+    const governed=requiresGovernedProviderBoundary()&&await import('./governed-model-call').then(m=>m.modelGoverned(p.telegramId))
     // Evaluation calls must not consume the selected customer's paid budget.
     if(governed&&p.source==='brain_shadow')return {kind:'skip',reason:'governed_shadow_disabled',ms:Date.now()-t0,usage}
     // Sarvam is opt-in and canary-only because runBrain already limits eligible users.
@@ -513,7 +514,8 @@ type LoopShadowDeps = { run?: (a: any) => Promise<any>; countToday?: (telegramId
 export async function scheduleLoopShadow(p: { phone: string; telegramId: number; text: string; name?: string | null; timezone?: string | null; userId?: string; whatsappId?: string; forwarded?: boolean; surface?: 'whatsapp' | 'web' }, ctx: BrainContext | null, pipelineKind: string, deps: LoopShadowDeps = {}): Promise<void> {
   const env = deps.env || process.env
   const live = p.surface === 'whatsapp' && !p.forwarded && brainLoopLiveFor(p.phone, env)
-  const hachiSelected=env.GOGO_HACHI_ENFORCEMENT==='1'&&String(env.GOGO_HACHI_PERSONAL_OWNERS||'').split(',').map(x=>x.trim()).includes(String(p.telegramId))
+  const hachiSelected=!!currentGovernedRun()||currentGovernedForeground()?.governanceRequired===true||
+    env.GOGO_HACHI_ENFORCEMENT==='1'&&String(env.GOGO_HACHI_PERSONAL_OWNERS||'').split(',').map(x=>x.trim()).includes(String(p.telegramId))
   if(hachiSelected&&!live)return
   if (!live && !(await import('./brain-loop').then(m => m.brainLoopShadowFor(p.phone, env), () => false))) return
   // The id is used for look-ups: only an exact, positive integer is accepted.
@@ -550,7 +552,7 @@ export async function scheduleLoopShadow(p: { phone: string; telegramId: number;
       // they can hold forwarded or pasted text. The words of web pages, emails and replies never choose it.
       const userText = p.text
       const tools = deps.tools || firstSliceTools(goLive ? { userText } : {})
-      const r = await (deps.run || loop.runBrainLoop)({ actor, text: p.text, ctx: c, tools, onModelCall, mode: goLive ? 'live' : 'shadow', ...(goLive ? { alreadyReplied: already } : {}) })
+      const r = await (deps.run || loop.runBrainLoop)({ actor, text: p.text, ctx: c, tools, onModelCall, requireGovernance:hachiSelected, mode: goLive ? 'live' : 'shadow', ...(goLive ? { alreadyReplied: already } : {}) })
       const report = { ...loop.loopShadowReport(pipelineKind, r), mode: goLive ? 'live' : 'shadow', prepared: (r.prepared || []).length }
       // One follow-up at most, to the person who wrote, as plain text (never rendered as a card or buttons), and only
       // when a draft was saved. It always shows that draft, however the pass ended, so a draft is never left unseen.
@@ -629,7 +631,8 @@ type FrontDoorDeps = { run?: (a: any) => Promise<any>; countToday?: (telegramId:
 export async function scheduleFrontDoorShadow(p: { phone: string; telegramId: number; text: string; name?: string | null; timezone?: string | null; userId?: string; whatsappId?: string; forwarded?: boolean }, deps: FrontDoorDeps = {}): Promise<void> {
   const env = deps.env || process.env
   const messageAt = (deps.now || Date.now)()
-  if(env.GOGO_HACHI_ENFORCEMENT==='1'&&String(env.GOGO_HACHI_PERSONAL_OWNERS||'').split(',').map(x=>x.trim()).includes(String(p.telegramId)))return
+  if(currentGovernedRun()||currentGovernedForeground()?.governanceRequired||
+    env.GOGO_HACHI_ENFORCEMENT==='1'&&String(env.GOGO_HACHI_PERSONAL_OWNERS||'').split(',').map(x=>x.trim()).includes(String(p.telegramId)))return
   if (!frontDoorShadowFor(p.phone, env)) return
   // Legacy owner ids can be negative (group-style ids): any exact, non-zero safe integer is accepted.
   if (!Number.isSafeInteger(p.telegramId) || p.telegramId === 0) return

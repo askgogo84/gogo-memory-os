@@ -1,4 +1,6 @@
-﻿export type WebSearchResult = {
+﻿import { requiresGovernedProviderBoundary } from '@/lib/agent/governed-run-context'
+
+export type WebSearchResult = {
   title: string
   snippet: string
   url: string
@@ -31,7 +33,7 @@ async function searchWithTavily(query: string): Promise<WebSearchResult[]> {
     cache: 'no-store',
   }
   const url='https://api.tavily.com/search'
-  const res=(globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT==='1'
+  const res=requiresGovernedProviderBoundary()
     ?await import('../agent/governed-search-call').then(m=>m.governedSearchFetch('tavily.basic.v1',url,init))
     :await fetch(url,init)
 

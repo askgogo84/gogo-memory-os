@@ -6,10 +6,11 @@
 }
 
 import { searchReferenceFx } from './services/reference-fx'
+import { requiresGovernedProviderBoundary } from './agent/governed-run-context'
 import type { SearchOperation } from './agent/governed-runtime'
 
 async function boundedSearchFetch(operation:SearchOperation,url:string,init:RequestInit){
-  if((globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT!=='1')return fetch(url,init)
+  if(!requiresGovernedProviderBoundary())return fetch(url,init)
   return (await import('./agent/governed-search-call')).governedSearchFetch(operation,url,init)
 }
 const isGovernedSearchError=(err:unknown)=>err instanceof Error&&err.name==='GovernedModelError'
@@ -69,13 +70,16 @@ async function searchWithTavily(query: string, opts: WebSearchOptions = {}): Pro
   }))
 }
 
-export async function searchWithAnthropic(query: string, opts: WebSearchOptions = {}): Promise<WebSearchResult[]> {
+async function assertHostedSearchAllowed(){
   // The hosted web-search tool may bill separately from model tokens. Do not
   // charge only tokens or send a paid continuation until its receipt is vetted.
-  if((globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT==='1'){
+  if(requiresGovernedProviderBoundary()){
     const g=await import('./agent/governed-model-call')
     if(g.modelGoverned())throw new g.GovernedModelError('unpriced_server_search')
   }
+}
+export async function searchWithAnthropic(query: string, opts: WebSearchOptions = {}): Promise<WebSearchResult[]> {
+  await assertHostedSearchAllowed()
   const apiKey = process.env.ANTHROPIC_API_KEY
   if (!apiKey) return []
   const includeDomains = (opts.includeDomains || []).map(d => String(d || '').trim().toLowerCase()).filter(Boolean)
@@ -96,6 +100,7 @@ export async function searchWithAnthropic(query: string, opts: WebSearchOptions 
   let data = await res.json()
   // A long server-side search can stop with pause_turn; the API requires sending the assistant turn back to continue.
   if (data?.stop_reason === 'pause_turn') {
+    await assertHostedSearchAllowed()
     const again = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
@@ -259,6 +264,10 @@ export async function searchWebResults(query: string, opts: WebSearchOptions = {
   const cleanQuery = cleanText(query).slice(0, 500)
   if (!cleanQuery) return []
   if(!Object.keys(opts).length){
+    if(requiresGovernedProviderBoundary()){
+      const g=await import('./agent/governed-model-call')
+      if(g.selectedModelOwner().kind==='invalid')throw new g.GovernedModelError('governance_revoked')
+    }
     const reference=await searchReferenceFx(query)
     if(reference!==null)return reference
   }
