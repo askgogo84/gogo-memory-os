@@ -193,10 +193,14 @@ export async function resolveManagedSession(owner:string,url:string,store:Store,
     const config=managedSessionConfig(project,state.contexts[scope],digest,scope,sessionTimeout,true,envTag,!budget&&recordSessions,withStealth,managedAllowedDomains(url))
     return budget?{...config,proxies:false}:config
   }
+  let overLimitSessionId:string|null=null
   const matchesCreated=(value:any)=>{
     if(!browserbaseReceiptMatches(value,project,state.contexts[scope],digest,scope)||value.userMetadata?.env!==envTag)return false
     const created=Date.parse(value.createdAt),expires=Date.parse(value.expiresAt)
-    return Number.isFinite(created)&&Number.isFinite(expires)&&expires>Date.now()&&expires>created&&expires-created<=sessionTimeout*1000
+    const now=Date.now()
+    const withinLimit=Number.isFinite(created)&&Number.isFinite(expires)&&created<=now+5000&&expires>now&&expires>created&&expires-created<=sessionTimeout*1000
+    if(!withinLimit)overLimitSessionId=value.id
+    return withinLimit
   }
   // A plan without Advanced Stealth answers 403 (15 Oct live); fall back to a normal session instead of failing every run.
   const created=await api('sessions',sessionConfig(stealth),budget?matchesCreated:undefined).catch(async(error:any)=>{
@@ -204,12 +208,18 @@ export async function resolveManagedSession(owner:string,url:string,store:Store,
     console.warn('MANAGED_BROWSER_STEALTH_UNAVAILABLE: retrying without advanced stealth')
     return api('sessions',sessionConfig(false))
   }).catch(async(error:any)=>{
-    // A 4xx answer means Browserbase created nothing, so the request is not "outcome unknown".
+    if(overLimitSessionId)await api('sessions/'+overLimitSessionId,{status:'REQUEST_RELEASE'}).catch(()=>{})
+    // Clear a definite rejection. Ambiguous attempts may have created a session.
     if(budget?isDefiniteSetupRejection(error):/^managed_browser_provider_http_4\d\d$/.test(String(error?.message||''))){delete state.pending;delete state.pendingUntil;await store.save(state)}
     throw error
   })
   if(!browserbaseReceiptMatches(created,project,state.contexts[scope],digest,scope))throw Error('managed_browser_session_invalid')
-  state.session={id:created.id,scope,fingerprint,...(budget?{paidUntil:Date.parse(created.expiresAt)}:{})};delete state.pending;delete state.pendingUntil;await store.save(state)
+  state.session={id:created.id,scope,fingerprint,...(budget?{paidUntil:Date.parse(created.expiresAt)}:{})}
+  delete state.pending;delete state.pendingUntil
+  try{await store.save(state)}catch(error){
+    await api('sessions/'+created.id,{status:'REQUEST_RELEASE'}).catch(()=>{})
+    throw error
+  }
   return {...await connect(created),id:created.id,newSession:true,scope,release:async()=>{await api(`sessions/${created.id}`,{status:'REQUEST_RELEASE'})}}
 }
 

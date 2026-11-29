@@ -234,6 +234,8 @@ for(const corruptReceipt of [false,true]){
   else f.setUnknown()
   await assert.rejects(f.run,/outcome_unknown/)
   assert.equal(f.settled.at(-1),null,'unknown creation retains its reservation')
+  assert.equal(f.providerCalls.filter(p=>p.body?.status==='REQUEST_RELEASE').length,Number(corruptReceipt),
+    'only an identified over-limit session may be released')
   await assert.rejects(f.run,/outcome_unknown/)
   assert.equal(f.providerCalls.filter(p=>p.path==='sessions').length,1)
   f.setPending()
