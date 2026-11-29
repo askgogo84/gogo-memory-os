@@ -1,13 +1,13 @@
 import {supabaseAdmin} from '@/lib/supabase-admin'
 import {acquireBrainUserLease, releaseBrainUserLease} from '@/lib/agent/brain-runtime-guard'
 import {commerceEnabled, commerceOrigin} from './providers'
-import {readCommerceConnection} from './connection-store'
+import {readCommerceConnection, readStoredCommerceConnection} from './connection-store'
 import {CommerceMcpClient, CommerceMcpError} from './mcp'
 import {swiggyAddressPage, type CommerceAddress} from './addresses'
 import {readInstamartProducts, type GroceryChoice} from './swiggy-read'
 import {commerceHandoffUrl} from './evidence'
 import {readCommerceTask, selectCommerceTaskAddress, saveCommerceCatalogue, saveCommerceReadBlocker, commerceTaskLink, type CommerceTask} from './task'
-import {prepareInstamartCart} from './instamart-cart'
+import {prepareInstamartCart, readInstamartCheckoutReview} from './instamart-cart'
 import {withSwiggyAttribution} from './swiggy-attribution'
 
 // Chat entry point for Swiggy Instamart through the user's own official Swiggy MCP connection.
@@ -57,12 +57,38 @@ const connectLink = () => commerceOrigin() + '/dashboard/commerce'
 const rupees = (paise: number | null) => paise === null ? 'price shown in the Swiggy app' : '₹' + (paise % 100 ? (paise / 100).toFixed(2) : String(paise / 100))
 
 export async function tryInstamartChat(params: {telegramId: number | string; text: string; surface?: string}): Promise<InstamartChatResult | null> {
+  const review = /^review instamart checkout ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(params.text.trim())
+  if (review) return reviewInstamartCheckout(String(params.telegramId), review[1].toLowerCase())
   const subject = parseInstamartOrderRequest(params.text)
   const pick = subject ? null : parseInstamartPick(params.text)
   if (!subject && !pick) return null
   const owner = String(params.telegramId)
   if (!owner) return null
   return subject ? startInstamartOrder(owner, subject, params.text, params.surface || 'whatsapp') : bindInstamartPick(owner, pick!)
+}
+
+async function reviewInstamartCheckout(owner: string, runId: string): Promise<InstamartChatResult> {
+  const unavailable = () => result('I could not verify the same Instamart cart and its live payment options. Open Swiggy to review the current cart.', 'blocked', runId)
+  if (!commerceEnabled('swiggy')) return unavailable()
+  try {
+    const [task, token] = await Promise.all([readCommerceTask(owner, runId), readStoredCommerceConnection(owner, 'swiggy')])
+    if (!task || !token || token.expiresAt <= Date.now() + 60_000) return unavailable()
+    const authorized = async () => {
+      if (!commerceEnabled('swiggy')) return false
+      const [current, connection] = await Promise.all([readCommerceTask(owner, runId), readStoredCommerceConnection(owner, 'swiggy')])
+      return current?.updated_at === task.updated_at && current.metadata_json.state === 'cart_contents_verified' &&
+        connection?.accessToken === token.accessToken && connection.expiresAt > Date.now() + 30_000
+    }
+    const {withCheckoutReview} = await import('./governed-checkout-review')
+    const review = await withCheckoutReview(owner, token.accessToken, authorized, request =>
+      readInstamartCheckoutReview(task, token.accessToken, new CommerceMcpClient('swiggy', 'grocery', token.accessToken, request)))
+    if (!await authorized()) return unavailable()
+    const url = commerceHandoffUrl('swiggy', CHECKOUT_URL)
+    return result(withSwiggyAttribution('Verified Instamart cart total: ' + rupees(review.payablePaise) +
+      '\nAvailable payment methods: ' + review.choices.join(', ') +
+      '\nReview the final cart and complete checkout in the Swiggy app' + (url ? ': ' + url : '.') +
+      '\nThis review did not place an order or take payment.', 'instamart'), 'paused', runId)
+  } catch { return unavailable() }
 }
 
 async function chooseAddress(owner: string, addresses: CommerceAddress[]): Promise<CommerceAddress | null> {
@@ -172,7 +198,7 @@ async function bindInstamartPick(owner: string, pick: 1 | 2 | 3): Promise<Instam
     }
     if (saved.metadata_json.state === 'cart_contents_verified') {
       const url = commerceHandoffUrl('swiggy', CHECKOUT_URL)
-      return result(withSwiggyAttribution(saved.summary + '\n\nReview and pay in the Swiggy app' + (url ? ': ' + url : '.') + '\nYou pay in the Swiggy app; Gogo does not place orders.', 'instamart'), 'completed', saved.id, true)
+      return result(withSwiggyAttribution(saved.summary + '\n\nReview and pay in the Swiggy app' + (url ? ': ' + url : '.') + '\nTo check the total and available payment methods here, send: review instamart checkout ' + saved.id + '\nYou pay in the Swiggy app; Gogo does not place orders.', 'instamart'), 'completed', saved.id, true)
     }
     return result(withSwiggyAttribution('I asked Instamart to add it but could not confirm your cart afterwards. I will not try again automatically. Check the cart here (reading only): ' + commerceTaskLink(saved.id) + '\nNo order was placed.', 'instamart'), 'outcome_unknown', saved.id, true)
   } finally {

@@ -80,3 +80,38 @@ export async function prepareInstamartCart(owner: string, task: CommerceTask, to
   try { await client.updateInstamartCart(address.id, expected) } catch { /* It may have applied: only read back, never retry the write. */ }
   try { return await reconcileInstamartCart(owner, claimed, token, client) } catch { return claimed }
 }
+
+type CheckoutChoice = 'Cash on delivery' | 'Swiggy Money' | 'UPI app' | 'UPI QR'
+
+export async function readInstamartCheckoutReview(task: CommerceTask, token: string, client: Pick<Client, 'readTool'>) {
+  const {commerce, state} = task.metadata_json
+  const receipt = commerce?.cartReceipt
+  if (task.type !== 'grocery_comparison' || task.status !== 'paused' || state !== 'cart_contents_verified' ||
+    commerce?.provider !== 'swiggy' || commerce.cartOperation?.tokenBinding !== tokenBinding(token) ||
+    !id(receipt?.cartId) || !id(receipt?.addressId) || !Array.isArray(receipt.items) || !receipt.items.length ||
+    receipt.items.length > 100 || !Number.isSafeInteger(receipt.payablePaise) || receipt.payablePaise <= 0) throw Error('checkout_cart_unverified')
+  const assertCart = async () => {
+    const data = await client.readTool('get_cart', {})
+    const items = cartItems(data, receipt.addressId, false)
+    const payable = explicitInrPaise(data.billBreakdown?.toPay?.value)
+    if (data.cartId !== receipt.cartId || canonical(items) !== canonical(receipt.items) || payable !== receipt.payablePaise ||
+      explicitInrPaise(data.cartTotalAmount) !== payable) throw Error('checkout_cart_changed')
+  }
+
+  await assertCart()
+  const options = await client.readTool('get_payment_options', {})
+  if (options?.placeOrderToolName !== 'checkout' || !Array.isArray(options.allMethods) || options.allMethods.length > 40 ||
+    (options.paymentAmount != null && explicitInrPaise(options.paymentAmount) !== receipt.payablePaise)) throw Error('checkout_methods_unverified')
+  await assertCart()
+  const offered = (id: unknown, kind?: 'intent' | 'qr') => typeof id === 'string' && id.length > 0 && id.length <= 180 &&
+    options.allMethods.some((method: any) => method?.id === id && method.enabled !== false && (!kind || method.kind === kind))
+  const group = (platform: any, kind: 'intent' | 'qr') => Array.isArray(platform?.methods) && platform.methods.length <= 40 &&
+    platform.methods.some((method: any) => method?.kind === kind && method.enabled !== false && offered(method.id, kind))
+  const choices: CheckoutChoice[] = []
+  if (options.cod?.available === true && offered(options.cod.id)) choices.push('Cash on delivery')
+  if (options.swiggyMoney?.available === true && offered(options.swiggyMoney.id)) choices.push('Swiggy Money')
+  if (group(options.platforms?.mobile, 'intent')) choices.push('UPI app')
+  if (group(options.platforms?.desktop, 'qr')) choices.push('UPI QR')
+  if (!choices.length) throw Error('checkout_methods_unverified')
+  return {payablePaise: receipt.payablePaise as number, choices}
+}

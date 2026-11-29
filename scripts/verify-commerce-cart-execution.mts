@@ -121,3 +121,33 @@ await assert.rejects(()=>transport.readTool('update_cart',{}),/tool_not_allowed/
 const food=new CommerceMcpClient('swiggy','food','fixture', (async()=>{throw Error('must not call')}) as typeof fetch)
 await assert.rejects(()=>food.updateInstamartCart('home',[{spinId:'milk',skuId:'one-litre',quantity:1}]),/tool_not_allowed/)
 console.log('PASS: explicit owned Instamart selection, preserve existing basket, durable unknown-before-write, exact readback, no duplicate retry, auth binding, persisted confirmation, no checkout/order tools')
+
+reset()
+row = structuredClone(await executor.prepareInstamartCart('42', row, 'fixture-token', new Client(), {spinId:'milk',skuId:'one-litre',quantity:1}))
+const checkoutClient = (fixture: any, mutate = false) => ({
+  async readTool(name: string) {
+    if (name === 'get_payment_options') {
+      if (mutate) cartData.cartTotalAmount = '₹190'
+      return fixture
+    }
+    assert.equal(name, 'get_cart')
+    return structuredClone(cartData)
+  },
+})
+const payOptions = {placeOrderToolName:'checkout',paymentAmount:'₹185',allMethods:[{id:'COD'},{id:'gpay://upi/',kind:'intent'}],
+  cod:{id:'COD',available:true},platforms:{mobile:{methods:[{id:'gpay://upi/',kind:'intent'}]}}}
+assert.deepEqual(JSON.parse(JSON.stringify(await executor.readInstamartCheckoutReview(row,'fixture-token',checkoutClient(payOptions)))),
+  {payablePaise:18500,choices:['Cash on delivery','UPI app']})
+await assert.rejects(()=>executor.readInstamartCheckoutReview(row,'different-token',checkoutClient(payOptions)),/checkout_cart_unverified/)
+await assert.rejects(()=>executor.readInstamartCheckoutReview(row,'fixture-token',checkoutClient({...payOptions,paymentAmount:'₹184'})),/checkout_methods_unverified/)
+await assert.rejects(()=>executor.readInstamartCheckoutReview(row,'fixture-token',checkoutClient(payOptions,true)),/checkout_cart_changed/)
+assert.equal(writeCalls,1,'checkout review must not issue a new cart or payment mutation')
+process.env.NEXT_PUBLIC_SUPABASE_URL ||= 'https://fixture.supabase.co'
+process.env.SUPABASE_SERVICE_ROLE_KEY ||= 'fixture'
+const {checkoutReviewRequest}=await import('../lib/commerce/governed-checkout-review')
+const wire = (name:string) => ({method:'POST',redirect:'error' as const,headers:{Authorization:'Bearer fixture-token'},
+  body:JSON.stringify({jsonrpc:'2.0',id:crypto.randomUUID(),method:'tools/call',params:{name,arguments:{}}})})
+assert.equal(checkoutReviewRequest(providers.COMMERCE_PROVIDERS.swiggy.servers.grocery,wire('get_payment_options'),'fixture-token'),true)
+assert.equal(checkoutReviewRequest(providers.COMMERCE_PROVIDERS.swiggy.servers.grocery,wire('checkout'),'fixture-token'),false)
+assert.equal(checkoutReviewRequest(providers.COMMERCE_PROVIDERS.swiggy.servers.food,wire('get_cart'),'fixture-token'),false)
+console.log('Instamart payment method and exact cart review fixtures passed without an order or payment write')
