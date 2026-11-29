@@ -6,6 +6,7 @@ import ts from 'typescript'
 // Real, pure model helpers: the function under test shapes its request and reads its reply through them.
 import { forModel, isAdaptiveOnlyModel, textOf } from '../lib/services/model-ids.ts'
 import { toolRequiredSystem } from '../lib/agent/brain.ts'
+import { requiresGovernedProviderBoundary } from '../lib/agent/governed-run-context.ts'
 
 const full = readFileSync('lib/agent/brain.ts', 'utf8')
 const start = full.indexOf('export async function answerFollowups(')
@@ -63,6 +64,7 @@ function harness(send: () => Promise<unknown>, failHistory = false) {
     brainSystemBlocks: () => [], brainMessages: () => [], BRAIN_TOOLS: [{ name: 'reply' }],
     brainUsage: () => ({}), meterBrainCall: () => {},
     forModel, isAdaptiveOnlyModel, textOf, toolRequiredSystem,
+    requiresGovernedProviderBoundary,
     inventedApprovalGuard: (v: any) => String(v ?? '').trim(),
     console: { log() {}, warn() {}, error(...args: any[]) { state.errors.push(args.map(String).join(' ')) } },
     process: { env: {} }, Date, Promise, JSON, Number, String,
