@@ -1767,7 +1767,7 @@ async function getComputer(userId:string,targetUrl:string,keepAlive=false,reserv
   // Extend only after ownership is acquired, before bootstrap or any page work.
   await ensureBrowserSessionWindow(sandbox,keepAlive)
   await ensureBrowserRuntime(sandbox,!reservationPublicRead&&managedBrowserEnabled()?{'*.browserbase.com':[]}: {})
-  if(!reservationPublicRead)managed=await ensureManagedBrowser(sandbox,name,targetUrl,keepAlive)
+  if(!reservationPublicRead)managed=await ensureManagedBrowser(sandbox,name,targetUrl,keepAlive,userId)
   if(reservationPublicRead||keepAlive&&!managed)await ensurePersistentCommerceBrowser(sandbox,targetUrl,reservationPublicRead)
   await sandbox.writeFiles([
     {path:`${SANDBOX_WORKDIR}/gogo-browser.js`,content:Buffer.from(BROWSER_SCRIPT)},

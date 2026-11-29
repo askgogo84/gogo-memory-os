@@ -1,5 +1,6 @@
 import {createHash,randomBytes} from 'node:crypto'
 import {isIP} from 'node:net'
+import type {ManagedBrowserBudget,ManagedBrowserOperation} from './governed-managed-browser'
 import {browserPageAllowlist,FLIGHT_BOOKING_HANDOFF_SITES} from './browser-page-network'
 import {SANDBOX_WORKDIR,browserSandboxNameFor} from './secure-browser-bootstrap'
 
@@ -8,11 +9,11 @@ import {SANDBOX_WORKDIR,browserSandboxNameFor} from './secure-browser-bootstrap'
 export const managedBrowserEnabled=()=>process.env.GOGO_BROWSER_RUNTIME==='browserbase'
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const metadataPath=`${SANDBOX_WORKDIR}/managed-browser.json`
-type Session={id:string;scope:string;fingerprint:string}
+type Session={id:string;scope:string;fingerprint:string;paidUntil?:number}
 // Anchor Browser (Addendum 6 pilot): its own records beside Browserbase's, so switching a user between providers never
 // mixes a Browserbase Context with an Anchor profile, and turning the pilot off leaves the Browserbase login untouched.
 type AnchorState={profiles:Record<string,string>;session?:Session&{startedAt?:number;minutes?:number};pending?:string;pendingAt?:number}
-export type ManagedState={owner:string;contexts:Record<string,string>;session?:Session;pending?:string;anchor?:AnchorState}
+export type ManagedState={owner:string;contexts:Record<string,string>;session?:Session;pending?:string;pendingUntil?:number;anchor?:AnchorState}
 type Store={load:()=>Promise<ManagedState|null>;save:(state:ManagedState)=>Promise<void>}
 type Env=Record<string,string|undefined>
 
@@ -70,7 +71,12 @@ function connection(data:any){
   return {endpoint:u.toString(),host:u.hostname}
 }
 
-export async function resolveManagedSession(owner:string,url:string,store:Store,env:Env=process.env,fetcher:typeof fetch=fetch,opts:{keepAlive?:boolean}={}){
+function isDefiniteSetupRejection(error:Error){
+  return /^(?:managed_browser_budget_blocked|managed_browser_provider_http_(?:400|401|403|404|422|429))$/.test(error.message)
+}
+
+export async function resolveManagedSession(owner:string,url:string,store:Store,env:Env=process.env,fetcher:typeof fetch=fetch,opts:{keepAlive?:boolean;budget?:ManagedBrowserBudget}={}){
+  const {budget}=opts
   const key=env.BROWSERBASE_API_KEY,project=env.BROWSERBASE_PROJECT_ID
   if(!key||!project||!uuid.test(project))throw Error('managed_browser_configuration_missing')
   const scope=managedScope(url)
@@ -82,19 +88,55 @@ export async function resolveManagedSession(owner:string,url:string,store:Store,
   const digest=createHash('sha256').update(owner).digest('hex')
   let state=await store.load()||{owner:digest,contexts:{}}
   if(state.owner!==digest)throw Error('managed_browser_owner_mismatch')
-  const api=async(path:string,body?:unknown)=>{
-    let response:Response
-    try{response=await fetcher(`https://api.browserbase.com/v1/${path}`,{method:body?'POST':'GET',headers:{'X-BB-API-Key':key,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{}),redirect:'error',signal:AbortSignal.timeout(30000)})}
-    catch{throw Error('managed_browser_provider_unavailable')}
-    if(!response.ok)throw Error(`managed_browser_provider_http_${response.status}`)
-    try{return await response.json()}catch{throw Error('managed_browser_invalid_response')}
+  const envTag=String(env.VERCEL_ENV||'')
+  const api=async(path:string,body?:unknown,validate?:(value:any)=>boolean)=>{
+    const method=body?'POST':'GET'
+    const endpoint='https://api.browserbase.com/v1/'+path
+    const releasing=!!body&&/^sessions\/[a-f0-9-]{36}$/i.test(path)&&JSON.stringify(body)==='{"status":"REQUEST_RELEASE"}'
+    const operation:ManagedBrowserOperation=method==='GET'?'browserbase.control.read':path==='contexts'?'browserbase.context.create':
+      persistent?'browserbase.session.extended':'browserbase.session.standard'
+    const execute=async()=>{
+      const doFetch=()=>fetcher(endpoint,{
+        method,headers:{'X-BB-API-Key':key,'Content-Type':'application/json'},
+        ...(body?{body:JSON.stringify(body)}:{}),redirect:'error',signal:AbortSignal.timeout(30000),
+      })
+      let response:Response
+      try{
+        if(budget&&releasing){
+          // Cleanup only reduces provider exposure. Its exact ID was verified
+          // before this callback was created, and it never opens a session.
+          const {withReservedOutbound}=await import('./governed-outbound-fence')
+          response=await withReservedOutbound('connector',endpoint,doFetch,'POST')
+        }else response=await doFetch()
+      }catch{throw Error('managed_browser_provider_unavailable')}
+      if(!response.ok){
+        if(budget&&!releasing&&![400,401,403,404,422,429].includes(response.status)){
+          throw Error('managed_browser_provider_outcome_unknown')
+        }
+        return {status:response.status,value:null}
+      }
+      let value:any
+      try{value=await response.json()}catch{
+        if(!releasing)throw Error('managed_browser_invalid_response')
+        value=null
+      }
+      if(validate&&!validate(value))throw Error('managed_browser_receipt_mismatch')
+      return {status:null,value}
+    }
+    const result=budget&&!releasing?await budget.request(operation,endpoint,method,execute):await execute()
+    if(result.status!==null)throw Error('managed_browser_provider_http_'+result.status)
+    return result.value
   }
   // A session request whose outcome is unknown blocks new sessions (two writers on one Context). It is cleared only when
   // Browserbase confirms no running session belongs to this owner (15 Oct: a 403 left a user stuck on this forever).
   if(state.pending==='session'){
-    const running=await api(`sessions?status=RUNNING&q=${encodeURIComponent(`user_metadata['owner']:'${digest}'`)}`).catch(()=>null)
-    if(!Array.isArray(running)||running.some((row:any)=>row?.userMetadata?.owner===digest))throw Error('managed_browser_setup_outcome_unknown')
-    delete state.pending;await store.save(state)
+    if(budget&&(!Number.isFinite(state.pendingUntil)||Date.now()<state.pendingUntil!))throw Error('managed_browser_setup_outcome_unknown')
+    const query="&q="+encodeURIComponent("user_metadata['owner']:'"+digest+"'")
+    for(const status of budget?['RUNNING','PENDING']:['RUNNING']){
+      const matches=await api('sessions?status='+status+query,undefined,budget?Array.isArray:undefined).catch(()=>null)
+      if(!Array.isArray(matches)||matches.some((row:any)=>row?.userMetadata?.owner===digest))throw Error('managed_browser_setup_outcome_unknown')
+    }
+    delete state.pending;delete state.pendingUntil;await store.save(state)
   }
   if(state.pending)throw Error('managed_browser_setup_outcome_unknown')
   // Explicit server-side import, bound to this exact sandbox owner and site.
@@ -109,19 +151,24 @@ export async function resolveManagedSession(owner:string,url:string,store:Store,
       state.contexts[scope]=imported;await store.save(state)
     }
   }
-  const fingerprint=createHash('sha256').update(JSON.stringify({project,scope,policy:browserPageAllowlist(url),domains:managedAllowedDomains(url),version:2,persistent})).digest('hex')
+  const fingerprint=createHash('sha256').update(JSON.stringify({project,scope,policy:browserPageAllowlist(url),domains:managedAllowedDomains(url),version:2,persistent,...(budget?{governed:true,envTag}:{})})).digest('hex')
   const connect=async(data:any)=>{try{return connection(data)}catch(error){await api(`sessions/${data.id}`,{status:'REQUEST_RELEASE'}).catch(()=>{});throw error}}
   if(state.session){
     if(!uuid.test(state.session.id))throw Error('managed_browser_session_invalid')
-    const current=await api(`sessions/${state.session.id}`)
-    if(!browserbaseReceiptMatches(current,project,state.contexts[state.session.scope],digest,state.session.scope,state.session.id))throw Error('managed_browser_session_owner_mismatch')
-    if(current.status==='RUNNING'&&Date.parse(current.expiresAt)>Date.now()+30000&&state.session.scope===scope&&state.session.fingerprint===fingerprint){
+    const saved=state.session
+    const matches=(value:any)=>browserbaseReceiptMatches(value,project,state.contexts[saved.scope],digest,saved.scope,saved.id)&&
+      (!budget||value.userMetadata?.env===envTag)
+    const current=await api('sessions/'+saved.id,undefined,budget?matches:undefined)
+    if(!matches(current))throw Error('managed_browser_session_owner_mismatch')
+    const expires=Date.parse(current.expiresAt)
+    const paid=!budget||Number.isFinite(saved.paidUntil)&&expires<=saved.paidUntil!
+    if(paid&&current.status==='RUNNING'&&expires>Date.now()+30000&&state.session.scope===scope&&state.session.fingerprint===fingerprint){
       return {...await connect(current),id:current.id,newSession:false,scope,release:async()=>{await api(`sessions/${current.id}`,{status:'REQUEST_RELEASE'})}}
     }
     if(['RUNNING','PENDING'].includes(current.status)){
       await api(`sessions/${state.session.id}`,{status:'REQUEST_RELEASE'})
-      const closed=await api(`sessions/${state.session.id}`)
-      if(!['COMPLETED','TIMED_OUT','ERROR'].includes(closed.status))throw Error('managed_browser_previous_session_closing')
+      const closed=await api('sessions/'+saved.id,undefined,budget?matches:undefined)
+      if(budget&&!matches(closed)||!['COMPLETED','TIMED_OUT','ERROR'].includes(closed.status))throw Error('managed_browser_previous_session_closing')
     }
     // Context is synchronized by the provider on close. Never overlap writers.
     await new Promise(resolve=>setTimeout(resolve,5000))
@@ -129,26 +176,40 @@ export async function resolveManagedSession(owner:string,url:string,store:Store,
   }
   if(!state.contexts[scope]){
     state.pending='context';await store.save(state)
-    const context=await api('contexts',{projectId:project,name:`gogo-${digest.slice(0,24)}-${createHash('sha256').update(scope).digest('hex').slice(0,16)}`})
+    const context=await api('contexts',{projectId:project,name:'gogo-'+digest.slice(0,24)+'-'+createHash('sha256').update(scope).digest('hex').slice(0,16)},
+      budget?value=>typeof value?.id==='string'&&uuid.test(value.id)&&value.projectId===project:undefined).catch(async(error:Error)=>{
+      if(budget&&isDefiniteSetupRejection(error)){delete state.pending;await store.save(state)}
+      throw error
+    })
     if(!uuid.test(context.id))throw Error('managed_browser_context_invalid')
     state.contexts[scope]=context.id;delete state.pending;await store.save(state)
   }
   if(!uuid.test(state.contexts[scope]))throw Error('managed_browser_context_invalid')
-  state.pending='session';await store.save(state)
-  const stealth=String(env.GOGO_BROWSER_ADVANCED_STEALTH||'')==='1'
-  const sessionConfig=(withStealth:boolean)=>managedSessionConfig(project,state.contexts[scope],digest,scope,sessionTimeout,true,String(env.VERCEL_ENV||''),recordSessions,withStealth,managedAllowedDomains(url))
+  state.pending='session'
+  if(budget)state.pendingUntil=Date.now()+sessionTimeout*1000+30_000
+  await store.save(state)
+  const stealth=!budget&&String(env.GOGO_BROWSER_ADVANCED_STEALTH||'')==='1'
+  const sessionConfig=(withStealth:boolean)=>{
+    const config=managedSessionConfig(project,state.contexts[scope],digest,scope,sessionTimeout,true,envTag,!budget&&recordSessions,withStealth,managedAllowedDomains(url))
+    return budget?{...config,proxies:false}:config
+  }
+  const matchesCreated=(value:any)=>{
+    if(!browserbaseReceiptMatches(value,project,state.contexts[scope],digest,scope)||value.userMetadata?.env!==envTag)return false
+    const created=Date.parse(value.createdAt),expires=Date.parse(value.expiresAt)
+    return Number.isFinite(created)&&Number.isFinite(expires)&&expires>Date.now()&&expires>created&&expires-created<=sessionTimeout*1000
+  }
   // A plan without Advanced Stealth answers 403 (15 Oct live); fall back to a normal session instead of failing every run.
-  const created=await api('sessions',sessionConfig(stealth)).catch(async(error:any)=>{
+  const created=await api('sessions',sessionConfig(stealth),budget?matchesCreated:undefined).catch(async(error:any)=>{
     if(!stealth||String(error?.message||'')!=='managed_browser_provider_http_403')throw error
     console.warn('MANAGED_BROWSER_STEALTH_UNAVAILABLE: retrying without advanced stealth')
     return api('sessions',sessionConfig(false))
   }).catch(async(error:any)=>{
     // A 4xx answer means Browserbase created nothing, so the request is not "outcome unknown".
-    if(/^managed_browser_provider_http_4\d\d$/.test(String(error?.message||''))){delete state.pending;await store.save(state)}
+    if(budget?isDefiniteSetupRejection(error):/^managed_browser_provider_http_4\d\d$/.test(String(error?.message||''))){delete state.pending;delete state.pendingUntil;await store.save(state)}
     throw error
   })
   if(!browserbaseReceiptMatches(created,project,state.contexts[scope],digest,scope))throw Error('managed_browser_session_invalid')
-  state.session={id:created.id,scope,fingerprint};delete state.pending;await store.save(state)
+  state.session={id:created.id,scope,fingerprint,...(budget?{paidUntil:Date.parse(created.expiresAt)}:{})};delete state.pending;delete state.pendingUntil;await store.save(state)
   return {...await connect(created),id:created.id,newSession:true,scope,release:async()=>{await api(`sessions/${created.id}`,{status:'REQUEST_RELEASE'})}}
 }
 
@@ -305,16 +366,21 @@ export async function releaseManagedSessionById(sessionId:string,env:Env=process
 // null when unavailable; the caller falls back to the relay. The URL is a bearer link to the
 // session, so it is stored on the owner's run and only served through the authenticated
 // dashboard route, never sent in chat.
-export async function managedLiveViewUrl(sessionId:string,env:Env=process.env,fetcher:typeof fetch=fetch):Promise<string|null>{
+export async function managedLiveViewUrl(sessionId:string,env:Env=process.env,fetcher:typeof fetch=fetch,budget?:ManagedBrowserBudget):Promise<string|null>{
   const key=env.BROWSERBASE_API_KEY
   if(!key||!/^[a-zA-Z0-9-]{8,80}$/.test(String(sessionId||'')))return null
   try{
-    const response=await fetcher(`https://api.browserbase.com/v1/sessions/${sessionId}/debug`,{headers:{'X-BB-API-Key':key},redirect:'error',signal:AbortSignal.timeout(15000)})
-    if(!response.ok)return null
-    const data:any=await response.json()
-    const url=new URL(String(data?.debuggerFullscreenUrl||''))
-    if(url.protocol!=='https:'||!(url.hostname==='browserbase.com'||url.hostname.endsWith('.browserbase.com')))return null
-    return url.toString()
+    if(budget&&!uuid.test(sessionId))return null
+    const endpoint='https://api.browserbase.com/v1/sessions/'+sessionId+'/debug'
+    const read=async()=>{
+      const response=await fetcher(endpoint,{headers:{'X-BB-API-Key':key},redirect:'error',signal:AbortSignal.timeout(15000)})
+      if(!response.ok)return null
+      const data:any=await response.json()
+      const url=new URL(String(data?.debuggerFullscreenUrl||''))
+      if(url.protocol!=='https:'||url.username||url.password||!(url.hostname==='browserbase.com'||url.hostname.endsWith('.browserbase.com')))return null
+      return url.toString()
+    }
+    return budget?await budget.request('browserbase.control.read',endpoint,'GET',read):await read()
   }catch{return null}
 }
 
@@ -352,8 +418,25 @@ const {chromium}=require('playwright'),fs=require('fs');
 })().catch(()=>{console.error('managed_browser_broker_failed');process.exit(1)});
 `
 
-export async function ensureManagedBrowser(sandbox:any,owner:string,url:string,keepAlive=false){
-  if(!managedBrowserEnabled())return null
+export async function ensureManagedBrowser(sandbox:any,owner:string,url:string,keepAlive=false,rawOwner?:string){
+  const {withManagedBrowserBudget}=await import('./governed-managed-browser')
+  return withManagedBrowserBudget(rawOwner,owner,async budget=>{
+    const connected=await connectManagedBrowser(sandbox,owner,url,keepAlive,budget)
+    if(!connected)return null
+    const sessionId=connected.env.GOGO_BROWSER_SESSION_ID
+    return {...connected,liveViewUrl:()=>withManagedBrowserBudget(rawOwner,owner,liveBudget=>{
+      if(budget&&!liveBudget)return Promise.resolve(null)
+      return managedLiveViewUrl(sessionId,process.env,fetch,liveBudget)
+    }).catch(()=>null)}
+  })
+}
+
+async function connectManagedBrowser(sandbox:any,owner:string,url:string,keepAlive:boolean,budget?:ManagedBrowserBudget){
+  if(!managedBrowserEnabled()){
+    if(budget)throw Error('managed_browser_runtime_unavailable')
+    return null
+  }
+  if(budget&&anchorEnabledForSandbox(owner))throw Error('managed_browser_unpriced_provider')
   const store:Store={
     load:async()=>{
       const result=await sandbox.runCommand({cmd:'node',args:['-e',`const fs=require('fs');const p=process.argv[1];process.stdout.write(fs.existsSync(p)?fs.readFileSync(p,'utf8'):'null')`,metadataPath]})
@@ -363,12 +446,13 @@ export async function ensureManagedBrowser(sandbox:any,owner:string,url:string,k
     save:async state=>{await sandbox.writeFiles([{path:metadataPath,content:Buffer.from(JSON.stringify(state))}])},
   }
   // Anchor only for the users listed for the pilot; everyone else stays on Browserbase exactly as before.
-  const session=anchorEnabledForSandbox(owner)?await resolveAnchorSession(owner,url,store,process.env,fetch,{keepAlive}):await resolveManagedSession(owner,url,store,process.env,fetch,{keepAlive})
+  const session=anchorEnabledForSandbox(owner)?await resolveAnchorSession(owner,url,store,process.env,fetch,{keepAlive}):await resolveManagedSession(owner,url,store,process.env,fetch,{keepAlive,budget})
   console.log('MANAGED_BROWSER_PROVIDER:',JSON.stringify({provider:(session as any).provider==='anchor'?'anchor':'browserbase',newSession:session.newSession}))
   // Guaranteed release: once the provider session exists, ANY failure wiring up the
   // sandbox (network policy, broker launch, readiness) must REQUEST_RELEASE it rather
   // than leave it running until timeout. REQUEST_RELEASE is idempotent.
   try{
+    if(budget&&!await budget.authorize())throw Error('managed_browser_budget_blocked')
     const allow={...browserPageAllowlist(url),[session.host]:[]}
     await sandbox.updateNetworkPolicy({allow})
     const env={GOGO_BROWSER_CDP_URL:session.endpoint,GOGO_BROWSER_SESSION_ID:session.id,GOGO_BROWSER_ALLOWED_HOSTS:JSON.stringify(Object.keys(browserPageAllowlist(url)))}
@@ -378,11 +462,15 @@ export async function ensureManagedBrowser(sandbox:any,owner:string,url:string,k
       await sandbox.writeFiles([{path:`${SANDBOX_WORKDIR}/managed-browser-broker.cjs`,content:Buffer.from(MANAGED_BROWSER_BROKER)}])
       await sandbox.runCommand({cmd:'node',args:[`${SANDBOX_WORKDIR}/managed-browser-broker.cjs`],detached:true,env})
       for(let attempt=0;attempt<40;attempt++){
-        if((await ready()).exitCode===0)return {env,allow,release:session.release}
+        if((await ready()).exitCode===0){
+          if(budget&&!await budget.authorize())throw Error('managed_browser_budget_blocked')
+          return {env,allow,release:session.release}
+        }
         await new Promise(resolve=>setTimeout(resolve,250))
       }
       throw Error('managed_browser_broker_not_ready')
     }
+    if(budget&&!await budget.authorize())throw Error('managed_browser_budget_blocked')
     return {env,allow,release:session.release}
   }catch(error){
     await session.release().catch(()=>{})

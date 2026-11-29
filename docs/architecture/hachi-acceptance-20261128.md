@@ -264,3 +264,18 @@ Selected AskGogo owners can now stage an ordinary timed primary Calendar event w
 Ledger-backed Watcher alerts now use the governed WhatsApp adapter for selected owners. It rechecks the active watcher, exact recipient, topic settings, opt-out and permissions before dispatch. Exercise live text delivery within the test account's active WhatsApp customer service window. Await a signed delivery event for delivery acceptance. Alerts that still use direct sends are outside this integration.
 
 To create on the primary calendar of an explicitly connected secondary Google account, append ` | ACCOUNT_EMAIL` to the Calendar creation command. Review the account shown on the approval card. The executor verifies the provider calendar ID and rejects a disconnected or replaced secondary credential. Moving or deleting a secondary event remains open. [Google Calendars resource contract](https://developers.google.com/workspace/calendar/api/v3/reference/calendars/get)
+
+### Managed Browserbase budget
+
+For selected Hachi owners, the normal secure browser, ticket reader and Take Control entry points pass the authenticated owner into the shared managed-browser resolver. The resolver checks the corresponding sandbox name, active account, browser permission and current Hachi scope. It uses the existing reservation ledger for Browserbase control reads, context creation and session creation. A live session can be reused only within its verified paid expiry and exact deployment, owner, context and site scope. Session release stays available without a new spending allowance. Provider timeout or an invalid creation receipt retains the reservation and holds off replacement. Setup never retries an uncertain create.
+
+Owner staging setup requires four current rows in `gogo_governed_connector_prices`. Use the verified provider ceilings in millionths of INR and record the source from the signed terms. Set the exact operation names below.
+
+| Operation | What it covers |
+| --- | --- |
+| `browserbase.control.read` | One scoped context, session, session-list or live-view control request. |
+| `browserbase.context.create` | One Browserbase context creation. |
+| `browserbase.session.standard` | One session with a 300-second maximum lifetime. |
+| `browserbase.session.extended` | One session with a 1,200-second maximum lifetime for persistence or human handoff. |
+
+Use the staging-only Browserbase project and API key from the setup table. Governed Browserbase sessions disable provider proxies, advanced stealth and recordings. Anchor has no Hachi tariff and is unavailable for selected owners. Existing browser action approvals and site allowlists still apply. AG14/15/19/25/26 should exercise allowed open/reuse, missing tariff, exhausted cap, revocation, actor mismatch, ambiguous creation and cleanup. These fixtures cover Browserbase. Vercel Sandbox SDK charges and unrelated browser providers require their own accounting. No live Browserbase request was made in the fixtures. [Browserbase session contract](https://docs.browserbase.com/reference/api/create-a-session)

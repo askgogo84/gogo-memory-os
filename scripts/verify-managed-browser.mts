@@ -138,3 +138,107 @@ for(const [site,resources] of [
 for(const url of ['https://www.google.com/search','https://www.google.com/travel/flightsfake','https://www.google.com.evil.example/travel/flights'])
   assert.ok(!('www.gstatic.com' in browserPageAllowlist(url)),'flight resources are scoped to the real flight page')
 console.log('PASS: observed Amazon/Flipkart/IndiGo resources load through the actual scoped broker')
+
+async function governedFixture(keepAlive=false){
+  const {makeGovernedRuntime}=await import('../lib/agent/governed-runtime')
+  const {managedBrowserBudget}=await import('../lib/agent/governed-managed-browser')
+  const {randomUUID}=await import('node:crypto')
+  let allowed=true,unknown=false,invalidExpiry=false,deniedPrice='',presentPending=false
+  let persisted:ManagedState|null=null,providerSession:any
+  const providerCalls:Array<{path:string;body:any}>=[]
+  const settled:Array<number|null>=[]
+  const priced:string[]=[]
+  const amounts:Record<string,number>={'browserbase.control.read':1,'browserbase.context.create':2,'browserbase.session.standard':300,'browserbase.session.extended':1200}
+  const runtime=makeGovernedRuntime({kind:'personal',id:'101',actorId:'101',runId:randomUUID()},{
+    rpc:async(name,args)=>{
+      if(name==='gogo_reserve_governed_attempt')return {data:'reserved',error:null}
+      if(name==='gogo_settle_governed_attempt'){settled.push(args.p_cost_micros as number|null);return {data:'settled',error:null}}
+      throw Error('unexpected ledger operation '+name)
+    },
+    authorize:async()=>allowed,currentRun:async()=>true,tariff:async()=>null,
+    connectorTariff:async operation=>{
+      priced.push(operation)
+      return deniedPrice===operation?null:{operation,max_cost_micros:amounts[operation],valid_until:new Date(2_000_000_000_000).toISOString(),verified_source:'isolated fixture'}
+    },
+    now:Date.now,nextAttempt:randomUUID,
+  })
+  const budget=managedBrowserBudget(runtime,async()=>allowed,()=>true)
+  const guardedEnv={...env,VERCEL_ENV:'preview',GOGO_BROWSER_ADVANCED_STEALTH:'1',GOGO_BROWSER_RECORD_SESSIONS:'1'}
+  const guardedStore={load:async()=>persisted&&structuredClone(persisted),save:async(v:ManagedState)=>{persisted=structuredClone(v)}}
+  const guardedFetch:typeof fetch=async(input,init)=>{
+    assert.equal(init?.redirect,'error')
+    const url=new URL(String(input)),path=url.pathname.slice(4),body=init?.body?JSON.parse(String(init.body)):null
+    assert.equal(url.origin,'https://api.browserbase.com')
+    providerCalls.push({path:path+url.search,body})
+    if(path==='contexts')return Response.json({id:context,projectId:project})
+    if(path==='sessions'&&init?.method==='GET'){
+      return Response.json(url.searchParams.get('status')==='PENDING'&&presentPending?[{userMetadata:providerSession?.userMetadata}]:[])
+    }
+    if(path==='sessions'){
+      const start=Date.now()
+      providerSession={id:sessionId,projectId:project,contextId:context,userMetadata:body.userMetadata,status:'RUNNING',
+        createdAt:new Date(start).toISOString(),expiresAt:new Date(start+(body.timeout+Number(invalidExpiry))*1000).toISOString(),connectUrl:endpoint}
+      if(unknown)throw Error('fixture lost provider response')
+      return Response.json(providerSession)
+    }
+    if(path==='sessions/'+sessionId){
+      if(body){assert.deepEqual(body,{status:'REQUEST_RELEASE'});providerSession.status='COMPLETED';return new Response(null,{status:204})}
+      return Response.json(providerSession)
+    }
+    throw Error('unexpected provider operation '+path)
+  }
+  return {run:()=>resolveManagedSession('owner-a','https://www.swiggy.com/instamart',guardedStore,guardedEnv,guardedFetch,{keepAlive,budget}),
+    budget,providerCalls,settled,priced,state:()=>persisted, setAllowed:(v:boolean)=>{allowed=v}, setDeniedPrice:(v:string)=>{deniedPrice=v},
+    setUnknown:()=>{unknown=true},setInvalidExpiry:()=>{invalidExpiry=true},setPending:()=>{presentPending=true;if(persisted)persisted.pendingUntil=1},
+  }
+}
+{
+  const f=await governedFixture()
+  await assert.rejects(()=>f.budget.request('browserbase.control.read','https://other.example/v1/sessions','GET',async()=>{throw Error('must not execute')}),/budget_blocked/)
+  await assert.rejects(()=>f.budget.request('browserbase.control.read','https://api.browserbase.com/v1/sessions','POST',async()=>{throw Error('must not execute')}),/budget_blocked/)
+  assert.deepEqual(f.priced,[])
+  const opened=await f.run()
+  assert.deepEqual(f.settled,[2,300])
+  const config=f.providerCalls.at(-1)!.body
+  assert.equal(config.timeout,300)
+  assert.equal(config.proxies,false)
+  assert.equal(config.browserSettings.advancedStealth,undefined)
+  assert.equal(config.browserSettings.recordSession,false)
+  assert.equal(config.browserSettings.solveCaptchas,false)
+  assert.ok(f.state()?.session?.paidUntil)
+  const reused=await f.run()
+  assert.equal(reused.id,opened.id)
+  assert.equal(reused.newSession,false)
+  assert.deepEqual(f.settled,[2,300,1])
+  f.setAllowed(false)
+  await assert.rejects(f.run,/budget_blocked/)
+  assert.equal(f.providerCalls.length,3)
+  await opened.release()
+  assert.deepEqual(f.providerCalls.at(-1)?.body,{status:'REQUEST_RELEASE'})
+  assert.deepEqual(f.settled,[2,300,1],'release is independent of price and budget')
+}
+{
+  const f=await governedFixture(true)
+  f.setDeniedPrice('browserbase.session.extended')
+  await assert.rejects(f.run,/budget_blocked/)
+  assert.deepEqual(f.providerCalls.map(p=>p.path),['contexts'])
+  assert.equal(f.state()?.pending,undefined)
+  f.setDeniedPrice('')
+  await f.run()
+  assert.deepEqual(f.settled,[2,1200])
+  assert.equal(f.providerCalls.at(-1)?.body.timeout,1200)
+}
+for(const corruptReceipt of [false,true]){
+  const f=await governedFixture()
+  if(corruptReceipt)f.setInvalidExpiry()
+  else f.setUnknown()
+  await assert.rejects(f.run,/outcome_unknown/)
+  assert.equal(f.settled.at(-1),null,'unknown creation retains its reservation')
+  await assert.rejects(f.run,/outcome_unknown/)
+  assert.equal(f.providerCalls.filter(p=>p.path==='sessions').length,1)
+  f.setPending()
+  await assert.rejects(f.run,/outcome_unknown/)
+  assert.ok(f.providerCalls.some(p=>p.path.includes('status=PENDING')))
+  assert.equal(f.providerCalls.filter(p=>p.path==='sessions').length,1)
+}
+console.log('PASS: managed Browserbase caps, pricing denial, paid reuse, revoked access, cleanup and no duplicate session on unknown creation')

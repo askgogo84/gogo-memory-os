@@ -96,7 +96,7 @@ eq(state.contexts, { 'swiggy.com': '22222222-2222-4222-8222-222222222222' }, 'th
 // 6. Wiring: Browserbase stays the default; the live-view lookup does not treat an Anchor id as a Browserbase one.
 const { readFileSync } = await import('node:fs')
 const src = readFileSync(new URL('../lib/agent/managed-browser.ts', import.meta.url), 'utf8')
-ok(/const session=anchorEnabledForSandbox\(owner\)\?await resolveAnchorSession\(owner,url,store,process\.env,fetch,\{keepAlive\}\):await resolveManagedSession\(owner,url,store,process\.env,fetch,\{keepAlive\}\)/.test(src), 'Anchor only for listed users; everyone else on Browserbase as before')
+ok(/const session=anchorEnabledForSandbox\(owner\)\?await resolveAnchorSession\(owner,url,store,process\.env,fetch,\{keepAlive\}\):await resolveManagedSession\(owner,url,store,process\.env,fetch,\{keepAlive,budget\}\)/.test(src), 'Anchor only for listed users; everyone else on Browserbase as before')
 eq(await mb.managedLiveViewUrl('anchor:sess-000123', { BROWSERBASE_API_KEY: 'x' } as any, async () => { throw new Error('must not be called') }), null, 'no Browserbase live-view call for an Anchor session (the takeover falls back to the screenshot relay)')
 // Review, 11 Nov: one writer per profile is enforced, not hoped for.
 { const fresh = async () => { state = null; sessions = {}; calls = []; return run('https://www.swiggy.com') }
