@@ -937,7 +937,7 @@ export async function processVoiceCalls(deps: { send: (to: string, text: string)
     if (claimError || !claimed) continue
     const transcript = String(exec?.transcript || '')
     let outcome: CallOutcome | null = null
-    if (status === 'completed' && transcript && !plan.test) {
+    if (!governed && status === 'completed' && transcript && !plan.test) {
       // 21 Oct live: Mercury spent its whole 300-token budget on reasoning and returned nothing, so a finished
       // call read as "couldn't read a clear answer". Claude Haiku reads it; Mercury (bigger budget) is the fallback.
       const prompt = plan.kind === 'general'
@@ -947,14 +947,10 @@ export async function processVoiceCalls(deps: { send: (to: string, text: string)
         const { default: Anthropic } = await import('@anthropic-ai/sdk')
         const client=new Anthropic({apiKey:process.env.ANTHROPIC_API_KEY})
         const request={model:'claude-haiku-4-5',max_tokens:400,messages:[{role:'user' as const,content:prompt}]}
-        const res:any=governed?await import('./governed-run-context').then(ctx=>ctx.withGovernedForeground(async()=>{
-          ctx.bindGovernedForegroundOwner(owner,true)
-          const g=await import('./governed-model-call')
-          return g.governedModelCall(request.model,guarded=>{if(!guarded)throw Error('governed_voice_synthesis_revoked');return client.messages.create(request,{maxRetries:0,timeout:25_000})},x=>x,owner)
-        })):await client.messages.create(request)
+        const res=await client.messages.create(request)
         outcome = parseOutcome(String(res?.content?.[0]?.text || ''))
       } catch (err: any) { console.error('VOICE_CALL_OUTCOME_CLAUDE_FAILED:', String(err?.message || err).slice(0, 120)) }
-      if (!outcome&&!governed) {
+      if (!outcome) {
         const { askMercury } = await import('@/lib/services/mercury')
         const r = await askMercury(prompt, { maxTokens: 2000, label: 'voice_call_outcome' }).catch(() => null)
         outcome = parseOutcome(r?.text || '')
@@ -964,7 +960,6 @@ export async function processVoiceCalls(deps: { send: (to: string, text: string)
     // Keep a selected call's outcome unresolved rather than save a booking or
     // invite a redial when the provider supplies no verified booking receipt.
     const governedOutcomeUnverified=governed&&status==='completed'&&!plan.test
-    if(governedOutcomeUnverified)outcome=null
     let saved = { saved: false, reminderScheduled: false }
     // A general call (room, appointment, enquiry) is reported, never written to My bookings as a table.
     if (status === 'completed' && outcome?.booked && !plan.test && plan.kind !== 'general') saved = await recordPhoneBooking(owner, String(meta.execution_id), plan, outcome).catch((err: any) => { console.error('VOICE_CALL_RECORD_FAILED:', run.id, String(err?.message || err).slice(0, 160)); return { saved: false, reminderScheduled: false } })
