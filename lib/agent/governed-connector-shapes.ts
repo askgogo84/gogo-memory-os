@@ -1,14 +1,14 @@
 // Pure protocol constraints. The operation is chosen by existing trusted
 // server adapters, never from a model's URL or an arbitrary HTTP tool.
-export const GOOGLE_OPERATIONS=['google.calendar.refresh','google.calendar.read','google.calendar.move','google.calendar.booking.create','google.workspace.refresh','google.gmail.read','google.gmail.send','google.drive.read','google.contacts.read'] as const
+export const GOOGLE_OPERATIONS=['google.calendar.refresh','google.calendar.read','google.calendar.move','google.calendar.delete','google.calendar.booking.create','google.workspace.refresh','google.gmail.read','google.gmail.send','google.drive.read','google.contacts.read'] as const
 export type GoogleOperation=typeof GOOGLE_OPERATIONS[number]
 export const VOICE_OPERATIONS=['bolna.call.v1','bolna.execution.read.v1'] as const
 export type VoiceOperation=typeof VOICE_OPERATIONS[number]
-export const WHATSAPP_OPERATIONS=['whatsapp.twilio.outcome.send','whatsapp.meta.outcome.send'] as const
+export const WHATSAPP_OPERATIONS=['whatsapp.twilio.outcome.send','whatsapp.meta.outcome.send','whatsapp.meta.outcome.template','whatsapp.twilio.outcome.template'] as const
 export type WhatsAppOperation=typeof WHATSAPP_OPERATIONS[number]
 export const CONNECTOR_OPERATIONS=[...GOOGLE_OPERATIONS,...VOICE_OPERATIONS,...WHATSAPP_OPERATIONS,'swiggy.instamart.checkout.read'] as const
 export type ConnectorOperation=typeof CONNECTOR_OPERATIONS[number]
-export type GoogleRequest={operation:GoogleOperation;url:string;method:'GET'|'POST'|'PATCH';credential:string}
+export type GoogleRequest={operation:GoogleOperation;url:string;method:'GET'|'POST'|'PATCH'|'DELETE';credential:string}
 const ID='[A-Za-z0-9_.@%+-]{1,1024}'
 const calendar=new RegExp('^/calendar/v3/calendars/primary/events(?:/'+ID+')?$')
 const gmail=new RegExp('^/gmail/v1/users/me/(?:profile|messages(?:/'+ID+'(?:/attachments/'+ID+')?)?|threads(?:/'+ID+')?)$')
@@ -41,6 +41,16 @@ export function googleRequestShape(operation:GoogleOperation,raw:string,init:Req
     if(keys.length!==4||new Set(keys).size!==4||!keys.every(k=>['refresh_token','client_id','client_secret','grant_type'].includes(k))||body.get('grant_type')!=='refresh_token'||!body.get('client_id')||!body.get('client_secret'))return null
     const token=body.get('refresh_token')
     return token&&token.length<=8192?{operation,url:u.href,method:'POST',credential:token}:null
+  }
+  if(operation==='google.calendar.delete'){
+    if(method!=='DELETE'||u.origin!=='https://www.googleapis.com'||!calendar.test(u.pathname)||
+      u.pathname==='/calendar/v3/calendars/primary/events'||u.search!=='?sendUpdates=none'||init.body!=null)return null
+    try{
+      const headers=new Headers(init.headers),etag=headers.get('if-match')
+      const credential=/^Bearer ([^\s]{1,8192})$/.exec(headers.get('authorization')||'')?.[1]
+      if(!credential||!etag||etag.length>500||!/^"[^"\r\n]+"$/.test(etag))return null
+      return {operation,url:u.href,method:'DELETE',credential}
+    }catch{return null}
   }
   if(operation==='google.calendar.move'){
     if(method!=='PATCH'||u.hostname!=='www.googleapis.com'||!calendar.test(u.pathname)||u.pathname==='/calendar/v3/calendars/primary/events'||u.search||typeof init.body!=='string'||init.body.length>2000)return null

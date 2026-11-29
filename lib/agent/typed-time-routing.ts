@@ -6,7 +6,7 @@ import { fetchPrimaryCalendarEvents } from '@/lib/google-calendar'
 import { normalizeTimezone, parseLocalDateTime } from '@/lib/timezone'
 import { capabilityPermissionLevel } from './adaptive-autonomy'
 import { latestTypedContext, rememberTypedObjects, normalizedObjectTitle, selectedTypedObject, typedOrdinal, typedMutationOwner } from './typed-object-context'
-import { calendarAccessForUpdate, readExactCalendarEvent, stageCalendarUpdate, executeApprovedCalendarUpdate } from './calendar-update'
+import { calendarAccessForUpdate, governedCalendarSelected, readExactCalendarEvent, stageCalendarUpdate, executeApprovedCalendarUpdate } from './calendar-update'
 import { recordDecisionLearning } from './decision-learning'
 import { captureExplicitRoutingCorrection } from './decision-feedback'
 import { evaluateAgentSentinel } from './sentinel'
@@ -80,11 +80,13 @@ export async function tryTypedTimeRouting(p:{actor:AgentActor;text:string;surfac
   // A real explicit correction is bound to the previous identified production decision.
   const text=original.replace(/^no[,!]\s*(?:i meant\s+)?/i,'').trim().replace(/^please\s+/i,'')
   const request=parseTypedTimeRequest(text)
+  const deletion=/^delete calendar event (.{1,200})$/i.exec(text)?.[1]?.trim()
+  const deleteTarget=deletion&&governedCalendarSelected(p.actor)?deletion:null
   const read=text.match(/^(?:what time is|when is|when does)\s+(.+?)(?:\s+(?:today|tomorrow))?[?.!]*$/i)
   const selection=/^(?:select|open|show)\s+(?:the\s+)?(?:first|second|third|fourth|fifth|\d+(?:st|nd|rd|th)?)\s+(?:one|event|meeting|reminder)[?.!]*$/i.test(text)
   const approval=/^(?:approve|reject)$/i.test(text)
   const reference=text.match(/^(open|show(?: me)?|read|summari[sz]e|select|move|reschedule|resched|shift|postpone|continue|resume|stop|cancel|restart|send|book|check|do)\s+((?:(?:the|that|this)\s+)?(?:first|second|third|fourth|fifth|\d+(?:st|nd|rd|th)?)\s+one|(?:it|that|this)(?:\s+one)?)[.!?]*$/i)
-  if(!request&&!read&&!selection&&!approval&&!reference)return null
+  if(!request&&!deleteTarget&&!read&&!selection&&!approval&&!reference)return null
   const clarify=async(message:string)=>{
     await recordDecisionLearning({actor:p.actor,text:original,domain:'other',handler:'typed-object-routing',decisionId:p.messageId||randomUUID(),outcome:'clarified',verified:false}).catch(()=>{})
     return response(message)
@@ -95,7 +97,7 @@ export async function tryTypedTimeRouting(p:{actor:AgentActor;text:string;surfac
     if(!sentinel.allowed)return response(`Gogo Sentinel blocked this request: ${sentinel.reason}`)
     const correction=await captureExplicitRoutingCorrection(p.actor,original)
     const context=await latestTypedContext(p.actor.legacyTelegramId)
-    if(reference&&!request&&!read){
+    if(reference&&!request&&!deleteTarget&&!read){
       const action=reference[1].toLowerCase(),selected=selectedTypedObject(context,text)
       // The email specialist binds its own durable search/draft; no null result
       // may escape this boundary into a generic executor or semantic guess.
@@ -133,9 +135,9 @@ export async function tryTypedTimeRouting(p:{actor:AgentActor;text:string;surfac
       await rememberTypedObjects(p.actor.legacyTelegramId,context.domain,context.items,selected.id)
       return response(`Selected ${context.domain==='calendar'?'Calendar event':'reminder'}: ${selected.title}.`,'completed',context.domain)
     }
-    const target=request?.target||read![1],explicitCalendar=/\b(?:calendar|meeting|event|appointment)\b/i.test(target),explicitReminder=/\breminder\b/i.test(target)
-    const referential=/^(?:(?:the|my)\s+)?(?:it|that|this|selected)(?:\s+(?:one|meeting|event|appointment|reminder))?$/i.test(target)||typedOrdinal(target)!==null
-    const owner=referential?typedMutationOwner(context,target):null
+    const target=deleteTarget||request?.target||read![1],explicitCalendar=!!deleteTarget||/\b(?:calendar|meeting|event|appointment)\b/i.test(target),explicitReminder=!deleteTarget&&/\breminder\b/i.test(target)
+    const referential=!deleteTarget&&(/^(?:(?:the|my)\s+)?(?:it|that|this|selected)(?:\s+(?:one|meeting|event|appointment|reminder))?$/i.test(target)||typedOrdinal(target)!==null)
+    const owner=deleteTarget?'calendar':referential?typedMutationOwner(context,target):null
     if(owner&&!['calendar','reminders'].includes(owner))return response(`The selected object belongs to ${owner}. I won't reinterpret it as a Calendar event or reminder. Please name the intended object or use its ${owner} action.`)
     if(owner&&((explicitCalendar&&owner!=='calendar')||(explicitReminder&&owner!=='reminders')))return response('The requested object type conflicts with the active selection. Please select or name the intended object.')
     const selected=referential?selectedTypedObject(context,target):null
@@ -154,11 +156,11 @@ export async function tryTypedTimeRouting(p:{actor:AgentActor;text:string;surfac
       try{access=await calendarAccessForUpdate(p.actor,true)}catch(e:any){if(explicitCalendar||owner==='calendar'||e?.message!=='calendar_not_connected')throw e}
       if(access){
         const events=selected?[await readExactCalendarEvent(access.token,selected.id)]:await fetchPrimaryCalendarEvents(access.token,new Date(Date.now()-86400000).toISOString(),new Date(Date.now()+31*86400000).toISOString(),'TYPED_CALENDAR_READ_FAILED')
-        let matches=selected?events:namedMatches(events,e=>e.summary)
+        let matches=selected?events:deleteTarget?events.filter(e=>literalTitle(e.summary)===literalTitle(target)):namedMatches(events,e=>e.summary)
         // Preserve deterministic current-time selectors without reviving fuzzy
         // mutation routing. More than one matching event still requires a choice.
         const currentClock=target.match(/^(?:my\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s+(?:meeting|event|appointment)$/i)
-        if(!matches.length&&currentClock&&Number(currentClock[1])>=1&&Number(currentClock[1])<=12&&Number(currentClock[2]||0)<60){
+        if(!deleteTarget&&!matches.length&&currentClock&&Number(currentClock[1])>=1&&Number(currentClock[1])<=12&&Number(currentClock[2]||0)<60){
           const hour=Number(currentClock[1])%12+(currentClock[3].toLowerCase()==='pm'?12:0),minute=Number(currentClock[2]||0)
           matches=events.filter((event:any)=>{
             if(!event.start?.dateTime)return false
@@ -166,7 +168,7 @@ export async function tryTypedTimeRouting(p:{actor:AgentActor;text:string;surfac
             return Number(parts.find(p=>p.type==='hour')?.value)===hour&&Number(parts.find(p=>p.type==='minute')?.value)===minute
           })
         }
-        if(matches.length>1&&context?.domain==='calendar'&&matches.some(e=>String(e.id)===context.selectedId))matches=matches.filter(e=>String(e.id)===context.selectedId)
+        if(!deleteTarget&&matches.length>1&&context?.domain==='calendar'&&matches.some(e=>String(e.id)===context.selectedId))matches=matches.filter(e=>String(e.id)===context.selectedId)
         if(matches.length>1)return clarify('Multiple Calendar events have that exact title. Show your calendar and select the intended event.')
         calendar=matches[0]||null
       }
@@ -189,7 +191,7 @@ export async function tryTypedTimeRouting(p:{actor:AgentActor;text:string;surfac
         else return clarify('Both a Calendar event and a reminder match that title. Do you mean the Calendar event or the reminder? Name it with the object type; nothing has changed.')
       }
     }
-    if(!calendar&&!reminder)return request?clarify('I could not resolve an exact Calendar event or reminder. Please name or select the intended object; nothing has changed.'):null
+    if(!calendar&&!reminder)return request||deleteTarget?clarify('I could not resolve an exact Calendar event or reminder. Please name or select the intended object; nothing has changed.'):null
     const domain=calendar?'calendar':'reminders',object=calendar?{id:String(calendar.id),title:String(calendar.summary)}:{id:String(reminder.id),title:String(reminder.message)}
     await rememberTypedObjects(p.actor.legacyTelegramId,domain,[object])
     if(read){
@@ -199,6 +201,11 @@ export async function tryTypedTimeRouting(p:{actor:AgentActor;text:string;surfac
     }
     const timezone=normalizeTimezone(calendar?access!.timezone:reminder.timezone)
     if(calendar&&(!calendar.start?.dateTime||!calendar.end?.dateTime))return clarify('All-day events need an explicit date and duration before they can become timed events. Nothing has changed.')
+    if(deleteTarget){
+      if(!calendar.etag)return response('Google did not return the event version. I cannot stage this deletion.')
+      return await stageCalendarUpdate(p.actor,{operation:'delete',eventId:object.id,title:object.title,oldStart:calendar.start.dateTime,oldEnd:calendar.end.dateTime,
+        startIso:calendar.start.dateTime,endIso:calendar.end.dateTime,etag:calendar.etag,timezone},original,p.surface)
+    }
     const times=movedTime(request!.clock,calendar?.start?.dateTime||reminder?.remind_at,calendar?.end?.dateTime,timezone,request!.day)
     if(!times)return response('Please give a valid time for the selected object. All-day events need an explicit date and duration.')
     let result:any

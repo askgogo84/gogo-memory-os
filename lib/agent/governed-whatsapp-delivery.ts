@@ -1,6 +1,6 @@
 import { maskOutboundIdentifiers } from '@/lib/security/outbound-identifiers'
 import { sanitizeMarkdownForWhatsApp } from '@/lib/whatsapp'
-import { metaGraphBase, metaTextPayload } from '@/lib/channels/whatsapp-provider/meta'
+import { metaGraphBase, metaTemplatePayload, metaTextPayload } from '@/lib/channels/whatsapp-provider/meta'
 import { isMetaMessageId, waProviderFor } from '@/lib/channels/whatsapp-provider/provider'
 import { deliveryCallbackUrl, persistAcceptedChunk } from '@/lib/services/delivery-callback'
 import { bindGovernedForegroundOwner, currentGovernedRun, foregroundInTime, foregroundRuntime, withGovernedForeground } from './governed-run-context'
@@ -26,12 +26,18 @@ export function governedOutcomeMessage(to: string, text: string, token: string, 
     const phoneId = env.GOGO_META_WA_PHONE_ID?.trim()
     const credential = env.GOGO_META_WA_TOKEN?.trim()
     if (!phoneId || !/^\d{5,20}$/.test(phoneId) || !credential || !/^[^\s]{1,4096}$/.test(credential)) return null
+    const template = env.GOGO_META_TPL_TASK_OUTCOME
+    const language = env.GOGO_META_TPL_TASK_OUTCOME_LANGUAGE?.trim() || 'en'
+    if (template !== undefined && (!/^[a-z][a-z0-9_]{0,127}$/.test(template.trim()) || !/^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(language))) return null
     const payload = metaTextPayload(recipient, body)
     payload.text.preview_url = false
-    return { operation: 'whatsapp.meta.outcome.send', url: metaGraphBase(env) + '/' + phoneId + '/messages',
-      headers: { Authorization: 'Bearer ' + credential, 'Content-Type': 'application/json' }, body: JSON.stringify(payload) }
+    const message = template === undefined ? payload : metaTemplatePayload(recipient, template.trim(), { language })
+    return { operation: template === undefined ? 'whatsapp.meta.outcome.send' : 'whatsapp.meta.outcome.template', url: metaGraphBase(env) + '/' + phoneId + '/messages',
+      headers: { Authorization: 'Bearer ' + credential, 'Content-Type': 'application/json' }, body: JSON.stringify(message) }
   }
 
+  const templateSid = env.GOGO_TWILIO_TPL_TASK_OUTCOME?.trim()
+  if (templateSid !== undefined && !/^HX[a-f0-9]{32}$/i.test(templateSid)) return null
   const from = whatsappAddress(env.TWILIO_WHATSAPP_NUMBER)
   const account = env.TWILIO_ACCOUNT_SID?.trim()
   const credential = env.TWILIO_AUTH_TOKEN?.trim()
@@ -39,15 +45,15 @@ export function governedOutcomeMessage(to: string, text: string, token: string, 
   try {
     const callback = new URL(deliveryCallbackUrl(env.TWILIO_STATUS_CALLBACK_URL?.trim() || '', token))
     if (callback.protocol !== 'https:' || callback.username || callback.password || callback.hash) return null
-    return { operation: 'whatsapp.twilio.outcome.send', url: 'https://api.twilio.com/2010-04-01/Accounts/' + account + '/Messages.json',
+    return { operation: templateSid ? 'whatsapp.twilio.outcome.template' : 'whatsapp.twilio.outcome.send', url: 'https://api.twilio.com/2010-04-01/Accounts/' + account + '/Messages.json',
       headers: { Authorization: 'Basic ' + Buffer.from(account + ':' + credential).toString('base64'), 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ To: recipient, From: from, Body: body, StatusCallback: callback.href }).toString() }
+      body: new URLSearchParams({ To: recipient, From: from, ...(templateSid ? { ContentSid: templateSid } : { Body: body }), StatusCallback: callback.href }).toString() }
   } catch { return null }
 }
 
 export function governedOutcomeMessageId(operation: WhatsAppOperation, response: unknown): string | null {
   if (!response || typeof response !== 'object') return null
-  if (operation === 'whatsapp.meta.outcome.send') {
+  if (operation === 'whatsapp.meta.outcome.send' || operation === 'whatsapp.meta.outcome.template') {
     const messages = (response as { messages?: unknown }).messages
     if (!Array.isArray(messages) || messages.length !== 1) return null
     const id = messages[0]?.id

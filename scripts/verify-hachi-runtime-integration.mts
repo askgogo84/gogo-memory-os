@@ -744,3 +744,60 @@ await assert.rejects(executeMove,/calendar_fresh_exact_approval_required/)
 moveGoverned=false
 await assert.rejects(executeMove,/calendar_fresh_exact_approval_required/)
 console.log('Calendar move rejects swapped credentials and forces fresh approval for older governed cards')
+
+
+const {governedApprovedCalendarDeleteFetch}=await import('../lib/agent/governed-google-read')
+const deleteUrl=PRIMARY_CALENDAR_EVENTS+'/fixture-event?sendUpdates=none'
+const deleteRequest={method:'DELETE',headers:{Authorization:'Bearer access-fixture','If-Match':'"v1"'}}
+let deleteAllowed=false,deleteCalls=0
+const deleteAuthority={actorId:'fixture-user',credentialKey:fingerprint('refresh-fixture'),expectedUrl:deleteUrl,expectedEtag:'"v1"',authorize:async()=>deleteAllowed}
+const deleteDeps={...connectorDeps,fetcher:async(url:RequestInfo|URL,init?:RequestInit)=>{
+  assert.equal(url,deleteUrl)
+  assert.equal(init?.method,'DELETE')
+  assert.equal(new Headers(init?.headers).get('if-match'),'"v1"')
+  deleteCalls++
+  return new Response(null,{status:204})
+}}
+await assert.rejects(()=>governedGoogleFetch('google.calendar.delete',deleteUrl,deleteRequest,'101',deleteDeps),/exact_send_approval_required/)
+await assert.rejects(()=>governedApprovedCalendarDeleteFetch(deleteUrl,deleteRequest,'101',deleteAuthority,deleteDeps),/not_authorized|revoked/)
+assert.equal(deleteCalls,0)
+deleteAllowed=true
+assert.equal((await governedApprovedCalendarDeleteFetch(deleteUrl,deleteRequest,'101',deleteAuthority,deleteDeps)).status,204)
+assert.equal(deleteCalls,1)
+assert.equal(googleRequestShape('google.calendar.delete',deleteUrl,{...deleteRequest,body:'{}'}),null)
+assert.equal(googleRequestShape('google.calendar.delete',deleteUrl,{...deleteRequest,headers:{...deleteRequest.headers,'If-Match':'*'}}),null)
+assert.equal(googleRequestShape('google.calendar.delete',deleteUrl.replace('none','all'),deleteRequest),null)
+assert.equal(googleRequestShape('google.calendar.delete',deleteUrl.replace('/primary/','/secondary/'),deleteRequest),null)
+await assert.rejects(()=>governedApprovedCalendarDeleteFetch(deleteUrl,deleteRequest,'101',deleteAuthority,{
+  ...deleteDeps,fetcher:async()=>Response.json({status:'ok'}),
+}),/unknown|unverified|transport/)
+const {isDeletablePrimaryEvent}=isolateSourceFunctions('lib/agent/calendar-update.ts',['isDeletablePrimaryEvent'],{})
+const personalEvent={organizer:{self:true},attendees:[],eventType:'default'}
+assert.equal(await isDeletablePrimaryEvent(personalEvent),true)
+assert.equal(await isDeletablePrimaryEvent({...personalEvent,recurringEventId:'parent'}),false)
+assert.equal(await isDeletablePrimaryEvent({...personalEvent,attendees:[{email:'guest@example.test'}]}),false)
+assert.equal(await isDeletablePrimaryEvent({...personalEvent,organizer:{self:false}}),false)
+console.log('Calendar deletion is primary-account-only with version binding, one exact delete request, and no guest notifications')
+
+
+const twilioContentSid='HX'+'0'.repeat(32)
+const twilioTemplate=deliveryAdapter.governedOutcomeMessage('15555550123','Private task details',deliveryToken,{
+  ...twilioEnv,GOGO_TWILIO_TPL_TASK_OUTCOME:twilioContentSid,
+})
+assert.equal(twilioTemplate?.operation,'whatsapp.twilio.outcome.template')
+const twilioTemplateData=new URLSearchParams(twilioTemplate!.body)
+assert.equal(twilioTemplateData.get('ContentSid'),twilioContentSid)
+assert.equal(twilioTemplateData.has('Body'),false)
+assert.equal(twilioTemplateData.has('ContentVariables'),false)
+assert.equal(deliveryAdapter.governedOutcomeMessage('15555550123','Task complete',deliveryToken,{...twilioEnv,GOGO_TWILIO_TPL_TASK_OUTCOME:''}),null)
+const metaTemplate=deliveryAdapter.governedOutcomeMessage('15555550123','Private task details',deliveryToken,{
+  GOGO_WA_PROVIDER:'meta',GOGO_META_WA_TOKEN:'fixture-auth',GOGO_META_WA_PHONE_ID:'123456',
+  GOGO_META_TPL_TASK_OUTCOME:'task_outcome_update',GOGO_META_TPL_TASK_OUTCOME_LANGUAGE:'en_US',
+})
+assert.equal(metaTemplate?.operation,'whatsapp.meta.outcome.template')
+const metaTemplateData=JSON.parse(metaTemplate!.body)
+assert.equal(metaTemplateData.type,'template')
+assert.equal(metaTemplateData.text,undefined)
+assert.deepEqual(metaTemplateData.template,{name:'task_outcome_update',language:{code:'en_US'}})
+assert.equal(deliveryAdapter.governedOutcomeMessageId('whatsapp.meta.outcome.template',{messages:[{id:'wamid.fixture1'}]}),'wamid.fixture1')
+console.log('Configured WhatsApp templates use distinct tariffs, omit task contents and preserve provider receipt shape')

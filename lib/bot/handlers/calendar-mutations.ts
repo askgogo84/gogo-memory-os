@@ -126,8 +126,15 @@ function computeNewTime(text: string, ev: any): { startIso: string; endIso: stri
   return { startIso: startUtc.toISOString(), endIso: endUtc.toISOString() }
 }
 
+function governedCalendarMutation(telegramId:number):boolean{
+  const env=(globalThis as any).process?.env||{}
+  return env.GOGO_HACHI_ENFORCEMENT==='1'&&String(env.GOGO_HACHI_PERSONAL_OWNERS||'').split(',').some(id=>id.trim()===String(telegramId))
+}
+const governedInstructions='For a primary Calendar event, ask “delete calendar event <exact title>” or “move <exact title> to <time>”. Review and approve the new card before anything changes.'
+
 // ── Main entry: find the event, confirm or disambiguate ──────────────────────
 export async function buildCalendarMutationReply(telegramId: number, text: string): Promise<CalMutResult> {
+  if(governedCalendarMutation(telegramId))return {handled:true,reply:governedInstructions}
   const accounts = await getAccounts(telegramId)
   if (!accounts.length) {
     return { handled: true, reply: `Your Google Calendar isn't connected yet — reply *connect calendar* to link it, then I can move or delete events for you.` }
@@ -221,6 +228,8 @@ export async function confirmCalendarMutation(telegramId: number, input: string,
     return `Reply *yes* to ${action === 'delete' ? 'delete' : 'move'} *${summary}*, or *no* to keep it.`
   }
 
+  if(governedCalendarMutation(telegramId))return governedInstructions
+
   // The event lives on one specific account; if that account is no longer linked, never write to another one.
   const access = accessFor(accounts, accountEmail)
   if (!access) {
@@ -231,6 +240,7 @@ export async function confirmCalendarMutation(telegramId: number, input: string,
   const where = accounts.length > 1 && access.email ? ` (${access.email})` : ''
 
   await saveFollowupState(telegramId, 'calendar_mutation', { consumed: true })
+  if(governedCalendarMutation(telegramId))return governedInstructions
 
   if (action === 'delete') {
     const res = await deleteCalendarEvent(token, eventId)
