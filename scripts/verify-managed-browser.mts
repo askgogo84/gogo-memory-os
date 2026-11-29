@@ -242,3 +242,10 @@ for(const corruptReceipt of [false,true]){
   assert.equal(f.providerCalls.filter(p=>p.path==='sessions').length,1)
 }
 console.log('PASS: managed Browserbase caps, pricing denial, paid reuse, revoked access, cleanup and no duplicate session on unknown creation')
+
+const {managedBrowserOwner}=await import('../lib/agent/governed-managed-browser')
+assert.deepEqual(managedBrowserOwner('101:commerce:amazon'),{telegramId:'101',userId:null,suffix:':commerce:amazon'})
+assert.deepEqual(managedBrowserOwner(project+':booking:'+context),{telegramId:null,userId:project,suffix:':booking:'+context})
+assert.equal(managedBrowserOwner(project+':commerce:untrusted'),null)
+assert.equal(managedBrowserOwner(project+':account:foreign-owner'),null)
+assert.equal(managedBrowserOwner('000101:commerce'),null)

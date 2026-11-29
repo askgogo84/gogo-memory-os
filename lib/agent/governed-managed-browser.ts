@@ -48,15 +48,30 @@ export function managedBrowserBudget(runtime: GovernedRuntime, authorize: () => 
   }
 }
 
+const isolationSuffix = new RegExp(
+  '^:(?:commerce(?::(?:amazon|flipkart|croma|reliance|swiggy|zomato))?|(?:account|booking):'+providerId+')$', 'i',
+)
+
+export function managedBrowserOwner(raw: string | undefined) {
+  if (typeof raw !== 'string') return null
+  const delimiter = raw.indexOf(':')
+  const identity = delimiter < 0 ? raw : raw.slice(0, delimiter)
+  const suffix = delimiter < 0 ? '' : raw.slice(delimiter)
+  if (suffix && !isolationSuffix.test(suffix)) return null
+  const telegramId = exactSessionOwnerId(identity)
+  const userId = new RegExp('^'+providerId+'$', 'i').test(identity) ? identity : null
+  return telegramId || userId ? { telegramId, userId, suffix } : null
+}
+
 export async function withManagedBrowserBudget<T>(
   rawOwner: string | undefined, sandboxName: string, work: (budget?: ManagedBrowserBudget) => Promise<T>,
 ): Promise<T> {
   if (process.env.GOGO_HACHI_ENFORCEMENT !== '1' && !currentGovernedRun() && !currentGovernedForeground()?.governanceRequired) {
     return work()
   }
-  const telegramId = exactSessionOwnerId(rawOwner)
-  const userId = typeof rawOwner === 'string' && /^[a-f0-9-]{36}$/i.test(rawOwner) ? rawOwner : null
-  if (!telegramId && !userId) throw new Error('managed_browser_owner_unverified')
+  const identity = managedBrowserOwner(rawOwner)
+  if (!identity) throw new Error('managed_browser_owner_unverified')
+  const { telegramId, userId, suffix } = identity
 
   const readOwner = () => {
     const q = supabaseAdmin.from('users').select('id,telegram_id::text,access_status')
@@ -67,7 +82,7 @@ export async function withManagedBrowserBudget<T>(
   const actorId = record.data?.id
   if (record.error || typeof owner !== 'string' || exactSessionOwnerId(owner) !== owner || typeof actorId !== 'string' ||
     (userId ? userId !== actorId : telegramId !== owner) ||
-    ![browserSandboxNameFor(owner), browserSandboxNameFor(actorId)].includes(sandboxName)) {
+    ![browserSandboxNameFor(owner + suffix), browserSandboxNameFor(actorId + suffix)].includes(sandboxName)) {
     throw new Error('managed_browser_owner_unverified')
   }
   const selected = selectedModelOwner(owner)
