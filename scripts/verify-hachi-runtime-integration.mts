@@ -714,3 +714,33 @@ bookingGrant={...bookingApprovals.buildApprovalBinding(bookingBinding),status:'a
 await assert.rejects(()=>bookingExecutor.executeApprovedBookingCalendarForAccount({actor:calendarActor,runId:bookingRun},true),/booking_calendar_approved_account_changed/)
 assert.equal(readReplacementCalendar,0)
 console.log('Booking approval rejects a replacement credential even when the Calendar label matches')
+
+
+const moveDraft={eventId:'fixture-event',title:'Fixture meeting',oldStart:'2026-12-01T10:00:00Z',oldEnd:'2026-12-01T11:00:00Z',
+  startIso:'2026-12-01T12:00:00Z',endIso:'2026-12-01T13:00:00Z',etag:'"fixture-version"',timezone:'Asia/Kolkata',
+  calendarAccount:'calendar@example.test',calendarCredentialKey:'a'.repeat(64),governanceVersion:'calendar-move-v2'}
+const moveBinding=(runId:string,draft:typeof moveDraft)=>({missionId:runId,stepId:'update',capability:'calendar',actionType:'calendar_change',
+  target:'google_calendar:primary:'+draft.eventId,payload:draft})
+let currentMove=moveDraft
+let moveGoverned=true
+let checkedMoveAccount=0
+const moveExecutor=isolateSourceFunctions('lib/agent/calendar-update.ts',['executeApprovedCalendarUpdate'],{
+  governedCalendarSelected:()=>moveGoverned,currentGovernedForeground:()=>moveGoverned?{}:null,currentGovernedRun:()=>null,
+  bindGovernedForegroundOwner:()=>{},binding:moveBinding,assertApprovalBinding:bookingApprovals.assertApprovalBinding,
+  supabaseAdmin:{from(table:string){
+    const q={select:()=>q,eq:()=>q,order:()=>q,limit:()=>q,maybeSingle:async()=>({error:null,data:table==='agent_runs'?
+      {status:'queued',metadata_json:{plan_type:'calendar_update',draft:currentMove}}:
+      {...bookingApprovals.buildApprovalBinding(moveBinding(bookingRun,currentMove)),status:'approved'}})}
+    return q
+  }},
+  calendarAccessForUpdate:async()=>({credentialKey:'b'.repeat(64),token:'replacement-access'}),
+  fetchPrimaryCalendarAccount:async()=>{checkedMoveAccount++;return moveDraft.calendarAccount},
+})
+const executeMove=()=>moveExecutor.executeApprovedCalendarUpdate({actor:calendarActor,runId:bookingRun})
+await assert.rejects(executeMove,/calendar_approved_account_changed/)
+assert.equal(checkedMoveAccount,0)
+currentMove={...moveDraft,governanceVersion:'calendar-move-v1'}
+await assert.rejects(executeMove,/calendar_fresh_exact_approval_required/)
+moveGoverned=false
+await assert.rejects(executeMove,/calendar_fresh_exact_approval_required/)
+console.log('Calendar move rejects swapped credentials and forces fresh approval for older governed cards')

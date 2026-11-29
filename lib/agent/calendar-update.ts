@@ -12,7 +12,7 @@ import {decryptGoogleToken} from '@/lib/security/google-token-crypto'
 import {exactSessionOwnerId} from '@/lib/dashboard/owner-identity'
 import {bindGovernedForegroundOwner, currentGovernedForeground, currentGovernedRun, withGovernedForeground} from './governed-run-context'
 
-export type CalendarUpdate={eventId:string;title:string;oldStart:string;oldEnd:string;startIso:string;endIso:string;etag:string;timezone:string;calendarAccount?:string;governanceVersion?:'calendar-move-v1'}
+export type CalendarUpdate={eventId:string;title:string;oldStart:string;oldEnd:string;startIso:string;endIso:string;etag:string;timezone:string;calendarAccount?:string;calendarCredentialKey?:string;governanceVersion?:'calendar-move-v1'|'calendar-move-v2'}
 const reply=(text:string,status:string,runId='')=>({text,status,runId,handledBy:'calendar-update',capability:'calendar' as const,risk:'medium' as const})
 const binding=(runId:string,draft:CalendarUpdate)=>({missionId:runId,stepId:'update',capability:'calendar',actionType:'calendar_change',target:`google_calendar:primary:${draft.eventId}`,payload:draft})
 function governedCalendarSelected(actor:AgentActor){const env=(globalThis as any).process?.env||{};return env.GOGO_HACHI_ENFORCEMENT==='1'&&String(env.GOGO_HACHI_PERSONAL_OWNERS||'').split(',').map((v:string)=>v.trim()).includes(String(actor.legacyTelegramId))}
@@ -58,11 +58,24 @@ export async function stageCalendarUpdate(actor:AgentActor,draft:CalendarUpdate,
     const account=await fetchPrimaryCalendarAccount(access.token)
     const current=await readExactCalendarEvent(access.token,draft.eventId)
     if(!account||!access.credentialKey||current.etag!==draft.etag||current.summary!==draft.title||current.start?.dateTime!==draft.oldStart||current.end?.dateTime!==draft.oldEnd)throw Error('calendar_approval_source_unverified')
-    draft={...draft,calendarAccount:account.trim().toLowerCase(),governanceVersion:'calendar-move-v1'}
+    draft={...draft,calendarAccount:account.trim().toLowerCase(),calendarCredentialKey:access.credentialKey,governanceVersion:'calendar-move-v2'}
   }
   const {data:prior,error:priorError}=await supabaseAdmin.from('agent_runs').select('id,status,metadata_json').eq('telegram_id',String(actor.legacyTelegramId)).eq('type','calendar_update').in('status',['running','outcome_unknown','waiting_approval','queued']).eq('metadata_json->draft->>eventId',draft.eventId).order('started_at',{ascending:false}).limit(1).maybeSingle()
   if(priorError)throw new Error('calendar_update_history_unavailable')
-  if(prior)return reply('This event already has a pending or unresolved Calendar update. Review that action before requesting another; I will not retry an unknown outcome.',prior.status,prior.id)
+  if(prior){
+    const previous=prior.metadata_json?.draft
+    const superseded=draft.governanceVersion==='calendar-move-v2'&&['waiting_approval','queued'].includes(prior.status)&&
+      (previous?.governanceVersion!=='calendar-move-v2'||previous.calendarCredentialKey!==draft.calendarCredentialKey)
+    if(!superseded)return reply('This event already has a pending or unresolved Calendar update. Review that action before requesting another; I will not retry an unknown outcome.',prior.status,prior.id)
+    const tg=String(actor.legacyTelegramId)
+    const {data:paused,error:pauseError}=await supabaseAdmin.from('agent_runs').update({
+      status:'paused',summary:'The Calendar credential or approval format has changed. A fresh approval is required.',updated_at:new Date().toISOString(),
+    }).eq('id',prior.id).eq('telegram_id',tg).eq('status',prior.status).select('id').maybeSingle()
+    if(pauseError||!paused)throw Error('calendar_update_history_unavailable')
+    const {error:expireError}=await supabaseAdmin.from('agent_approvals').update({status:'expired'})
+      .eq('run_id',prior.id).eq('telegram_id',tg).eq('action_type','calendar_change').in('status',['pending','approved'])
+    if(expireError)throw Error('calendar_update_history_unavailable')
+  }
   const now=new Date().toISOString()
   const {data:run,error}=await supabaseAdmin.from('agent_runs').insert({telegram_id:String(actor.legacyTelegramId),type:'calendar_update',capability:'calendar',status:'waiting_approval',title:`Move ${draft.title}`.slice(0,160),summary:'Waiting for approval before updating Google Calendar.',progress:25,source:surface,started_at:now,updated_at:now,metadata_json:{plan_type:'calendar_update',draft,learning_text:text}}).select('id').single()
   if(error||!run?.id)throw new Error('calendar_update_stage_failed')
@@ -89,11 +102,12 @@ export async function executeApprovedCalendarUpdate({actor,runId}:{actor:AgentAc
   if(!['queued','waiting_approval'].includes(run.status))throw new Error('agent_run_already_claimed')
   const draft:CalendarUpdate=run.metadata_json?.draft
   if(run.metadata_json?.plan_type!=='calendar_update'||!draft?.eventId||!draft.etag)throw new Error('calendar_update_payload_invalid')
-  if(governed!==(draft.governanceVersion==='calendar-move-v1')||governed&&!draft.calendarAccount||
-    !governed&&(currentGovernedRun()||currentGovernedForeground()?.governanceRequired))throw Error('calendar_fresh_exact_approval_required')
+  if(governed
+    ? draft.governanceVersion!=='calendar-move-v2'||!draft.calendarAccount||!draft.calendarCredentialKey
+    : !!draft.governanceVersion||!!currentGovernedRun()||currentGovernedForeground()?.governanceRequired) throw Error('calendar_fresh_exact_approval_required')
   assertApprovalBinding(binding(runId,draft),approval)
   const {token,level,credentialKey}=await calendarAccessForUpdate(actor)
-  if(governed&&(!credentialKey||(await fetchPrimaryCalendarAccount(token))?.trim().toLowerCase()!==draft.calendarAccount))throw Error('calendar_approved_account_changed')
+  if(governed&&(credentialKey!==draft.calendarCredentialKey||(await fetchPrimaryCalendarAccount(token))?.trim().toLowerCase()!==draft.calendarAccount))throw Error('calendar_approved_account_changed')
   const policy=evaluateAgentExecutionPolicy({capability:'calendar',permissionLevel:level,mode:'execute',risk:'medium',irreversible:true,approvalStatus:'approved'})
   if(!policy.allowed)throw new Error(`policy_${policy.reason}`)
   const sentinel=evaluateAgentSentinel({capability:'calendar',mode:'execute',risk:'medium',irreversible:true,approved:true,instruction:String(run.metadata_json.learning_text||''),actionCount:1})
