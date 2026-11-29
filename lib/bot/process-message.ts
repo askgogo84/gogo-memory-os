@@ -1159,14 +1159,19 @@ export async function processIncomingMessage(params: ProcessIncomingParams): Pro
   // credential, so it is NOT written to conversation history in plaintext (the
   // hash-at-rest discipline would be pointless if the plaintext sat here).
   if (intent.type === 'dashboard') {
+    const stagingOrigin = (globalThis as any).process?.env?.GOGO_GOOGLE_OAUTH_ORIGIN
+    const dashboardOrigin = stagingOrigin === undefined
+      ? 'https://app.askgogo.in'
+      : await import('@/lib/services/google-oauth-origin').then(m => m.googleOAuthOrigin())
+    if (!dashboardOrigin) return { text: 'Could not open the dashboard on this deployment.', resolvedUser }
     const issue = await issueToken(resolvedUser.telegramId)
     __trace.mark('issue')
     let reply: string
     if (issue.ok === true) {
       reply =
         `Here's your private dashboard, Gogo — it opens once and expires in 15 minutes:\n\n` +
-        `https://app.askgogo.in/dashboard?t=${issue.token}\n\n` +
-        `Or open app.askgogo.in/dashboard and enter this code: ${issue.code}`
+        `${dashboardOrigin}/dashboard?t=${issue.token}\n\n` +
+        `Or open ${new URL(dashboardOrigin).host}/dashboard and enter this code: ${issue.code}`
     } else if (issue.reason === 'throttled') {
       reply = `You've requested a few dashboard links just now. Give it a few minutes and try again.`
     } else {
