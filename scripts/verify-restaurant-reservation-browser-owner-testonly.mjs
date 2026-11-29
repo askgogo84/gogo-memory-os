@@ -95,7 +95,8 @@ await check('control','non-numeric owner has no users row',async()=>{
 await check('control','approved reservation reaches this actor resolver before using the browser owner',async()=>{
   assert.match(source,/const actor=await actorFor\(tg\)/)
   assert.match(source,/\.from\('agent_approvals'\)[^\n]*\.eq\('telegram_id',tg\)/)
-  assert.match(source,/runSecureBrowser\(\{reserveHumanHandoff:true,userId:actor\.userId,url,mode:'execute',objective:instruction\}\)/)
+  assert.match(source,/runSecureBrowser\(\{reserveHumanHandoff:true,restaurantReservationExecution:true,userId:actor\.userId,url,mode:'execute',objective:instruction\}\)/)
+  assert.match(source,/runSecureBrowser\(\{userId:actor\.userId,url,mode:'read',publicOnly:true,reservationPublicRead:true,reservationVenueOnly:true,/)
   assert.match(source,/await notify\(actor,/)
 })
 

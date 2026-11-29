@@ -19,8 +19,8 @@ const resolver=original('canonicalBrowserOwnerId')
 const getComputer=original('getComputer')
 assert.match(getComputer,/const canonicalUserId\s*=\s*await canonicalBrowserOwnerId\(userId\)/,
   'persistent browser must resolve the account identity')
-assert.match(getComputer,/const name\s*=\s*userSandboxName\(canonicalUserId\)/,
-  'persistent sandbox name is calculated from that resolved owner')
+assert.match(getComputer,/const name\s*=\s*userSandboxName\(reservationPublicRead\?canonicalUserId\+':restaurant-public-read':canonicalUserId\)/,
+  'both ordinary and isolated reservation sandbox names are calculated from the exact resolved owner')
 assert.match(getComputer,/Sandbox\.getOrCreate\(\{[\s\S]*?persistent\s*:\s*true/,
   'the selected sandbox is persistent; collision can reuse a signed-in session')
 const watcher=readFileSync('lib/agent/watchers.ts','utf8')
