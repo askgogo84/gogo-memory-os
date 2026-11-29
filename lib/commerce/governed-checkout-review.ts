@@ -20,10 +20,10 @@ export function checkoutReviewRequest(input: RequestInfo | URL, init: RequestIni
       return payload.params?.protocolVersion === '2025-06-18' && empty(payload.params.capabilities) &&
         payload.params.clientInfo?.name === 'AskGogo' && payload.params.clientInfo.version === '1.0.0'
     }
-    if (payload.method !== 'tools/call') return false
+    if (payload.method !== 'tools/call' || !payload.params || Object.keys(payload.params).length !== 2) return false
     const args = payload.params?.arguments
     if (kind === 'order') {
-      return payload.params?.name === 'get_orders' && args && Object.keys(args).length === 1 && args.count === 20
+      return payload.params?.name === 'get_orders' && !!args && Object.keys(args).length === 1 && args.count === 20
     }
     return ['get_cart', 'get_payment_options'].includes(payload.params?.name) && empty(args)
   } catch { return false }

@@ -4,7 +4,7 @@ import type { WorkspaceAnswer } from './ask'
 
 type SopCommand =
   | { action: 'propose'; slug: string; date: string; source: string; content: string }
-  | { action: 'publish' | 'review'; id: string }
+  | { action: 'publish' | 'review' | 'revoke'; id: string }
   | { action: 'read'; slug: string; date: string | null }
 
 const slug = '[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?'
@@ -27,15 +27,15 @@ export function workspaceSopCommand(text: string): SopCommand | null {
   }
   const lookup = read.exec(question)
   if (lookup && (!lookup[2] || validDate(lookup[2]))) return { action: 'read', slug: lookup[1], date: lookup[2] ?? null }
-  const review = new RegExp('^(review|publish) sop (' + uuid + ')$').exec(question)
-  return review ? { action: review[1] as 'publish' | 'review', id: review[2] } : null
+  const review = new RegExp('^(review|publish|revoke) sop (' + uuid + ')$').exec(question)
+  return review ? { action: review[1] as 'publish' | 'review' | 'revoke', id: review[2] } : null
 }
 
 export async function governedWorkspaceSop(owner: string, id: string, command: SopCommand): Promise<WorkspaceAnswer> {
   const requireRole = async () => {
     const access = await requireWorkspaceRole(owner, id, 'view')
     if (command.action === 'propose' && access.role === 'viewer' ||
-      (command.action === 'review' || command.action === 'publish') && !['owner', 'admin'].includes(access.role)) {
+      (command.action === 'review' || command.action === 'publish' || command.action === 'revoke') && !['owner', 'admin'].includes(access.role)) {
       throw new WorkspaceError('workspace_forbidden')
     }
   }
@@ -55,6 +55,8 @@ export async function governedWorkspaceSop(owner: string, id: string, command: S
   let answer = 'The SOP is unavailable for this workspace, date, or role.'
   if (row?.state === 'proposed') {
     answer = 'SOP proposal ' + row.id + ' is waiting for a different owner or admin. Use “review sop ' + row.id + '” to inspect the pasted content and source.'
+  } else if (row?.state === 'revoked') {
+    answer = 'SOP revision ' + row.id + ' is revoked. Its content is unavailable in workspace lookup.'
   } else if (row?.state === 'published') {
     answer = 'Published ' + row.slug + ' with effect from ' + row.effective + department + '.'
   } else if (row?.state === 'read' || row?.state === 'review') {

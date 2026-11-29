@@ -813,6 +813,10 @@ create table public.gogo_workspace_sops (
   proposed_at timestamptz not null default clock_timestamp(),
   publisher text check(publisher<>proposer),
   published_at timestamptz,
+  revoked_at timestamptz,
+  revoked_by text,
+  check((revoked_at is null)=(revoked_by is null)),
+  check(revoked_at is null or published_at is not null),
   check((publisher is null)=(published_at is null)),
   unique nulls not distinct(scope_id,department_id,slug,effective_on),
   foreign key(scope_kind,scope_id) references public.gogo_governed_policies(scope_kind,scope_id) on delete restrict,
@@ -821,7 +825,7 @@ create table public.gogo_workspace_sops (
 alter table public.gogo_workspace_sops enable row level security;
 revoke all on public.gogo_workspace_sops from public,anon,authenticated,service_role;
 grant select,insert on public.gogo_workspace_sops to service_role;
-grant update(publisher,published_at) on public.gogo_workspace_sops to service_role;
+grant update(publisher,published_at,revoked_at,revoked_by) on public.gogo_workspace_sops to service_role;
 
 create function public.gogo_workspace_sop_action(p_scope text,p_actor text,p_action text,p_slug text,p_date date,p_id uuid,p_source text,p_content text)
 returns jsonb language plpgsql security invoker set search_path='' as $$
@@ -833,7 +837,7 @@ declare
 begin
   if p_scope is null or p_scope !~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' or
     p_actor is null or p_actor !~ '^-?[1-9][0-9]{0,18}$' or
-    p_action is null or p_action not in ('propose','publish','read','review') then
+    p_action is null or p_action not in ('propose','publish','read','review','revoke') then
     return jsonb_build_object('state','unavailable');
   end if;
   select require_actor_policy into requires_department from public.gogo_governed_policies
@@ -888,6 +892,17 @@ begin
     select * into revision from public.gogo_workspace_sops where scope_id=p_scope and department_id is not distinct from actor_department and id=p_id;
   end if;
   if revision.id is null then return jsonb_build_object('state','unavailable'); end if;
+
+  if p_action='revoke' then
+    if revision.publisher is null then return jsonb_build_object('state','unavailable'); end if;
+    if revision.revoked_at is null then
+      update public.gogo_workspace_sops set revoked_at=clock_timestamp(),revoked_by=p_actor
+        where scope_id=p_scope and id=revision.id and published_at is not null and revoked_at is null;
+    end if;
+    return jsonb_build_object('state','revoked','id',revision.id);
+  end if;
+  -- A revoked latest revision closes the effective-date range it occupied.
+  if revision.revoked_at is not null then return jsonb_build_object('state','unavailable'); end if;
 
   if p_action='publish' then
     if revision.proposer=p_actor then return jsonb_build_object('state','unavailable'); end if;

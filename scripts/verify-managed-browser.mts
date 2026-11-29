@@ -41,6 +41,18 @@ assert.equal(again.id,first.id)
 assert.equal(again.newSession,false)
 assert.equal(requests.filter(r=>r.path==='sessions').length,1,'action waves reuse live session')
 await assert.rejects(()=>resolveManagedSession('owner-b','https://www.swiggy.com',store,env,fetcher),/owner_mismatch/)
+const correctSession=structuredClone(session)
+for(const changed of [
+  {...correctSession,id:'44444444-4444-4444-8444-444444444444'},
+  {...correctSession,contextId:'55555555-5555-4555-8555-555555555555'},
+  {...correctSession,userMetadata:{...correctSession.userMetadata,scope:'different.example'}},
+]){
+  session=changed
+  const before=requests.length
+  await assert.rejects(()=>resolveManagedSession('owner-a','https://www.swiggy.com/instamart',store,env,fetcher),/owner_mismatch/)
+  assert.deepEqual(requests.slice(before).map(request=>request.body),[null],'a mismatched receipt cannot be attached, replaced, or released')
+}
+session=correctSession
 await first.release()
 assert.equal(session.status,'COMPLETED')
 await resolveManagedSession('owner-a','https://www.swiggy.com/instamart',store,env,fetcher)

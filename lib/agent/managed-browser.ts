@@ -58,6 +58,11 @@ export function managedSessionConfig(projectId:string,contextId:string,owner:str
     browserSettings:{context:{id:contextId,persist:true},allowedDomains,solveCaptchas:false,...(advancedStealth?{advancedStealth:true}:{}),recordSession,logSession:recordSession,ignoreCertificateErrors:false,viewport:{width:1280,height:900}},
     userMetadata:{owner,scope,application:'askgogo',app:'askgogo',env:envTag}}
 }
+function browserbaseReceiptMatches(data:any,project:string,context:string,owner:string,scope:string,sessionId?:string):boolean{
+  return typeof data?.id==='string'&&uuid.test(data.id)&&(!sessionId||data.id===sessionId)&&
+    data.projectId===project&&data.contextId===context&&
+    data.userMetadata?.owner===owner&&data.userMetadata?.scope===scope&&data.userMetadata?.app==='askgogo'
+}
 function connection(data:any){
   let u:URL
   try{u=new URL(data.connectUrl)}catch{throw Error('managed_browser_connection_missing')}
@@ -109,7 +114,7 @@ export async function resolveManagedSession(owner:string,url:string,store:Store,
   if(state.session){
     if(!uuid.test(state.session.id))throw Error('managed_browser_session_invalid')
     const current=await api(`sessions/${state.session.id}`)
-    if(current.projectId!==project||current.userMetadata?.owner!==digest||current.contextId!==state.contexts[state.session.scope])throw Error('managed_browser_session_owner_mismatch')
+    if(!browserbaseReceiptMatches(current,project,state.contexts[state.session.scope],digest,state.session.scope,state.session.id))throw Error('managed_browser_session_owner_mismatch')
     if(current.status==='RUNNING'&&Date.parse(current.expiresAt)>Date.now()+30000&&state.session.scope===scope&&state.session.fingerprint===fingerprint){
       return {...await connect(current),id:current.id,newSession:false,scope,release:async()=>{await api(`sessions/${current.id}`,{status:'REQUEST_RELEASE'})}}
     }
@@ -142,7 +147,7 @@ export async function resolveManagedSession(owner:string,url:string,store:Store,
     if(/^managed_browser_provider_http_4\d\d$/.test(String(error?.message||''))){delete state.pending;await store.save(state)}
     throw error
   })
-  if(!uuid.test(created.id)||created.projectId!==project||created.contextId!==state.contexts[scope])throw Error('managed_browser_session_invalid')
+  if(!browserbaseReceiptMatches(created,project,state.contexts[scope],digest,scope))throw Error('managed_browser_session_invalid')
   state.session={id:created.id,scope,fingerprint};delete state.pending;await store.save(state)
   return {...await connect(created),id:created.id,newSession:true,scope,release:async()=>{await api(`sessions/${created.id}`,{status:'REQUEST_RELEASE'})}}
 }
