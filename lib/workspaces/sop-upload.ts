@@ -1,8 +1,50 @@
+import { Readable } from 'node:stream'
 import { extractServerlessPdfText } from '@/lib/services/pdf-js-serverless'
 import { workspaceSopCommand } from './governed-sop'
 
-const maxPdfBytes = 256 * 1024
-const maxRequestBytes = maxPdfBytes + 4096
+const maxFileBytes = 256 * 1024
+const maxRequestBytes = maxFileBytes + 4096
+
+const xmlEntities: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
+
+async function readWordSopText(bytes: Buffer): Promise<string> {
+  const { default: JSZip } = await import('jszip')
+  const zip = await JSZip.loadAsync(bytes)
+  const document = zip.file('word/document.xml')
+  if (!document || !zip.file('[Content_Types].xml')) return ''
+  const chunks: Buffer[] = []
+  let size = 0
+  for await (const chunk of new Readable().wrap(document.nodeStream())) {
+    if (!Buffer.isBuffer(chunk)) return ''
+    size += chunk.length
+    if (size > 256 * 1024) return ''
+    chunks.push(chunk)
+  }
+  const xml = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))
+  if (/<!(?:DOCTYPE|ENTITY)|<w:(?:ins|del|moveFrom|moveTo|altChunk)\b/i.test(xml)) return ''
+  const opening = /<w:body(?:\s[^<>]{0,512})?>/.exec(xml)
+  if (!opening) return ''
+  const bodyStart = opening.index + opening[0].length
+  const bodyEnd = xml.indexOf('</w:body>', bodyStart)
+  if (bodyEnd < 0) return ''
+  const paragraphs: string[] = []
+  for (const paragraph of xml.slice(bodyStart, bodyEnd).split('</w:p>').slice(0, -1)) {
+    const start = /<w:p(?:\s[^<>]{0,512})?>/.exec(paragraph)
+    if (!start) continue
+    const text = Array.from(paragraph.slice(start.index + start[0].length).matchAll(/<w:t(?:\s[^<>]{0,512})?>([^<]*)<\/w:t>|<w:(tab|br|cr)\b[^<>]{0,512}\/>/g), part => {
+      if (part[2]) return part[2] === 'tab' ? '\t' : '\n'
+      return part[1].replace(/&([^;\s]{1,30});/g, (match, entity: string) => {
+        if (/^#(?:x[0-9a-fA-F]{1,6}|\d{1,7})$/.test(entity)) {
+          const code = entity[1] === 'x' ? Number.parseInt(entity.slice(2), 16) : Number(entity.slice(1))
+          return String.fromCodePoint(code)
+        }
+        return Object.hasOwn(xmlEntities, entity) ? xmlEntities[entity] : match
+      })
+    }).join('').trim()
+    if (text) paragraphs.push(text)
+  }
+  return paragraphs.join('\n')
+}
 
 export async function readWorkspaceSopUpload(request: Request) {
   const reader = request.body?.getReader()
@@ -33,13 +75,18 @@ export async function readWorkspaceSopUpload(request: Request) {
   const file = form.get('source')
   const slug = form.get('slug')
   const date = form.get('effective')
+  const extension = file && typeof file !== 'string' ? /\.(pdf|docx)$/i.exec(file.name)?.[1].toLowerCase() : null
   if ([...form].length !== 3 || !file || typeof file === 'string' || typeof slug !== 'string' ||
     typeof date !== 'string' || !/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(slug) ||
-    !/^\d{4}-\d{2}-\d{2}$/.test(date) || !/\.pdf$/i.test(file.name) || !file.size || file.size > maxPdfBytes) return null
+    !/^\d{4}-\d{2}-\d{2}$/.test(date) || !extension || !file.size || file.size > maxFileBytes) return null
   const payload = Buffer.from(await file.arrayBuffer())
-  if (!payload.subarray(0, 5).equals(Buffer.from('%PDF-'))) return null
+  const pdf = extension === 'pdf'
+  const signature = pdf ? '%PDF-' : 'PK\x03\x04'
+  if (payload.subarray(0, signature.length).toString('latin1') !== signature) return null
   let content: string
-  try { content = await extractServerlessPdfText(payload, 2001, 3) } catch { return null }
+  try {
+    content = pdf ? await extractServerlessPdfText(payload, 2001, 3) : await readWordSopText(payload)
+  } catch { return null }
   if (!content || content.length > 2000) return null
   const filename = file.name.replace(/[^\p{L}\p{N}_. -]/gu, '_').slice(0, 120)
   const command = workspaceSopCommand('propose sop ' + slug + ' effective ' + date + ' source File ' + filename + ' | ' + content)
