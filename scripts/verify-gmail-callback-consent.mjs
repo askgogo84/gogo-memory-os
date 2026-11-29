@@ -11,7 +11,7 @@ const compiled = ts.transpileModule(original, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS },
 }).outputText
 
-async function callGet({ outcome = 'saved', state = 'on', saveError = false, consentError = null, stateError = false, sendUpgrade = false } = {}) {
+async function callGet({ outcome = 'saved', state = 'on', saveError = false, consentError = null, stateError = false, sendUpgrade = false, origin = 'https://app.askgogo.in' } = {}) {
   let consentSaveCalls = 0
   let consentReadCalls = 0
   let tokenSaves = 0
@@ -101,7 +101,7 @@ async function callGet({ outcome = 'saved', state = 'on', saveError = false, con
   vm.runInNewContext(compiled, sandbox, { filename: 'app/api/gmail/callback/route.ts', timeout: 1000 })
   assert.equal(typeof sandbox.exports.GET, 'function', 'original exported OAuth GET is invoked')
   const response = await sandbox.exports.GET({
-    url: 'https://app.askgogo.in/api/gmail/callback?state=' + (sendUpgrade ? 'send' : 'read') + '&code=synthetic',
+    url: origin + '/api/gmail/callback?state=' + (sendUpgrade ? 'send' : 'read') + '&code=synthetic',
   })
   return { response, consentSaveCalls, consentReadCalls, tokenSaves, logs }
 }
@@ -113,6 +113,13 @@ assert.match(green.response.body, /Gogo now has the read-only Google access you 
 assert.equal(green.consentSaveCalls, 1)
 assert.equal(green.consentReadCalls, 1)
 assert.equal(green.tokenSaves, 1)
+
+assert.match(green.response.body, /href="\/dashboard\/connections"/)
+assert.match(green.response.body, /Open WhatsApp chat/)
+const stagingPage = await callGet({ origin: 'https://hachi-staging.example.test' })
+assert.equal(stagingPage.response.status, 200)
+assert.match(stagingPage.response.body, /href="\/dashboard\/connections"/)
+assert.doesNotMatch(stagingPage.response.body, /app\.askgogo\.in|wa\.me/)
 
 const previouslyApproved = await callGet({ outcome: 'already_on' })
 assert.match(previouslyApproved.response.body, /Google Workspace is ready\./)
