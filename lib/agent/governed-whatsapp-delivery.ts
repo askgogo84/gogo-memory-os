@@ -10,6 +10,7 @@ import { capabilityPermissionLevel } from './adaptive-autonomy'
 import { evaluateAgentExecutionPolicy } from './policy'
 import type { WhatsAppOperation } from './governed-connector-shapes'
 
+type Purpose = 'outcome' | 'watch'
 type Env = Record<string, string | undefined>
 type MessageRequest = { operation: WhatsAppOperation; url: string; headers: Record<string, string>; body: string }
 
@@ -18,7 +19,7 @@ function whatsappAddress(value: unknown): string | null {
   return digits ? 'whatsapp:+' + digits : null
 }
 
-export function governedOutcomeMessage(to: string, text: string, token: string, env: Env = process.env): MessageRequest | null {
+export function governedOutcomeMessage(to: string, text: string, token: string, env: Env = process.env, purpose: Purpose = 'outcome'): MessageRequest | null {
   const recipient = whatsappAddress(to)
   const body = sanitizeMarkdownForWhatsApp(maskOutboundIdentifiers(text)).trim()
   if (!recipient || !body || body.length > 1550 || !/^[a-f0-9-]{36}$/i.test(token)) return null
@@ -26,17 +27,17 @@ export function governedOutcomeMessage(to: string, text: string, token: string, 
     const phoneId = env.GOGO_META_WA_PHONE_ID?.trim()
     const credential = env.GOGO_META_WA_TOKEN?.trim()
     if (!phoneId || !/^\d{5,20}$/.test(phoneId) || !credential || !/^[^\s]{1,4096}$/.test(credential)) return null
-    const template = env.GOGO_META_TPL_TASK_OUTCOME
+    const template = purpose === 'outcome' ? env.GOGO_META_TPL_TASK_OUTCOME : undefined
     const language = env.GOGO_META_TPL_TASK_OUTCOME_LANGUAGE?.trim() || 'en'
     if (template !== undefined && (!/^[a-z][a-z0-9_]{0,127}$/.test(template.trim()) || !/^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(language))) return null
     const payload = metaTextPayload(recipient, body)
     payload.text.preview_url = false
     const message = template === undefined ? payload : metaTemplatePayload(recipient, template.trim(), { language })
-    return { operation: template === undefined ? 'whatsapp.meta.outcome.send' : 'whatsapp.meta.outcome.template', url: metaGraphBase(env) + '/' + phoneId + '/messages',
+    return { operation: purpose === 'watch' ? 'whatsapp.meta.watch.send' : template === undefined ? 'whatsapp.meta.outcome.send' : 'whatsapp.meta.outcome.template', url: metaGraphBase(env) + '/' + phoneId + '/messages',
       headers: { Authorization: 'Bearer ' + credential, 'Content-Type': 'application/json' }, body: JSON.stringify(message) }
   }
 
-  const templateSid = env.GOGO_TWILIO_TPL_TASK_OUTCOME?.trim()
+  const templateSid = purpose === 'outcome' ? env.GOGO_TWILIO_TPL_TASK_OUTCOME?.trim() : undefined
   if (templateSid !== undefined && !/^HX[a-f0-9]{32}$/i.test(templateSid)) return null
   const from = whatsappAddress(env.TWILIO_WHATSAPP_NUMBER)
   const account = env.TWILIO_ACCOUNT_SID?.trim()
@@ -45,7 +46,7 @@ export function governedOutcomeMessage(to: string, text: string, token: string, 
   try {
     const callback = new URL(deliveryCallbackUrl(env.TWILIO_STATUS_CALLBACK_URL?.trim() || '', token))
     if (callback.protocol !== 'https:' || callback.username || callback.password || callback.hash) return null
-    return { operation: templateSid ? 'whatsapp.twilio.outcome.template' : 'whatsapp.twilio.outcome.send', url: 'https://api.twilio.com/2010-04-01/Accounts/' + account + '/Messages.json',
+    return { operation: purpose === 'watch' ? 'whatsapp.twilio.watch.send' : templateSid ? 'whatsapp.twilio.outcome.template' : 'whatsapp.twilio.outcome.send', url: 'https://api.twilio.com/2010-04-01/Accounts/' + account + '/Messages.json',
       headers: { Authorization: 'Basic ' + Buffer.from(account + ':' + credential).toString('base64'), 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ To: recipient, From: from, ...(templateSid ? { ContentSid: templateSid } : { Body: body }), StatusCallback: callback.href }).toString() }
   } catch { return null }
@@ -53,7 +54,7 @@ export function governedOutcomeMessage(to: string, text: string, token: string, 
 
 export function governedOutcomeMessageId(operation: WhatsAppOperation, response: unknown): string | null {
   if (!response || typeof response !== 'object') return null
-  if (operation === 'whatsapp.meta.outcome.send' || operation === 'whatsapp.meta.outcome.template') {
+  if (operation.startsWith('whatsapp.meta.')) {
     const messages = (response as { messages?: unknown }).messages
     if (!Array.isArray(messages) || messages.length !== 1) return null
     const id = messages[0]?.id
@@ -68,7 +69,7 @@ export async function governedTaskOutcomeAllowed(owner: string): Promise<boolean
   return evaluateAgentExecutionPolicy({ capability: 'tasks', permissionLevel, mode: 'execute', risk: 'low', irreversible: false }).allowed
 }
 
-export async function sendGovernedOutcomeMessage(p: { owner: string; to: string; text: string; token: string; request: MessageRequest; authorize: () => Promise<boolean> }): Promise<string> {
+export async function sendGovernedOutcomeMessage(p: { owner: string; to: string; text: string; token: string; request: MessageRequest; purpose?: Purpose; authorize: () => Promise<boolean> }): Promise<string> {
   return withGovernedForeground(async () => {
     bindGovernedForegroundOwner(p.owner, true)
     const active = currentGovernedRun()
@@ -76,7 +77,7 @@ export async function sendGovernedOutcomeMessage(p: { owner: string; to: string;
     const authorized = async () => {
       const selected = selectedModelOwner(p.owner)
       if (!inTime() || selected.kind !== 'governed' || selected.owner !== p.owner || !await governedTaskOutcomeAllowed(p.owner) || !await p.authorize()) return false
-      return JSON.stringify(governedOutcomeMessage(p.to, p.text, p.token)) === JSON.stringify(p.request)
+      return JSON.stringify(governedOutcomeMessage(p.to, p.text, p.token, process.env, p.purpose)) === JSON.stringify(p.request)
     }
     const runtime = active?.runtime ?? await foregroundRuntime(p.owner, () => openPersonalGovernedRuntimeForOwner(p.owner))
     if (!runtime || !await authorized()) throw Error('governed_whatsapp_unavailable')
