@@ -948,7 +948,8 @@ export async function processVoiceCalls(deps: { send: (to: string, text: string)
         const client=new Anthropic({apiKey:process.env.ANTHROPIC_API_KEY})
         const request={model:'claude-haiku-4-5',max_tokens:400,messages:[{role:'user' as const,content:prompt}]}
         const res=await client.messages.create(request)
-        outcome = parseOutcome(String(res?.content?.[0]?.text || ''))
+        const first = res.content[0]
+        outcome = first && 'text' in first ? parseOutcome(first.text) : null
       } catch (err: any) { console.error('VOICE_CALL_OUTCOME_CLAUDE_FAILED:', String(err?.message || err).slice(0, 120)) }
       if (!outcome) {
         const { askMercury } = await import('@/lib/services/mercury')
