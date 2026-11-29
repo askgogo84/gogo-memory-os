@@ -21,7 +21,7 @@ eq(withSwiggyAttribution('One line', 'food'), 'One line\nPowered by Swiggy', 'si
 const twice = withSwiggyAttribution(withSwiggyAttribution('A\nB', 'instamart'), 'instamart')
 eq(twice.split('Powered by Instamart').length - 1, 1, 'idempotent')
 const chat = readFileSync('lib/commerce/instamart-chat.ts', 'utf8')
-eq((chat.match(/withSwiggyAttribution\(/g) || []).length, 6, 'every Instamart result/cart/outcome and checkout review reply is attributed')
+eq((chat.match(/withSwiggyAttribution\(/g) || []).length, 7, 'every Instamart result/cart/outcome, order receipt and checkout review reply is attributed')
 
 // 2. OAuth: code exchange keeps the refresh token; refresh rotates and never reuses the old one.
 const flow = oauth.newCommerceFlow('swiggy', 'owner-a', 'client-1')

@@ -7,7 +7,7 @@ import {swiggyAddressPage, type CommerceAddress} from './addresses'
 import {readInstamartProducts, type GroceryChoice} from './swiggy-read'
 import {commerceHandoffUrl} from './evidence'
 import {readCommerceTask, selectCommerceTaskAddress, saveCommerceCatalogue, saveCommerceReadBlocker, commerceTaskLink, type CommerceTask} from './task'
-import {prepareInstamartCart, readInstamartCheckoutReview} from './instamart-cart'
+import {prepareInstamartCart, readInstamartCheckoutReview, readInstamartOrderReceipt} from './instamart-cart'
 import {withSwiggyAttribution} from './swiggy-attribution'
 
 // Chat entry point for Swiggy Instamart through the user's own official Swiggy MCP connection.
@@ -57,6 +57,8 @@ const connectLink = () => commerceOrigin() + '/dashboard/commerce'
 const rupees = (paise: number | null) => paise === null ? 'price shown in the Swiggy app' : '₹' + (paise % 100 ? (paise / 100).toFixed(2) : String(paise / 100))
 
 export async function tryInstamartChat(params: {telegramId: number | string; text: string; surface?: string}): Promise<InstamartChatResult | null> {
+  const order = /^check instamart order ([a-z0-9_-]{1,64})$/i.exec(params.text.trim())
+  if (order) return reviewInstamartOrder(String(params.telegramId), order[1])
   const review = /^review instamart checkout ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(params.text.trim())
   if (review) return reviewInstamartCheckout(String(params.telegramId), review[1].toLowerCase())
   const subject = parseInstamartOrderRequest(params.text)
@@ -65,6 +67,28 @@ export async function tryInstamartChat(params: {telegramId: number | string; tex
   const owner = String(params.telegramId)
   if (!owner) return null
   return subject ? startInstamartOrder(owner, subject, params.text, params.surface || 'whatsapp') : bindInstamartPick(owner, pick!)
+}
+
+async function reviewInstamartOrder(owner: string, orderId: string): Promise<InstamartChatResult> {
+  const unavailable = () => result('I couldn’t verify that order in the 20 most recent records. Check the exact order ID in the Swiggy app.', 'blocked')
+  if (!commerceEnabled('swiggy')) return unavailable()
+  try {
+    const token = await readStoredCommerceConnection(owner, 'swiggy')
+    if (!token || token.expiresAt <= Date.now() + 60_000) return unavailable()
+    const authorized = async () => {
+      if (!commerceEnabled('swiggy')) return false
+      const current = await readStoredCommerceConnection(owner, 'swiggy')
+      return current?.accessToken === token.accessToken && current.expiresAt > Date.now() + 30_000
+    }
+    const { withCheckoutReview } = await import('./governed-checkout-review')
+    const receipt = await withCheckoutReview(owner, token.accessToken, authorized, request =>
+      readInstamartOrderReceipt(orderId, new CommerceMcpClient('swiggy', 'grocery', token.accessToken, request)), 'order')
+    if (!receipt || !await authorized()) return unavailable()
+    const lines = ['Instamart order ' + orderId, 'Order status: ' + receipt.orderStatus,
+      receipt.paymentStatus ? 'Payment status: ' + receipt.paymentStatus : 'Swiggy did not provide a payment status.',
+      ...(receipt.refundStatus ? ['Refund status: ' + receipt.refundStatus] : [])]
+    return result(withSwiggyAttribution(lines.join('\n'), 'instamart'), 'completed')
+  } catch { return unavailable() }
 }
 
 async function reviewInstamartCheckout(owner: string, runId: string): Promise<InstamartChatResult> {

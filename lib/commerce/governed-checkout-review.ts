@@ -4,9 +4,10 @@ import { openPersonalGovernedRuntimeForOwner } from '@/lib/agent/governed-runtim
 import { COMMERCE_PROVIDERS } from './providers'
 
 const endpoint = COMMERCE_PROVIDERS.swiggy.servers.grocery
+type ReviewKind = 'cart' | 'order'
 const empty = (value: unknown): boolean => !!value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0
 
-export function checkoutReviewRequest(input: RequestInfo | URL, init: RequestInit | undefined, token: string): boolean {
+export function checkoutReviewRequest(input: RequestInfo | URL, init: RequestInit | undefined, token: string, kind: ReviewKind = 'cart'): boolean {
   if (input !== endpoint || init?.method !== 'POST' || init.redirect !== 'error' ||
     typeof init.body !== 'string' || init.body.length > 1600) return false
   try {
@@ -19,11 +20,16 @@ export function checkoutReviewRequest(input: RequestInfo | URL, init: RequestIni
       return payload.params?.protocolVersion === '2025-06-18' && empty(payload.params.capabilities) &&
         payload.params.clientInfo?.name === 'AskGogo' && payload.params.clientInfo.version === '1.0.0'
     }
-    return payload.method === 'tools/call' && ['get_cart', 'get_payment_options'].includes(payload.params?.name) && empty(payload.params?.arguments)
+    if (payload.method !== 'tools/call') return false
+    const args = payload.params?.arguments
+    if (kind === 'order') {
+      return payload.params?.name === 'get_orders' && args && Object.keys(args).length === 1 && args.count === 20
+    }
+    return ['get_cart', 'get_payment_options'].includes(payload.params?.name) && empty(args)
   } catch { return false }
 }
 
-export async function withCheckoutReview<T>(owner: string, token: string, authorize: () => Promise<boolean>, work: (request: typeof fetch) => Promise<T>): Promise<T> {
+export async function withCheckoutReview<T>(owner: string, token: string, authorize: () => Promise<boolean>, work: (request: typeof fetch) => Promise<T>, kind: ReviewKind = 'cart'): Promise<T> {
   const initial = selectedModelOwner(owner)
   if (initial.kind === 'invalid') throw Error('checkout_review_unavailable')
   return withGovernedForeground(async () => {
@@ -37,9 +43,9 @@ export async function withCheckoutReview<T>(owner: string, token: string, author
     const runtime = initial.kind === 'governed' ? active?.runtime ?? await foregroundRuntime(owner, () => openPersonalGovernedRuntimeForOwner(owner)) : null
     if (initial.kind === 'governed' && !runtime) throw Error('checkout_review_unavailable')
     return work(async (input, init) => {
-      if (!checkoutReviewRequest(input, init, token) || !await authorized()) throw Error('checkout_review_request_denied')
+      if (!checkoutReviewRequest(input, init, token, kind) || !await authorized()) throw Error('checkout_review_request_denied')
       if (!runtime) return fetch(input, init)
-      const result = await runtime.boundedConnector('swiggy.instamart.checkout.read', endpoint, 'POST', authorized, () => fetch(input, init), inTime)
+      const result = await runtime.boundedConnector(kind === 'order' ? 'swiggy.instamart.order.read' : 'swiggy.instamart.checkout.read', endpoint, 'POST', authorized, () => fetch(input, init), inTime)
       if (result.state !== 'completed') throw Error('checkout_review_unavailable')
       return result.value
     })

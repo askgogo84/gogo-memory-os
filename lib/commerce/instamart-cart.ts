@@ -115,3 +115,17 @@ export async function readInstamartCheckoutReview(task: CommerceTask, token: str
   if (!choices.length) throw Error('checkout_methods_unverified')
   return {payablePaise: receipt.payablePaise as number, choices}
 }
+
+
+export async function readInstamartOrderReceipt(orderId: string, client: Pick<Client, 'readTool'>) {
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(orderId)) throw Error('invalid_order_id')
+  const payload = await client.readTool('get_orders', { count: 20 })
+  if (!Array.isArray(payload?.orders) || payload.orders.length > 20) throw Error('order_history_unverified')
+  const matches = payload.orders.filter((row: any) => row?.orderId === orderId)
+  if (matches.length !== 1) return null
+  const providerStatus = (value: unknown) =>
+    typeof value === 'string' && /^[a-zA-Z0-9_-][a-zA-Z0-9 _-]{0,47}$/.test(value) ? value : null
+  const orderStatus = providerStatus(matches[0].currentStatus) || providerStatus(matches[0].status)
+  if (!orderStatus) return null
+  return { orderStatus, paymentStatus: providerStatus(matches[0].paymentStatus), refundStatus: providerStatus(matches[0].refundStatus) }
+}

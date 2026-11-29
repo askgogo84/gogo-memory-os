@@ -151,3 +151,27 @@ assert.equal(checkoutReviewRequest(providers.COMMERCE_PROVIDERS.swiggy.servers.g
 assert.equal(checkoutReviewRequest(providers.COMMERCE_PROVIDERS.swiggy.servers.grocery,wire('checkout'),'fixture-token'),false)
 assert.equal(checkoutReviewRequest(providers.COMMERCE_PROVIDERS.swiggy.servers.food,wire('get_cart'),'fixture-token'),false)
 console.log('Instamart payment method and exact cart review fixtures passed without an order or payment write')
+
+
+const orderWire=wire('get_orders')
+const orderEnvelope=JSON.parse(orderWire.body)
+orderEnvelope.params.arguments={count:20}
+orderWire.body=JSON.stringify(orderEnvelope)
+const groceryEndpoint=providers.COMMERCE_PROVIDERS.swiggy.servers.grocery
+assert.equal(checkoutReviewRequest(groceryEndpoint,orderWire,'fixture-token','order'),true)
+assert.equal(checkoutReviewRequest(groceryEndpoint,orderWire,'fixture-token'),false)
+assert.equal(checkoutReviewRequest(groceryEndpoint,wire('confirm_order'),'fixture-token','order'),false)
+assert.equal(checkoutReviewRequest(groceryEndpoint,wire('check_payment_status'),'fixture-token','order'),false)
+const order={orderId:'1A',currentStatus:'DELIVERED',paymentStatus:'PAID',refundStatus:'NOT_REQUESTED',
+  deliveryAddress:{addressLine:'Private address'},items:[{name:'Private items'}]}
+const orderClient=(orders:any[])=>({readTool:async(name:string,args:any)=>{
+  assert.equal(name,'get_orders')
+  assert.deepEqual(JSON.parse(JSON.stringify(args)),{count:20})
+  return {orders}
+}})
+assert.deepEqual(JSON.parse(JSON.stringify(await executor.readInstamartOrderReceipt('1A',orderClient([order])))),
+  {orderStatus:'DELIVERED',paymentStatus:'PAID',refundStatus:'NOT_REQUESTED'})
+assert.equal(await executor.readInstamartOrderReceipt('1a',orderClient([order])),null)
+assert.equal(await executor.readInstamartOrderReceipt('1A',orderClient([order,order])),null)
+assert.equal((await executor.readInstamartOrderReceipt('1A',orderClient([{...order,paymentStatus:undefined}]))).paymentStatus,null)
+console.log('Instamart order reconciliation uses exact provider ID and explicit payment/refund fields without calls that can finalize an order')
