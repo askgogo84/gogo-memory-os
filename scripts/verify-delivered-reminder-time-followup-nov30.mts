@@ -79,6 +79,10 @@ await request({replyToSid:sid});assert.equal(changed,1,'replay cannot rearm twic
 reset();events=[{...event,start:{dateTime:'2026-12-01T04:00:00Z'},end:{dateTime:'2026-12-01T04:45:00Z'},reminders:{useDefault:false,overrides:[{method:'popup',minutes:60}]}}]
 assert.match(await request(),/8:30 am/);assert.equal(current().remind_at,'2026-12-01T03:00:00.000Z')
 
+reset();current().message='Dev Starbucks — starts 30 Nov 2026, 9:30 am\nhttps://meet.google.com/abc-defg-hij'
+assert.match(await request(),/8:30 am/)
+assert.equal(current().message,'Dev Starbucks — starts 01 Dec 2026, 9:30 am\nhttps://meet.google.com/abc-defg-hij')
+
 for(const candidates of [[],[{...event,location:'Elsewhere'}],[event,{...event,summary:'Dev coffee'}]]){
   reset();events=candidates
   assert.match(await request(),/How long before the meeting/)

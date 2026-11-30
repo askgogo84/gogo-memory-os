@@ -94,19 +94,21 @@ export async function tryDeliveredReminderReschedule(p: {actor:AgentActor;phone:
     if(!target) return 'Please give one future time that is valid in your timezone.'
     const oldName=String(source.message||'').trim()
     if(!oldName) return CLARIFY
-    const title=oldName.replace(/\s+/g,' ').slice(0,220)
+    const embedded=oldName.match(/^([^\n]+?) — starts [^\n]+/i)
+    const title=(embedded?.[1]||oldName).replace(/\s+/g,' ').slice(0,220)
     const meeting=oldName.match(/^(?:meet|meeting(?:\s+with)?|catch\s+up\s+with)\s+(.+?)(?:\s+(?:about|regarding|to\s+discuss)\b|[\n(]|$)/i)
-    const explicitMeetingClock=clock[1].toLowerCase().endsWith('ed')&&!clock[2]&&Boolean(meeting||/ — starts /i.test(oldName))
+    const explicitMeetingClock=clock[1].toLowerCase().endsWith('ed')&&!clock[2]&&Boolean(meeting||embedded)
     let due=target
     if(explicitMeetingClock){
-      const identity=oldName.match(/^(.+?) — starts /)?.[1]||meeting?.[1]
+      const identity=embedded?.[1]||meeting?.[1]
       const anchors=[...new Set(words(identity).filter(word=>word.length>=3&&!['the','with','meet','meeting'].includes(word)))].slice(0,8)
       const lead=await calendarMeetingLead(owner,anchors,oldAlert,target)
       if(lead===null) return `I found your reminder “${title}”. How long before the meeting should I remind you? To set an exact alert time, reply to the reminder with “Move this reminder to tomorrow at 8:30 am”.`
       due=target-lead
       if(due<=now) return 'That alert time has already passed. Please give a new reminder time.'
     }
-    const result=await moveDeliveredReminder(p.actor,{reminderId:String(source.id),title:source.message,oldTime:source.remind_at,newTime:new Date(due).toISOString(),timezone,
+    const replacementMessage=explicitMeetingClock&&embedded?source.message.replace(/^(\s*[^\n]+? — starts )[^\n]+/i,(_line:string,prefix:string)=>prefix+formatInTimezone(new Date(target),timezone)):undefined
+    const result=await moveDeliveredReminder(p.actor,{reminderId:String(source.id),title:source.message,oldTime:source.remind_at,newTime:new Date(due).toISOString(),timezone,...(replacementMessage?{replacementMessage}:{}),
       delivery:{providerSid:source.twilio_sid,sentAt:source.sent_at,recipient:source.whatsapp_to,chatId:source.chat_id,status:source.status??null}},text,'whatsapp')
     if(explicitMeetingClock&&result.status==='completed') return `Got it. I’ll remind you ${formatInTimezone(new Date(due),timezone)} for “${title}”. The meeting time you gave is ${formatInTimezone(new Date(target),timezone)}.`
     return result.text

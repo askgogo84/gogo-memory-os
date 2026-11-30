@@ -8,7 +8,7 @@ import { rememberTypedObjects } from './typed-object-context'
 import type { AgentActor } from './actor'
 
 type DeliveredReminderVersion={providerSid:string;sentAt:string;recipient:string;chatId:string|number;status:string|null}
-type ReminderUpdate={reminderId:string;title:string;oldTime:string;newTime:string;timezone:string;delivery?:DeliveredReminderVersion}
+type ReminderUpdate={reminderId:string;title:string;oldTime:string;newTime:string;timezone:string;delivery?:DeliveredReminderVersion;replacementMessage?:string}
 const binding=(runId:string,draft:ReminderUpdate)=>({missionId:runId,stepId:'update',capability:'reminders',actionType:'reminder_change',target:`reminder:${draft.reminderId}`,payload:draft})
 const reply=(text:string,status:string,runId='')=>({text,status,runId,capability:'reminders' as const,risk:'low' as const,handledBy:'reminder-update'})
 export async function pendingReminderUpdate(actor:AgentActor,reminderId:string){
@@ -42,14 +42,15 @@ async function applyReminderUpdate(actor:AgentActor,draft:ReminderUpdate){
   // reminder_delivery_compat resets the old attempt on sent:true -> false.
   // Keeping the original row and fencing the delivery version prevent a replay
   // or a late provider receipt from scheduling another reminder.
-  const change=supabaseAdmin.from('reminders').update({remind_at:draft.newTime,sent:false,fail_attempts:0,last_failed_at:null})
+  const change=supabaseAdmin.from('reminders').update({remind_at:draft.newTime,sent:false,fail_attempts:0,last_failed_at:null,
+    ...(draft.replacementMessage?{message:draft.replacementMessage}:{})})
     .eq('id',draft.reminderId).eq('telegram_id',actor.legacyTelegramId).eq('chat_id',delivery.chatId).eq('whatsapp_to',delivery.recipient)
     .eq('message',draft.title).eq('timezone',draft.timezone).eq('remind_at',draft.oldTime).eq('sent',true)
     .eq('sent_at',delivery.sentAt).eq('twilio_sid',delivery.providerSid).in('delivery_state',['delivered','read'])
     .eq('is_recurring',false).is('recurring_pattern',null).is('next_occurrence_id',null).is('recurrence_parent_id',null)
   const {data,error}=await (delivery.status===null?change.is('status',null):change.eq('status',delivery.status))
-    .select('id,remind_at,sent,delivery_state,sent_at,twilio_sid,claim_token,send_started_at').maybeSingle()
-  if(data&&(data.sent!==false||data.delivery_state!=='pending'||data.sent_at||data.twilio_sid||data.claim_token||data.send_started_at)){
+    .select('id,remind_at,message,sent,delivery_state,sent_at,twilio_sid,claim_token,send_started_at').maybeSingle()
+  if(data&&(data.sent!==false||data.delivery_state!=='pending'||data.sent_at||data.twilio_sid||data.claim_token||data.send_started_at||data.message!==(draft.replacementMessage||draft.title))){
     return {data:null,error:new Error('reminder_delivery_reset_unverified')}
   }
   return {data,error}
@@ -64,7 +65,7 @@ export async function moveDeliveredReminder(actor:AgentActor,draft:ReminderUpdat
   if(prior)return prior
   const {data,error}=await applyReminderUpdate(actor,draft)
   if(error||!data||data.id!==draft.reminderId||Date.parse(data.remind_at)!==Date.parse(draft.newTime))return reply('I could not verify the move. Check your reminders before trying again.','paused')
-  await rememberTypedObjects(actor.legacyTelegramId,'reminders',[{id:draft.reminderId,title:draft.title}]).catch(()=>{})
+  await rememberTypedObjects(actor.legacyTelegramId,'reminders',[{id:draft.reminderId,title:draft.replacementMessage||draft.title}]).catch(()=>{})
   const when=new Intl.DateTimeFormat('en-IN',{timeZone:draft.timezone,weekday:'short',day:'numeric',month:'short',hour:'numeric',minute:'2-digit',hour12:true}).format(new Date(draft.newTime))
   return reply(`Moved your reminder “${draft.title.replace(/\s+/g,' ').slice(0,220)}” to ${when} (${draft.timezone}).`,'completed')
 }
@@ -97,6 +98,7 @@ export async function executeApprovedReminderUpdate({actor,runId}:{actor:AgentAc
   await recordDecisionLearning({actor,text:run.metadata_json.learning_text,domain:'reminders',handler:'reminder-update',decisionId:runId,outcome:verified?'verified_success':unchanged?'failed':'unknown',verified,objectKind:'reminder',objectRef:draft.reminderId,readEvidence:verified?{verified:true,source:'canonical_reminders',kind:'canonical_state',objectKind:'reminder',objectRef:draft.reminderId}:undefined}).catch(()=>{})
   if(unchanged)return reply('The reminder changed after the preview. Nothing was updated. Ask again to review and approve its current time.','failed',runId)
   if(!verified)return reply('I could not verify the reminder update. Its outcome is unknown and it will not be retried automatically.','outcome_unknown',runId)
-  await rememberTypedObjects(actor.legacyTelegramId,'reminders',[{id:draft.reminderId,title:draft.title}]).catch(()=>{})
-  return reply(`Reminder updated: ${draft.title}. New time: ${new Intl.DateTimeFormat('en-IN',{timeZone:draft.timezone,dateStyle:'medium',timeStyle:'short'}).format(new Date(draft.newTime))}.`,'completed',runId)
+  const updatedTitle=draft.replacementMessage||draft.title
+  await rememberTypedObjects(actor.legacyTelegramId,'reminders',[{id:draft.reminderId,title:updatedTitle}]).catch(()=>{})
+  return reply(`Reminder updated: ${updatedTitle}. New time: ${new Intl.DateTimeFormat('en-IN',{timeZone:draft.timezone,dateStyle:'medium',timeStyle:'short'}).format(new Date(draft.newTime))}.`,'completed',runId)
 }
