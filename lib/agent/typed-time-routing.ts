@@ -75,6 +75,49 @@ async function approvalTurn(actor:AgentActor,text:string){
   return planType==='calendar_update'?executeApprovedCalendarUpdate({actor,runId:pending.run_id}):executeApprovedReminderUpdate({actor,runId:pending.run_id})
 }
 
+async function stageSecondaryCalendarChange(p:{actor:AgentActor;text:string;surface:string},text:string){
+  const [command,rawAccount,...extra]=text.split('|').map(part=>part.trim())
+  const account=rawAccount.toLowerCase()
+  const {exactCalendarAccount}=await import('./governed-calendar-create')
+  const move=/^(?:move|reschedule)\s+(.{1,200}?)\s+to\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)(?:\s+(today|tomorrow))?$/i.exec(command)
+  const deletion=/^delete calendar event (.{1,200})$/i.exec(command)
+  const calendarReply=(message:string)=>response(message,'paused','calendar')
+  if(extra.length||account.length>254||!exactCalendarAccount.test(account)||(!move&&!deletion)){
+    return calendarReply('Use “move TITLE to 4 pm tomorrow | ACCOUNT_EMAIL” or “delete calendar event TITLE | ACCOUNT_EMAIL”. Use the exact event title.')
+  }
+  if(!governedCalendarSelected(p.actor))return calendarReply('This account cannot stage changes on a secondary Calendar.')
+  const sentinel=evaluateAgentSentinel({capability:'calendar',mode:'read',risk:'low',irreversible:false,approved:false,instruction:p.text,actionCount:1})
+  if(!sentinel.allowed)return calendarReply('This Calendar request was blocked by the execution policy.')
+  try{
+    const {readCalendarIdentity}=await import('./calendar-update')
+    const {fetchPrimaryCalendarEventsPage}=await import('@/lib/google-calendar')
+    const access=await calendarAccessForUpdate(p.actor,true,account)
+    if(!access.credentialKey||await readCalendarIdentity(access.token,String(p.actor.legacyTelegramId))!==account){
+      return calendarReply('I could not verify the connected Calendar account.')
+    }
+    const now=Date.now()
+    const page=await fetchPrimaryCalendarEventsPage(access.token,new Date(now-86400000).toISOString(),new Date(now+31*86400000).toISOString(),'TYPED_CALENDAR_READ_FAILED',100)
+    if(page.hasMore)return calendarReply('The Calendar returned more than 100 events in the search window. I cannot confirm a unique match.')
+    const title=(value:string)=>value.normalize('NFKC').trim().toLowerCase()
+    const target=title((deletion||move)![1])
+    const matches=page.events.filter(event=>typeof event.summary==='string'&&title(event.summary)===target)
+    if(matches.length!==1)return calendarReply('I need one exact title match on that Calendar between yesterday and 31 days from now.')
+    const event=matches[0]
+    if(!event.id||!event.etag||!event.start?.dateTime||!event.end?.dateTime){
+      return calendarReply('I need a timed Calendar event with a current Google event version.')
+    }
+    const timezone=normalizeTimezone(page.timezone||access.timezone)
+    const times=move?movedTime(move[2].trim(),event.start.dateTime,event.end.dateTime,timezone,move[3]?.toLowerCase()||null):{startIso:event.start.dateTime,endIso:event.end.dateTime}
+    if(!times)return calendarReply('Please give a valid new time for that Calendar event.')
+    return await stageCalendarUpdate(p.actor,{
+      ...(deletion?{operation:'delete' as const}:{}),eventId:event.id,title:event.summary,etag:event.etag,
+      oldStart:event.start.dateTime,oldEnd:event.end.dateTime,timezone,secondaryCalendar:account,...times,
+    },p.text,p.surface,access.credentialKey)
+  }catch{
+    return calendarReply('I could not stage an approval. Check that the Calendar is connected and writable, and that the event is owned by that account, has no guests and does not repeat.')
+  }
+}
+
 export async function tryTypedTimeRouting(p:{actor:AgentActor;text:string;surface:string;messageId?:string|null}){
   const original=p.text
   // A real explicit correction is bound to the previous identified production decision.
@@ -87,6 +130,9 @@ export async function tryTypedTimeRouting(p:{actor:AgentActor;text:string;surfac
       const {stageCalendarCreation}=await import('./calendar-update')
       return await stageCalendarCreation(p.actor,request,original,p.surface)
     }catch{return response('I could not prepare an exact Calendar approval. Check the Calendar connection and write permission.','paused','calendar')}
+  }
+  if(text.includes('|')&&/^(?:move|reschedule|delete calendar event)\b/i.test(text)){
+    return stageSecondaryCalendarChange(p,text)
   }
   const request=parseTypedTimeRequest(text)
   const deletion=/^delete calendar event (.{1,200})$/i.exec(text)?.[1]?.trim()

@@ -399,6 +399,7 @@ await assert.rejects(()=>governedGoogleFetch('google.calendar.move',moveUrl,move
 let moveAllowed=true,moveDispatches=0
 const moveDeps={...connectorDeps,fetcher:async()=>{moveDispatches++;return new Response(JSON.stringify({id:'fixture-event',status:'confirmed'}))}}
 const moveAuthority={actorId:'fixture-user-uuid',credentialKey:fingerprint('refresh-fixture'),expectedUrl:moveUrl,expectedBody:moveBody,expectedEtag:'"fixture-etag"',authorize:async()=>moveAllowed}
+await assert.rejects(()=>governedApprovedCalendarMoveFetch(moveUrl,moveInit,'101',{...moveAuthority,secondaryCalendar:'WORK@example.test'},moveDeps),/exact_calendar_approval_required/)
 await assert.rejects(()=>governedApprovedCalendarMoveFetch(moveUrl,{...moveInit,headers:{...moveInit.headers,'If-Match':'"different"'}},'101',moveAuthority,moveDeps),/exact_calendar_approval_required/)
 moveAllowed=false
 await assert.rejects(()=>governedApprovedCalendarMoveFetch(moveUrl,moveInit,'101',moveAuthority,moveDeps),/not_authorized/)
@@ -777,7 +778,7 @@ assert.equal(await isDeletablePrimaryEvent(personalEvent),true)
 assert.equal(await isDeletablePrimaryEvent({...personalEvent,recurringEventId:'parent'}),false)
 assert.equal(await isDeletablePrimaryEvent({...personalEvent,attendees:[{email:'guest@example.test'}]}),false)
 assert.equal(await isDeletablePrimaryEvent({...personalEvent,organizer:{self:false}}),false)
-console.log('Calendar deletion is primary-account-only with version binding, one exact delete request, and no guest notifications')
+console.log('Calendar deletion uses a version-bound conditional request with no guest notifications')
 
 
 const twilioContentSid='HX'+'0'.repeat(32)
@@ -857,3 +858,45 @@ assert.equal(await secondaryCalendarSnapshot('101','fixture-user','primary-owned
 secondaryToken='changed'
 assert.equal(await secondaryCalendarSnapshot('101','fixture-user','secondary-owned','work@example.test'),null)
 console.log('Secondary Calendar creation requires the exact owner, extra account, provider ID and unchanged credential')
+
+let scopedPage={events:[{id:'shared-id',summary:'The Work Review',etag:'"work-v1"',start:{dateTime:'2026-12-01T10:00:00Z'},end:{dateTime:'2026-12-01T11:00:00Z'}}],hasMore:false,timezone:'UTC'}
+let scopedIdentity='work@example.test'
+const stagedScopedDrafts:any[]=[]
+const {stageSecondaryCalendarChange}=isolateSourceFunctions('lib/agent/typed-time-routing.ts',['stageSecondaryCalendarChange'],{
+  require:(path:string)=>{
+    if(path==='./governed-calendar-create')return {exactCalendarAccount:/^[^\s@]+@[^\s@]+\.[^\s@]+$/}
+    if(path==='./calendar-update')return {readCalendarIdentity:async()=>scopedIdentity}
+    if(path==='@/lib/google-calendar')return {fetchPrimaryCalendarEventsPage:async(token:string)=>{assert.equal(token,'work-access');return scopedPage}}
+    throw Error('unexpected import '+path)
+  },
+  response:(text:string,status:string)=>({text,status}),
+  governedCalendarSelected:()=>true,
+  evaluateAgentSentinel:()=>({allowed:true}),
+  normalizeTimezone:(zone:string)=>zone,
+  movedTime:()=>({startIso:'2026-12-01T16:00:00Z',endIso:'2026-12-01T17:00:00Z'}),
+  calendarAccessForUpdate:async(actor:unknown,readOnly:boolean,account:string)=>{
+    assert.equal(actor,calendarActor);assert.equal(readOnly,true);assert.equal(account,'work@example.test')
+    return {token:'work-access',credentialKey:'work-credential',timezone:'Asia/Kolkata'}
+  },
+  stageCalendarUpdate:async(_actor:unknown,draft:unknown,_text:string,_surface:string,sourceCredential:string)=>{
+    assert.equal(sourceCredential,'work-credential')
+    stagedScopedDrafts.push(draft)
+    return {status:'waiting_approval'}
+  },
+})
+const scopedRequest=(text:string)=>stageSecondaryCalendarChange({actor:calendarActor,text,surface:'web'},text)
+assert.equal((await scopedRequest('Move The Work Review to 4 pm | WORK@example.test')).status,'waiting_approval')
+assert.equal(stagedScopedDrafts[0].secondaryCalendar,'work@example.test')
+assert.equal(stagedScopedDrafts[0].etag,'"work-v1"')
+assert.equal(stagedScopedDrafts[0].timezone,'UTC')
+assert.equal((await scopedRequest('Delete calendar event The Work Review | work@example.test')).status,'waiting_approval')
+assert.equal(stagedScopedDrafts[1].operation,'delete')
+scopedPage.hasMore=true
+assert.equal((await scopedRequest('Delete calendar event The Work Review | work@example.test')).status,'paused')
+scopedPage.hasMore=false
+scopedPage.events.push({...scopedPage.events[0],id:'duplicate-id'})
+assert.equal((await scopedRequest('Move The Work Review to 4 pm | work@example.test')).status,'paused')
+scopedIdentity='other@example.test'
+assert.equal((await scopedRequest('Move The Work Review to 4 pm | work@example.test')).status,'paused')
+assert.equal(stagedScopedDrafts.length,2)
+console.log('Secondary Calendar move and delete route only an exact event from the named account into approval')

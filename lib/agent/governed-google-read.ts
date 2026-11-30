@@ -61,9 +61,9 @@ async function permission(owner:string,op:GoogleOperation):Promise<boolean>{
   return await permitted('files')||await permitted('contacts')||(await gmailConsentState(owner))==='on'&&await permitted('email')
 }
 type SendAuthority={actorId:string;senderAccount:string;expectedBody:string;authorize:()=>Promise<boolean>}
-type MoveAuthority={actorId:string;credentialKey:string;expectedUrl:string;expectedBody:string;expectedEtag:string;authorize:()=>Promise<boolean>}
-type BookingAuthority=Omit<MoveAuthority,'expectedEtag'>
+type BookingAuthority={actorId:string;credentialKey:string;expectedUrl:string;expectedBody:string;authorize:()=>Promise<boolean>}
 type CreateAuthority=BookingAuthority&{secondaryCalendar?:string}
+type MoveAuthority=CreateAuthority&{expectedEtag:string}
 type DeleteAuthority=Omit<MoveAuthority,'expectedBody'>
 type WriteAuthority=({kind:'gmail'}&SendAuthority)|({kind:'calendar'}&MoveAuthority)|({kind:'calendar_booking'}&BookingAuthority)|({kind:'calendar_create'}&CreateAuthority)|({kind:'calendar_delete';expectedBody:undefined}&DeleteAuthority)
 async function calendarMutationSnapshot(owner:string,actorId:string,credentialKey:string,secondaryCalendar?:string):Promise<CredentialSnapshot|null>{
@@ -102,6 +102,7 @@ export async function governedApprovedGmailFetch(url:string,init:RequestInit,own
 }
 export async function governedApprovedCalendarMoveFetch(url:string,init:RequestInit,owner:string,authority:MoveAuthority,deps?:Deps):Promise<Response>{
   if(!authority?.actorId||!(/^[a-f0-9]{64}$/).test(authority.credentialKey)||url!==authority.expectedUrl||init.body!==authority.expectedBody||new Headers(init.headers).get('if-match')!==authority.expectedEtag||typeof authority.authorize!=='function')throw new GovernedModelError('exact_calendar_approval_required')
+  validateSecondaryCalendar(authority.secondaryCalendar)
   return governedGoogleRequest('google.calendar.move',url,init,owner,deps,{...authority,kind:'calendar'})
 }
 export async function governedApprovedBookingCalendarFetch(url:string,init:RequestInit,owner:string,authority:BookingAuthority,deps?:Deps):Promise<Response>{
@@ -110,13 +111,17 @@ export async function governedApprovedBookingCalendarFetch(url:string,init:Reque
 }
 export async function governedApprovedCalendarCreateFetch(url:string,init:RequestInit,owner:string,authority:CreateAuthority,deps?:Deps):Promise<Response>{
   if(!authority?.actorId||!/^[a-f0-9]{64}$/.test(authority.credentialKey)||url!==authority.expectedUrl||init.body!==authority.expectedBody||typeof authority.authorize!=='function')throw new GovernedModelError('exact_calendar_approval_required')
-  if(authority.secondaryCalendar&&(!exactCalendarAccount.test(authority.secondaryCalendar)||authority.secondaryCalendar!==authority.secondaryCalendar.toLowerCase()))throw new GovernedModelError('exact_calendar_approval_required')
+  validateSecondaryCalendar(authority.secondaryCalendar)
   return governedGoogleRequest('google.calendar.create',url,init,owner,deps,{...authority,kind:'calendar_create'})
 }
 export async function governedApprovedCalendarDeleteFetch(url:string,init:RequestInit,owner:string,authority:DeleteAuthority,deps?:Deps):Promise<Response>{
   if(!authority?.actorId||!/^[a-f0-9]{64}$/.test(authority.credentialKey)||url!==authority.expectedUrl||
     init.body!==undefined||new Headers(init.headers).get('if-match')!==authority.expectedEtag||typeof authority.authorize!=='function')throw new GovernedModelError('exact_calendar_approval_required')
+  validateSecondaryCalendar(authority.secondaryCalendar)
   return governedGoogleRequest('google.calendar.delete',url,init,owner,deps,{...authority,kind:'calendar_delete',expectedBody:undefined})
+}
+function validateSecondaryCalendar(account:string|undefined){
+  if(account!==undefined&&(typeof account!=='string'||account.length>254||!exactCalendarAccount.test(account)||account!==account.toLowerCase()))throw new GovernedModelError('exact_calendar_approval_required')
 }
 async function governedGoogleRequest(operation:GoogleOperation,url:string,init:RequestInit={},explicit?:string|number,deps?:Deps,write?:WriteAuthority):Promise<Response>{
   const select=()=>deps?deps.selection():selectedModelOwner(explicit)
@@ -144,7 +149,7 @@ async function governedGoogleRequest(operation:GoogleOperation,url:string,init:R
     if(write&&(pinned.body!==write.expectedBody||await write.authorize()!==true||write.kind==='gmail'&&operation!=='google.gmail.send'||write.kind==='calendar'&&(operation!=='google.calendar.move'||request.url!==write.expectedUrl||new Headers(pinned.headers).get('if-match')!==write.expectedEtag)||write.kind==='calendar_delete'&&(operation!=='google.calendar.delete'||request.url!==write.expectedUrl||new Headers(pinned.headers).get('if-match')!==write.expectedEtag)||write.kind==='calendar_booking'&&(operation!=='google.calendar.booking.create'||request.url!==write.expectedUrl)||write.kind==='calendar_create'&&(operation!=='google.calendar.create'||request.url!==write.expectedUrl)))return false
     if(parent&&await parent.authorize()!==true)return false
     if(!(await (deps?.permission||permission)(owner,operation)))return false
-    const current=deps?await deps.snapshot(owner,which):write?.kind==='gmail'?await primarySendSnapshot(owner,write.actorId,write.senderAccount):write?await calendarMutationSnapshot(owner,write.actorId,write.credentialKey,write.kind==='calendar_create'?write.secondaryCalendar:undefined):await readCredentialSnapshot(owner,which)
+    const current=deps?await deps.snapshot(owner,which):write?.kind==='gmail'?await primarySendSnapshot(owner,write.actorId,write.senderAccount):write?await calendarMutationSnapshot(owner,write.actorId,write.credentialKey,write.kind==='calendar_booking'?undefined:write.secondaryCalendar):await readCredentialSnapshot(owner,which)
     return !!current&&credentialAuthorized(request,owner,current,minted.get(runtime)?.get(hash(request.credential)),now())&&(!parent||await parent.authorize()===true)&&(!write||await write.authorize()===true)&&stillGoverned()
   }
   const inTime=()=>now()<deadline&&!pinned.signal?.aborted&&(parent?parent.inTime():foreground?foregroundInTime(owner):!!deps)
