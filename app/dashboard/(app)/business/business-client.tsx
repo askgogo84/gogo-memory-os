@@ -155,7 +155,7 @@ function WorkspaceAsk({ workspaceId, detail, canProposeSop }: { workspaceId: str
         : { body: requested }
       const res = await fetch(`/api/workspaces/${workspaceId}/ask`, { method: 'POST', credentials: 'same-origin', ...payload })
       const data = await res.json().catch(() => null)
-      if (!res.ok) { setError((data?.error === 'invalid_sop_upload' ? 'Choose a Word or text PDF file up to 256 KB and 2,000 characters. PDFs can have up to 3 pages.' : ERRORS[data?.error]) || 'Couldn’t verify the workspace request. Try again shortly.'); return }
+      if (!res.ok) { setError((data?.error === 'invalid_sop_upload' ? 'Choose a Word document, text PDF, or exported email with a plain-text body. Files can be up to 256 KB and contain up to 2,000 characters. PDFs can have up to 3 pages.' : ERRORS[data?.error]) || 'Couldn’t verify the workspace request. Try again shortly.'); return }
       if (typeof data?.answer !== 'string' || typeof data?.source?.label !== 'string') { setError('Couldn’t verify the workspace answer.'); return }
       setAnswer(data)
     } catch { setError('Couldn’t reach AskGogo. Check your connection.') } finally { setBusy(false) }
@@ -180,7 +180,7 @@ function WorkspaceAsk({ workspaceId, detail, canProposeSop }: { workspaceId: str
         const data = new FormData(e.currentTarget)
         void submit(async () => {
           const file = data.get('source')
-          if (file instanceof File && /\.(?:pdf|docx)$/i.test(file.name)) return data
+          if (file instanceof File && /\.(?:pdf|docx|eml)$/i.test(file.name)) return data
           if (!(file instanceof File) || !/\.txt$/i.test(file.name) || file.size === 0 || file.size > 8_000) return ''
           let content: string
           try { content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()).trim() } catch { return '' }
@@ -196,8 +196,8 @@ function WorkspaceAsk({ workspaceId, detail, canProposeSop }: { workspaceId: str
         <label className="grid gap-1 text-[14px]">Effective date
           <input className={field} name="effective" type="date" min="2000-01-01" max="9999-12-31" required disabled={busy} />
         </label>
-        <label className="grid gap-1 text-[14px]">SOP file (.txt, .docx or text PDF, up to 2,000 characters)
-          <input className={field + ' py-2'} name="source" type="file" accept=".txt,text/plain,.pdf,application/pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" required disabled={busy} />
+        <label className="grid gap-1 text-[14px]">SOP file (.txt, .docx, text PDF, or .eml with a plain-text body)
+          <input className={field + ' py-2'} name="source" type="file" accept=".txt,text/plain,.pdf,application/pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.eml,message/rfc822" required disabled={busy} />
         </label>
         <button type="submit" className={`${btn} justify-self-start bg-[#2fb8a6] text-[#04201c] disabled:opacity-50`} disabled={busy}>Submit proposal</button>
       </form>

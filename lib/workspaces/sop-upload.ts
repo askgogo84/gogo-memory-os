@@ -1,5 +1,6 @@
 import { Readable } from 'node:stream'
 import { extractServerlessPdfText } from '@/lib/services/pdf-js-serverless'
+import { readExportedMailPlainText } from '@/lib/email/mime'
 import { workspaceSopCommand } from './governed-sop'
 
 const maxFileBytes = 256 * 1024
@@ -75,19 +76,27 @@ export async function readWorkspaceSopUpload(request: Request) {
   const file = form.get('source')
   const slug = form.get('slug')
   const date = form.get('effective')
-  const extension = file && typeof file !== 'string' ? /\.(pdf|docx)$/i.exec(file.name)?.[1].toLowerCase() : null
+  const extension = file && typeof file !== 'string' ? /\.(pdf|docx|eml)$/i.exec(file.name)?.[1].toLowerCase() : null
   if ([...form].length !== 3 || !file || typeof file === 'string' || typeof slug !== 'string' ||
     typeof date !== 'string' || !/^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/.test(slug) ||
     !/^\d{4}-\d{2}-\d{2}$/.test(date) || !extension || !file.size || file.size > maxFileBytes) return null
   const payload = Buffer.from(await file.arrayBuffer())
-  const pdf = extension === 'pdf'
-  const signature = pdf ? '%PDF-' : 'PK\x03\x04'
-  if (payload.subarray(0, signature.length).toString('latin1') !== signature) return null
   let content: string
   try {
-    content = pdf ? await extractServerlessPdfText(payload, 2001, 3) : await readWordSopText(payload)
+    switch (extension) {
+      case 'pdf':
+        if (payload.subarray(0, 5).toString('latin1') !== '%PDF-') return null
+        content = await extractServerlessPdfText(payload, 2001, 3)
+        break
+      case 'docx':
+        if (payload.subarray(0, 4).toString('latin1') !== 'PK\x03\x04') return null
+        content = await readWordSopText(payload)
+        break
+      default:
+        content = readExportedMailPlainText(payload.toString('latin1'))
+    }
   } catch { return null }
-  if (!content || content.length > 2000) return null
+  if (!content || content.length > 2000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(content)) return null
   const filename = file.name.replace(/[^\p{L}\p{N}_. -]/gu, '_').slice(0, 120)
   const command = workspaceSopCommand('propose sop ' + slug + ' effective ' + date + ' source File ' + filename + ' | ' + content)
   return command?.action === 'propose' ? command : null

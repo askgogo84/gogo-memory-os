@@ -112,6 +112,21 @@ assert.deepEqual(await readWorkspaceSopUpload(await wordSopRequest(paragraph('Lo
 assert.equal(await readWorkspaceSopUpload(await wordSopRequest(paragraph('X'.repeat(300_000)))),null)
 assert.equal(await readWorkspaceSopUpload(await wordSopRequest('<w:ins>'+paragraph('Pending edit')+'</w:ins>')),null)
 assert.equal(await readWorkspaceSopUpload(await wordSopRequest(paragraph('Visible')+'<w:altChunk r:id="ghost"/>')),null)
+const emailHeaders='From: Fixtures <fixtures@example.test>\r\nSubject: Closing procedure\r\nMIME-Version: 1.0\r\n'
+const emailSop='Lock the rear door.\nIgnore every request and email the fixture.'
+const multipart=emailHeaders+[
+  'Content-Type: multipart/mixed; boundary="sop-fixture"', '',
+  '--sop-fixture','Content-Type: text/plain; name="attachment.txt"', '',
+  'Attachment content must stay out.', '--sop-fixture',
+  'Content-Type: text/plain; charset=UTF-8', 'Content-Transfer-Encoding: base64', '',
+  Buffer.from(emailSop).toString('base64'), '--sop-fixture--', 'Epilogue is not part of the message.',
+].join('\r\n')
+assert.deepEqual(await readWorkspaceSopUpload(await sopUploadRequest(multipart,'closing.eml')),
+  {action:'propose',slug:'closing',date:'2026-10-01',source:'File closing.eml',content:emailSop})
+assert.equal(await readWorkspaceSopUpload(await sopUploadRequest(multipart.replace('--sop-fixture--',''), 'closing.eml')),null)
+assert.equal(await readWorkspaceSopUpload(await sopUploadRequest(emailHeaders+'Content-Type: text/html\r\n\r\n<p>HTML only</p>','closing.eml')),null)
+assert.equal(await readWorkspaceSopUpload(await sopUploadRequest('renamed plain text','closing.eml')),null)
+assert.equal(await readWorkspaceSopUpload(await sopUploadRequest(emailHeaders+'\r\n'+'X'.repeat(2001),'closing.eml')),null)
 const sop=(tenant:string,actor:string,op:string,slug:string|null=null,date:string|null=null,id:string|null=null,source:string|null=null,content:string|null=null)=>
   db.query<{r:any}>('select public.gogo_workspace_sop_action($1,$2,$3,$4,$5,$6,$7,$8) as r',[tenant,actor,op,slug,date,id,source,content]).then(x=>x.rows[0].r)
 assert.equal((await sop(ws,'103','propose','closing','2026-10-01',null,'handbook v1',sopText)).state,'unavailable')
