@@ -24,6 +24,7 @@ const db={from(table:string){
   const q:any={
     select:()=>q,eq:(key:string,value:unknown)=>{filters.push(row=>row[key]===value);return q},is:(key:string,value:unknown)=>{filters.push(row=>row[key]===value);return q},
     in:(key:string,value:unknown[])=>{filters.push(row=>value.includes(row[key]));return q},gte:(key:string,value:string)=>{filters.push(row=>Date.parse(row[key])>=Date.parse(value));return q},
+    gt:(key:string,value:string)=>{filters.push(row=>Date.parse(row[key])>Date.parse(value));return q},
     order:()=>q,limit:(value:number)=>{limit=value;return q},maybeSingle:()=>{single=true;return q},single:()=>{single=true;return q},
     update:(value:any)=>{patch=value;return q},insert:(value:any)=>{insert=value;return q},
     then(resolve:any,reject:any){
@@ -101,6 +102,15 @@ assert.match(await request(),/Reply APPROVE or REJECT/);assert.equal(attempts,0)
 tables.agent_approvals[0].status='approved'
 assert.equal((await update.executeApprovedReminderUpdate({actor,runId:'agent_runs-1'})).status,'completed')
 assert.equal(current().remind_at,'2026-12-01T03:00:00.000Z');assert.equal(changed,1)
+
+const successor={...original,id:'r2',remind_at:'2026-12-01T03:00:00.000Z',sent:false,delivery_state:'pending',twilio_sid:null,sent_at:null}
+reset();tables.reminders.push(successor)
+assert.match(await request({replyToSid:sid}),/already have a reminder/);assert.equal(attempts,0)
+reset();tables.reminders.push({...successor,remind_at:'2026-12-01T03:10:00.000Z'})
+assert.match(await request({replyToSid:sid}),/future reminder for the same subject/);assert.equal(attempts,0)
+reset();level='ask';assert.match(await request(),/Reply APPROVE or REJECT/)
+tables.reminders.push({...successor});tables.agent_approvals[0].status='approved'
+assert.match((await update.executeApprovedReminderUpdate({actor,runId:'agent_runs-1'})).text,/already have a reminder/);assert.equal(attempts,0)
 
 reset();level='off';assert.match(await request(),/permission/);assert.equal(attempts,0)
 for(const invalidate of [
