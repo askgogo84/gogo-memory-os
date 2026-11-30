@@ -32,7 +32,7 @@ function exactLocalTime(now: number, zone: string, clock: RegExpMatchArray) {
   return at > now && matches(at) && ![-120,-60,-30,30,60,120].some(offset=>matches(at+offset*MINUTE)) ? at : null
 }
 
-async function calendarMeetingLead(owner: number, anchors: string[], oldAlert: number, requested: number) {
+async function calendarMeetingLead(owner: number, anchors: string[], oldAlert: number, sent: number, requested: number, timezone: string, recordedStart: string | undefined) {
   if (anchors.length < 2 || await capabilityPermissionLevel(owner,'calendar')==='off') return null
   const {data:user,error}=await supabaseAdmin.from('users').select('google_calendar_connected,google_refresh_token').eq('telegram_id',owner).maybeSingle()
   if(error||!user||(user.google_calendar_connected&&!user.google_refresh_token)) return null
@@ -43,19 +43,25 @@ async function calendarMeetingLead(owner: number, anchors: string[], oldAlert: n
   if(calendar.hasMore||calendar.accountsRead!==calendar.accountsTotal) return null
   const matches=calendar.events.filter(event=>{
     const start=Date.parse(event.start?.dateTime||'')
-    if(event.status==='cancelled'||!Number.isFinite(start)||!(Date.parse(event.end?.dateTime||'')>start)) return false
+    if(event.status==='cancelled'||!Number.isFinite(start)||start%MINUTE!==0||!(Date.parse(event.end?.dateTime||'')>start)) return false
     if(start!==requested&&!(start>=oldAlert&&start<=oldAlert+8*HOUR)) return false
     const identity=new Set(words(`${event.summary||''} ${event.location||''}`))
     return anchors.every(word=>identity.has(word))
   })
   if(matches.length!==1) return null
   const event=matches[0], start=Date.parse(event.start.dateTime)
-  if(start!==requested) return start-oldAlert
+  const normalizeClockText=(text:string)=>text.trim().toLowerCase().replace(/\s+/g,' ').replace(/^0(?=\d)/,'')
+  const agreesWithReminder=(at:number)=>!recordedStart||normalizeClockText(recordedStart)===normalizeClockText(formatInTimezone(new Date(at),timezone))
+  if(start!==requested){
+    // The old occurrence cannot be inferred from a newer Calendar edit.
+    if(!agreesWithReminder(start)||(!recordedStart&&Date.parse(event.updated||'')>sent)) return null
+    return start-oldAlert
+  }
   // When Calendar already reflects the move, an explicit single popup offset
   // supplies the alert time. Defaults or competing popup offsets are ambiguous.
   const overrides=(event.reminders?.overrides||[]).filter((item:{method?:string})=>item.method==='popup')
   const minutes=overrides.length===1?overrides[0].minutes:null
-  return event.reminders?.useDefault===false&&Number.isInteger(minutes)&&minutes>=0&&minutes<=480?minutes*MINUTE:null
+  return event.reminders?.useDefault===false&&Number.isInteger(minutes)&&minutes>=0&&minutes<=480&&agreesWithReminder(oldAlert+minutes*MINUTE)?minutes*MINUTE:null
 }
 
 export async function tryDeliveredReminderReschedule(p: {actor:AgentActor;phone:string;text:string;replyToSid:string;signed:boolean}): Promise<string|null> {
@@ -94,7 +100,7 @@ export async function tryDeliveredReminderReschedule(p: {actor:AgentActor;phone:
     if(!target) return 'Please give one future time that is valid in your timezone.'
     const oldName=String(source.message||'').trim()
     if(!oldName) return CLARIFY
-    const embedded=oldName.match(/^([^\n]+?) — starts [^\n]+/i)
+    const embedded=oldName.match(/^([^\n]+?) — starts ([^\n]+)/i)
     const title=(embedded?.[1]||oldName).replace(/\s+/g,' ').slice(0,220)
     const meeting=oldName.match(/^(?:meet|meeting(?:\s+with)?|catch\s+up\s+with)\s+(.+?)(?:\s+(?:about|regarding|to\s+discuss)\b|[\n(]|$)/i)
     const explicitMeetingClock=clock[1].toLowerCase().endsWith('ed')&&!clock[2]&&Boolean(meeting||embedded)
@@ -102,7 +108,7 @@ export async function tryDeliveredReminderReschedule(p: {actor:AgentActor;phone:
     if(explicitMeetingClock){
       const identity=embedded?.[1]||meeting?.[1]
       const anchors=[...new Set(words(identity).filter(word=>word.length>=3&&!['the','with','meet','meeting'].includes(word)))].slice(0,8)
-      const lead=await calendarMeetingLead(owner,anchors,oldAlert,target)
+      const lead=await calendarMeetingLead(owner,anchors,oldAlert,sent,target,timezone,embedded?.[2])
       if(lead===null) return `I found your reminder “${title}”. How long before the meeting should I remind you? To set an exact alert time, reply to the reminder with “Move this reminder to tomorrow at 8:30 am”.`
       due=target-lead
       if(due<=now) return 'That alert time has already passed. Please give a new reminder time.'

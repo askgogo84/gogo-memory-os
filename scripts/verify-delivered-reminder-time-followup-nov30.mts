@@ -82,6 +82,11 @@ assert.match(await request(),/8:30 am/);assert.equal(current().remind_at,'2026-1
 reset();current().message='Dev Starbucks — starts 30 Nov 2026, 9:30 am\nhttps://meet.google.com/abc-defg-hij'
 assert.match(await request(),/8:30 am/)
 assert.equal(current().message,'Dev Starbucks — starts 01 Dec 2026, 9:30 am\nhttps://meet.google.com/abc-defg-hij')
+reset();current().message='Dev Starbucks — starts 30 Nov 2026, 9:30 am\nhttps://meet.google.com/abc-defg-hij'
+events=[{...event,start:{dateTime:'2026-11-30T06:00:00Z'},end:{dateTime:'2026-11-30T06:45:00Z'}}]
+assert.match(await request(),/How long before the meeting/);assert.equal(attempts,0)
+reset();events=[{...event,updated:'2026-11-30T03:01:00Z'}]
+assert.match(await request(),/How long before the meeting/);assert.equal(attempts,0)
 
 for(const candidates of [[],[{...event,location:'Elsewhere'}],[event,{...event,summary:'Dev coffee'}]]){
   reset();events=candidates
