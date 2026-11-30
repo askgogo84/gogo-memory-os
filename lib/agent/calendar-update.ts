@@ -85,7 +85,7 @@ export async function stageCalendarUpdate(actor:AgentActor,draft:CalendarUpdate,
   const deleting=draft.operation==='delete',creating=draft.operation==='create',verb=creating?'Create':deleting?'Delete':'Move'
   if((deleting||creating||draft.secondaryCalendar)&&!governedCalendarSelected(actor))throw Error('calendar_fresh_exact_approval_required')
   const access=await calendarAccessForUpdate(actor,false,draft.secondaryCalendar)
-  if((creating||deleting)&&!governedCalendarSelected(actor))throw Error('calendar_fresh_exact_approval_required')
+  if((creating||deleting||draft.secondaryCalendar)&&!governedCalendarSelected(actor))throw Error('calendar_fresh_exact_approval_required')
   if(governedCalendarSelected(actor)){
     if(draft.secondaryCalendar&&!creating&&(!sourceCredentialKey||access.credentialKey!==sourceCredentialKey))throw Error('calendar_approval_source_unverified')
     const account=creating||draft.secondaryCalendar?await readCalendarIdentity(access.token,String(actor.legacyTelegramId)):(await fetchPrimaryCalendarAccount(access.token))?.trim().toLowerCase()

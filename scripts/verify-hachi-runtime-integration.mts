@@ -16,6 +16,11 @@ assert.equal(verifiedCeiling({...price,valid_until:'2026-11-27'},price.model,now
 assert.equal(verifiedCeiling({...price,max_total_tokens:Number.MAX_SAFE_INTEGER},price.model,now),null)
 assert.deepEqual(meteredUsage(response,price),{tokens:11,costMicrosInr:77})
 assert.equal(meteredUsage({...response,model:'other'},price),null)
+const haikuAliasTariff={...price,model:'claude-haiku-4-5'}
+assert.deepEqual(meteredUsage({...response,model:'claude-haiku-4-5-20251001'},haikuAliasTariff),{tokens:11,costMicrosInr:77})
+assert.equal(meteredUsage({...response,model:'claude-haiku-4-5-20270101'},haikuAliasTariff),null)
+assert.equal(meteredUsage({...response,model:'claude-sonnet-4-5-20250929'},haikuAliasTariff),null)
+assert.equal(meteredUsage({...response,model:undefined},haikuAliasTariff),null)
 assert.equal(meteredUsage({...response,usage:{input_tokens:5,output_tokens:-1}},price),null)
 assert.equal(governedEnabled('personal','101',{}),false)
 assert.equal(governedEnabled('personal','101',{GOGO_HACHI_ENFORCEMENT:'1',GOGO_HACHI_PERSONAL_OWNERS:'1010'}),false)
