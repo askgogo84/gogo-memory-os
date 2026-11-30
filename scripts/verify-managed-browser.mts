@@ -192,7 +192,7 @@ async function governedFixture(keepAlive=false){
     }
     throw Error('unexpected provider operation '+path)
   }
-  return {run:()=>resolveManagedSession('owner-a','https://www.swiggy.com/instamart',guardedStore,guardedEnv,guardedFetch,{keepAlive,budget}),
+  return {run:(resumeSessionId?:string)=>resolveManagedSession('owner-a','https://www.swiggy.com/instamart',guardedStore,guardedEnv,guardedFetch,{keepAlive,budget,resumeSessionId}),
     budget,providerCalls,settled,priced,state:()=>persisted, setAllowed:(v:boolean)=>{allowed=v}, setDeniedPrice:(v:string)=>{deniedPrice=v},
     setUnknown:()=>{unknown=true},setInvalidExpiry:()=>{invalidExpiry=true},setPending:()=>{presentPending=true;if(persisted)persisted.pendingUntil=1},
     setWrongContextProject:(value:boolean)=>{wrongContextProject=value},
@@ -233,6 +233,21 @@ async function governedFixture(keepAlive=false){
   await f.run()
   assert.deepEqual(f.settled,[2,1,1200])
   assert.equal(f.providerCalls.at(-1)?.body.timeout,1200)
+}
+{
+  const f=await governedFixture(true)
+  const opened=await f.run()
+  const before=f.providerCalls.length
+  await assert.rejects(()=>f.run(project),/browser_live_session_expired/)
+  assert.equal(f.providerCalls.length,before,'a mismatched handoff performs no provider operation')
+  const resumed=await f.run(opened.id)
+  assert.equal(resumed.id,opened.id)
+  assert.equal(resumed.newSession,false)
+  assert.deepEqual(f.providerCalls.slice(before),[{path:'sessions/'+opened.id,body:null}])
+  await resumed.release()
+  const after=f.providerCalls.length
+  await assert.rejects(()=>f.run(opened.id),/browser_live_session_expired/)
+  assert.deepEqual(f.providerCalls.slice(after),[{path:'sessions/'+opened.id,body:null}],'an expired handoff never opens a replacement session')
 }
 {
   const f=await governedFixture()

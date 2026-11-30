@@ -443,7 +443,7 @@ async function releaseOlderComparisonHandoffs(tg:number,userId:string,exceptRunI
   }
 }
 
-async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:string;command:BrowserCommand;mode:BrowserMode;approved?:boolean;bookingOtp?:string|null;loginCode?:string|null}){
+async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:string;command:BrowserCommand;mode:BrowserMode;approved?:boolean;bookingOtp?:string|null;loginCode?:string|null;resumeRequested?:boolean;resumeHandoffToken?:string}){
   const tg=params.actor.legacyTelegramId
   const sentinel=evaluateAgentSentinel({
     capability:'browser',mode:params.mode,risk:params.command.risk,irreversible:params.mode==='execute',
@@ -461,10 +461,16 @@ async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:strin
   // typed into the same page when the person sends it (16 Oct). Same owner as ordinary reads: same saved cookies.
   const vaultAccountRead=params.mode==='read'&&!persistentCommerce&&(()=>{try{return Boolean(findVaultProviderForDomain(new URL(params.command.url).hostname))}catch{return false}})()
   const persistentAccountSession=accountCreation||providerBooking||vaultAccountRead
+  const handoff=runMetadata.handoff
+  if(params.resumeHandoffToken&&params.resumeHandoffToken!==handoff?.token)throw new Error('browser_resume_not_paused')
+  const resumeManagedSessionId=params.resumeRequested&&params.mode==='read'&&!persistentCommerce&&!persistentAccountSession&&
+    typeof handoff?.token==='string'&&typeof handoff?.releaseUrl==='string'&&
+    typeof handoff?.managedSessionId==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(handoff.managedSessionId)
+    ?handoff.managedSessionId:undefined
   // Launch kill switches (GOGO_BOOKING / GOGO_LOGGED_IN_BROWSER): the one place every secure-browser run passes
   // before a browser starts, including approved runs already queued when the switch was flipped. Nothing is opened.
   const pausedCapability=typeof pausedBrowserCapability==='function'&&pausedBrowserCapability({mode:params.mode,flow:params.command.flow||null,approvalAction:params.command.approvalAction||null,
-    vaultCredentialId:params.command.vaultCredentialId||null,accountSite:vaultAccountRead,
+    vaultCredentialId:params.command.vaultCredentialId||null,accountSite:vaultAccountRead||!!resumeManagedSessionId,
     commerceSession:Boolean(runMetadata.commerce_parent_id)&&!runMetadata.comparison_parent_id,siteSession:Boolean(runMetadata.site_session)})
   if(pausedCapability){
     const text=capabilityPausedText(pausedCapability,{searchLink:params.command.url})
@@ -482,6 +488,13 @@ async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:strin
     ? await (await import('./post-auth-outcome')).inspectPostAuthRun(String(tg),params.runId,runMetadata):undefined
   if(reconciledResult===null)return {runId:params.runId,status:'outcome_unknown' as const,capability:'browser' as const,risk:params.command.risk,text:'The browser session is unavailable. Verify the outcome directly with the provider; Gogo will not repeat the action.',handledBy:'secure-browser' as const}
   if(reconciledResult?.status==='blocked')return {runId:params.runId,status:'paused' as const,capability:'browser' as const,risk:params.command.risk,text:reconciledResult.summary,handledBy:'secure-browser' as const}
+  if(resumeManagedSessionId){
+    const {data,error}=await supabaseAdmin.from('agent_runs')
+      .update({status:'running',updated_at:new Date().toISOString()}).eq('id',params.runId).eq('telegram_id',String(tg))
+      .eq('status','paused').contains('metadata_json',{handoff:{token:handoff.token}}).select('id').maybeSingle()
+    if(error)throw new Error('browser_resume_claim_failed')
+    if(!data)throw new Error('browser_resume_not_paused')
+  }
   // 16 Oct live: a Swiggy read still waiting for its sign-in code held the browser, so the next "Check my Swiggy
   // account" failed with browser_handoff_in_use. A new read on the person's own browser closes older reads that are
   // only waiting (never bookings, sign-ups, comparisons or approved actions).
@@ -491,14 +504,30 @@ async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:strin
   if(runMetadata.handoff?.releaseUrl){
     // Release the human browser's profile lock only after permission/approval checks.
     const {releaseBrowserHandoff}=await import('./browser-handoff')
-    await releaseBrowserHandoff(String(runMetadata.handoff.releaseUrl),{allowExpired:true})
+    try{
+      await releaseBrowserHandoff(String(runMetadata.handoff.releaseUrl),{allowExpired:true})
+    }catch(error){
+      if(resumeManagedSessionId)await supabaseAdmin.from('agent_runs').update({status:'paused',updated_at:new Date().toISOString()})
+        .eq('id',params.runId).eq('telegram_id',String(tg)).eq('status','running').contains('metadata_json',{handoff:{token:handoff.token}})
+      throw error
+    }
     delete runMetadata.handoff
-    const {error}=await supabaseAdmin.from('agent_runs').update({metadata_json:runMetadata}).eq('id',params.runId).eq('telegram_id',String(tg))
-    if(error)throw new Error('browser_handoff_release_save_failed')
+    const update=supabaseAdmin.from('agent_runs').update({metadata_json:runMetadata}).eq('id',params.runId).eq('telegram_id',String(tg))
+    if(resumeManagedSessionId){
+      const {data,error}=await update.eq('status','running').contains('metadata_json',{handoff:{token:handoff.token}}).select('id').maybeSingle()
+      if(error)throw new Error('browser_handoff_release_save_failed')
+      if(!data)throw new Error('browser_resume_not_paused')
+    }else if((await update).error)throw new Error('browser_handoff_release_save_failed')
   }
 
-  await supabaseAdmin.from('agent_runs').update({status:'running',summary:'Gogo is working in an isolated secure browser.',progress:45,updated_at:new Date().toISOString()}).eq('id',params.runId).eq('telegram_id',String(tg))
+  const start=supabaseAdmin.from('agent_runs').update({status:'running',summary:'Gogo is working in an isolated secure browser.',progress:45,updated_at:new Date().toISOString()}).eq('id',params.runId).eq('telegram_id',String(tg))
+  if(resumeManagedSessionId){
+    const {data,error}=await start.eq('status','running').select('id').maybeSingle()
+    if(error)throw new Error('browser_resume_claim_failed')
+    if(!data)throw new Error('browser_resume_not_paused')
+  }else await start
   await supabaseAdmin.from('agent_steps').update({status:'running',error:null,completed_at:null,started_at:new Date().toISOString()}).eq('id',params.stepId)
+  if(params.resumeRequested)await activity(tg,params.runId,'run_resumed','Gogo resumed the browser task after secure login setup.',{source:'vault'})
   await activity(tg,params.runId,'run_started','Gogo started the isolated browser session.',{mode:params.mode})
   let pendingHandoffReservation:string|undefined
   try{
@@ -511,7 +540,7 @@ async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:strin
     const publicPreflightAllowed=process.env.GOGO_OBSCURA_PUBLIC_READ==='1'
       && params.mode==='read' && !persistentCommerce && !accountCreation
       && !providerBooking && !runMetadata.handoff
-      && !params.bookingOtp && !params.loginCode && !reconciledResult
+      && !params.bookingOtp && !params.loginCode && !reconciledResult && !resumeManagedSessionId
     const publicProbe=publicPreflightAllowed
       ?(await import('./obscura-public-read')).explicitPublicRetailSearch(params.command,runMetadata):false
     const publicReadDeadline=publicProbe?Date.now()+180_000:undefined
@@ -537,7 +566,7 @@ async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:strin
     // to type it in the remote Take Control view. Reads only; executions keep their approved objective unchanged.
     const readObjective=params.mode==='read'&&!params.command.vaultCredentialId&&typeof withDeliveryPincode==='function'
       ?withDeliveryPincode(params.command.objective,params.command.url).objective:params.command.objective
-    const result=reconciledResult||publicResult||comparisonResult||await runSecureBrowser({reservePasswordHandoff:true,reserveHumanHandoff:true,userId:params.actor.userId,runId:params.runId,accountCreation,
+    const result=reconciledResult||publicResult||comparisonResult||await runSecureBrowser({reservePasswordHandoff:!resumeManagedSessionId,reserveHumanHandoff:!resumeManagedSessionId,userId:params.actor.userId,runId:params.runId,accountCreation,...(resumeManagedSessionId?{resumeManagedSessionId}:{}),
       ...(providerBooking?{providerBooking:true,bookingPhone,bookingOtp:params.bookingOtp||null}:{}),...(params.loginCode?{loginCode:params.loginCode}:{}),...(vaultAccountRead&&indianMobileFromWhatsApp(params.actor.whatsappId)?{phoneLogin:{number:indianMobileFromWhatsApp(params.actor.whatsappId)!,telegramId:String(tg)}}:{}),url:params.command.url,objective:readObjective,mode:params.mode,vaultCredentialId:params.command.vaultCredentialId||null,...(runMetadata.comparison_parent_id&&params.mode==='read'?{publicOnly:true}:{}),...(fallbackReadDeadline?{readDeadline:fallbackReadDeadline}:{}),...(persistentCommerce||persistentAccountSession?{keepAlive:true,keepAliveOwner:browserOwner,sessionTaskId:params.runId,resumePage}:{})})
     pendingHandoffReservation=result.handoffReservation
     // Why a run stopped, without page text, selectors or values: answers "why was it blocked?".
@@ -1036,13 +1065,14 @@ export async function resumePausedBrowserRun(params:{actor:AgentActor;runId:stri
   if(stepError)throw new Error(`browser_resume_step_failed:${stepError.message}`)
   if(!step?.id)throw new Error('browser_resume_step_missing')
 
-  await activity(tg,String(params.runId),'run_resumed','Gogo resumed the browser task after secure login setup.',{source:'vault'})
   return executeBrowser({
     actor:params.actor,
     runId:String(params.runId),
     stepId:String(step.id),
     command,
     mode,
+    resumeRequested:true,
+    ...(typeof meta.handoff?.token==='string'?{resumeHandoffToken:meta.handoff.token}:{}),
     ...(params.loginCode&&mode==='read'?{loginCode:params.loginCode}:{}),
     approved:false,
   })
