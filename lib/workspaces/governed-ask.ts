@@ -4,13 +4,17 @@ import { askWorkspace, type WorkspaceAnswer } from './ask'
 import { openWorkspaceGovernedRuntime } from '@/lib/agent/governed-runtime'
 import { skillQuery, workspaceSkillCatalog } from '@/lib/agent/governed-skill-catalog'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import {workspaceSopCommand, governedWorkspaceSop} from './governed-sop'
-import {workspaceIncidentCommand,governedWorkspaceIncident} from './governed-incident'
+import {canUseWorkspaceSop, workspaceSopCommand, governedWorkspaceSop} from './governed-sop'
+import {canUseWorkspaceIncident, workspaceIncidentCommand, governedWorkspaceIncident} from './governed-incident'
 export async function governedWorkspaceAsk(owner:string,id:string,question:string|{sopUpload:Request}):Promise<WorkspaceAnswer>{
   const upload=typeof question!=='string'
+  const sop = typeof question === 'string' ? workspaceSopCommand(question) : null
+  const incident = typeof question === 'string' ? workspaceIncidentCommand(question) : null
   const authorize=async()=>{
     const access=await requireWorkspaceRole(owner,id,'view')
-    return !upload||access.role!=='viewer'
+    return (!upload || canUseWorkspaceSop(access.role, 'propose')) &&
+      (!sop || canUseWorkspaceSop(access.role, sop.action)) &&
+      (!incident || canUseWorkspaceIncident(access.role, incident.action))
   }
   if(!await authorize())throw new WorkspaceError('workspace_forbidden')
   const runtime=await openWorkspaceGovernedRuntime(owner,id,authorize)
@@ -31,8 +35,6 @@ export async function governedWorkspaceAsk(owner:string,id:string,question:strin
     return result.value
   }
   const query=skillQuery(question)
-  const incident=workspaceIncidentCommand(question)
-  const sop=workspaceSopCommand(question)
   if(sop){
     const result=await runtime.local('workspace_sop',()=>governedWorkspaceSop(owner,id,sop),()=>Date.now()<deadline)
     await requireWorkspaceRole(owner,id,'view')

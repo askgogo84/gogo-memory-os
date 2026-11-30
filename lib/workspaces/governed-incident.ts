@@ -3,6 +3,7 @@
 import {supabaseAdmin} from '@/lib/supabase-admin'
 import {requireWorkspaceRole,WorkspaceError} from './access'
 import type {WorkspaceAnswer} from './ask'
+import type {WorkspaceRole} from './rules'
 export type IncidentCommand={action:'stage'|'approve'|'list';ref:string|null}
 export function workspaceIncidentCommand(text:string):IncidentCommand|null{
   const q=text.trim()
@@ -30,12 +31,17 @@ export function renderWorkspaceIncident(value:any):WorkspaceAnswer{
   if(state==='stale'||state==='expired')return answer('The proposal is stale or expired. Stage a fresh review of the current record; no task was opened.')
   return answer('This review is unavailable or not authorized for your current role, workspace or recorded order. No external action was performed.')
 }
+export function canUseWorkspaceIncident(role: WorkspaceRole, action: IncidentCommand['action']): boolean {
+  if (action === 'list') return true
+  if (action === 'stage') return role !== 'viewer'
+  return role === 'owner' || role === 'admin'
+}
 export async function governedWorkspaceIncident(owner:string,id:string,command:IncidentCommand):Promise<WorkspaceAnswer>{
   const before=await requireWorkspaceRole(owner,id,'view')
-  if(command.action==='stage'&&before.role==='viewer'||command.action==='approve'&&!['owner','admin'].includes(before.role))throw new WorkspaceError('workspace_forbidden')
+  if(!canUseWorkspaceIncident(before.role,command.action))throw new WorkspaceError('workspace_forbidden')
   const result=await supabaseAdmin.rpc('gogo_workspace_incident_action',{p_scope_id:id,p_actor_id:owner,p_action:command.action,p_ref:command.ref})
   if(result.error)throw new WorkspaceError('workspace_unavailable')
   const after=await requireWorkspaceRole(owner,id,'view')
-  if(command.action==='stage'&&after.role==='viewer'||command.action==='approve'&&!['owner','admin'].includes(after.role))throw new WorkspaceError('workspace_forbidden')
+  if(!canUseWorkspaceIncident(after.role,command.action))throw new WorkspaceError('workspace_forbidden')
   return renderWorkspaceIncident(result.data)
 }

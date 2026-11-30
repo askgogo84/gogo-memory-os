@@ -21,6 +21,11 @@ function visible(defs: readonly SkillDefinition[], allow: ReadonlySet<string>): 
 
 export function searchSkillIndex(defs: readonly SkillDefinition[], query: string, allowed: ReadonlySet<string>, limit = 5): SkillIndexHit[] {
   if (!Number.isSafeInteger(limit) || limit < 1 || limit > 10 || query.length > 2000) return []
+  const qualified = /^([a-z0-9_.-]+)(?:@|\s+v)([0-9]+\.[0-9]+\.[0-9]+(?:[-+][a-z0-9.-]+)?)[.!?]?$/i.exec(query.trim())
+  if (qualified) {
+    const definition = resolveSkillDefinition(defs, { id: qualified[1].toLowerCase(), version: qualified[2] }, allowed)
+    return definition ? [{ id: definition.id, version: definition.sopVersion, title: definition.title.slice(0, 100), score: 1000 }] : []
+  }
   const terms = tokens(query).filter(t => !STOP.has(t)).slice(0, 40)
   if (!terms.length) return []
   const hits: SkillIndexHit[] = []

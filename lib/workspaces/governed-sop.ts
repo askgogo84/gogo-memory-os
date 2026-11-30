@@ -1,6 +1,7 @@
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { requireWorkspaceRole, WorkspaceError } from './access'
 import type { WorkspaceAnswer } from './ask'
+import type { WorkspaceRole } from './rules'
 
 type SopCommand =
   | { action: 'propose'; slug: string; date: string; source: string; content: string }
@@ -31,11 +32,16 @@ export function workspaceSopCommand(text: string): SopCommand | null {
   return review ? { action: review[1] as 'publish' | 'review' | 'revoke', id: review[2] } : null
 }
 
+export function canUseWorkspaceSop(role: WorkspaceRole, action: SopCommand['action']): boolean {
+  if (action === 'read') return true
+  if (action === 'propose') return role !== 'viewer'
+  return role === 'owner' || role === 'admin'
+}
+
 export async function governedWorkspaceSop(owner: string, id: string, command: SopCommand): Promise<WorkspaceAnswer> {
   const requireRole = async () => {
     const access = await requireWorkspaceRole(owner, id, 'view')
-    if (command.action === 'propose' && access.role === 'viewer' ||
-      (command.action === 'review' || command.action === 'publish' || command.action === 'revoke') && !['owner', 'admin'].includes(access.role)) {
+    if (!canUseWorkspaceSop(access.role, command.action)) {
       throw new WorkspaceError('workspace_forbidden')
     }
   }
