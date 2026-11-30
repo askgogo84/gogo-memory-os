@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
+import { retiredRunReason } from '../lib/agent/task-lifecycle'
 
 const worker=readFileSync('app/api/cron/autonomous-runs/route.ts','utf8')
 const browser=readFileSync('lib/agent/browser-command.ts','utf8')
@@ -14,6 +15,11 @@ assert.match(worker,/Background Gogo finished/)
 assert.match(browser,/export async function resumePausedBrowserRun/)
 assert.match(browser,/if\(mode==='execute'\)/)
 assert.match(browser,/approval_required/)
+
+const resumeBody=browser.slice(browser.indexOf('export async function resumePausedBrowserRun('),browser.indexOf('export async function findBookingAwaitingOtp('))
+assert.match(resumeBody,/retiredRunReason\(run\).*browser_resume_not_paused/)
+assert.equal(retiredRunReason({status:'failed',error:'user_cancelled',metadata_json:{state:'closed',closure_reason:'user_cancelled'}}),'Cancelled by you')
+assert.equal(retiredRunReason({status:'failed',error:'browser_read_deadline'}),null)
 
 console.log('Background secure-browser resume verification passed')
 
@@ -69,7 +75,7 @@ function inertRestore(source:string,meta:FixtureMeta,telegramId='42'){
   runInNewContext(ts.transpileModule(source,{
     compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},
   }).outputText,{
-    exports,URL,Date,console,supabaseAdmin:db,
+    exports,URL,Date,console,supabaseAdmin:db,retiredRunReason,
     permission:async()=> 'read',
     evaluateAgentExecutionPolicy:()=>({allowed:true}),
     require:(name:string)=>{
@@ -101,6 +107,11 @@ const standaloneMeta:FixtureMeta={
   mode:'read',plan_type:'secure_browser',url:'https://example.test/research',
   handoff:{token:'old',takeoverUrl:'https://sb-fixture.vercel.run/?token=old'},browser_safe_to_retry:true,
 }
+const cancelled=inertRestore(restoreSource,{...standaloneMeta,commerce_parent_id:'closed-fixture'})
+Object.assign(cancelled.row,{status:'failed',error:'user_cancelled'})
+await assert.rejects(()=>cancelled.restore({actor:cancelled.actor,runId:cancelled.row.id}),/browser_control_unavailable/)
+assert.equal(cancelled.started(),0)
+assert.deepEqual(cancelled.parentIds,[])
 const old=inertRestore(previousSource,standaloneMeta)
 await assert.rejects(()=>old.restore({actor:old.actor,runId:old.row.id}),/commerce_parent_unavailable/,
   'unpatched handler must fail the standalone fixture')

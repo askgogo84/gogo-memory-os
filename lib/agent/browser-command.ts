@@ -1,4 +1,5 @@
 import { sanitizeBrowserReadDiagnostics } from './browser-read-diagnostics'
+import { retiredRunReason } from './task-lifecycle'
 import { createHash } from 'node:crypto'
 import { sourceBoundReport } from './make-request'
 import { browserFailureSummary } from './browser-failure-notice'
@@ -778,11 +779,11 @@ export async function prepareLinkedBrowserRead(params:{actor:AgentActor;surface:
 
 export async function restoreReadBrowserHandoff(params:{actor:AgentActor;runId:string;linkedOnly?:boolean}){
   const owner=String(params.actor.legacyTelegramId)
-  const {data:run,error}=await supabaseAdmin.from('agent_runs').select('id,status,metadata_json').eq('id',params.runId).eq('telegram_id',owner).eq('type','secure_browser').maybeSingle()
+  const {data:run,error}=await supabaseAdmin.from('agent_runs').select('id,status,metadata_json,error,summary').eq('id',params.runId).eq('telegram_id',owner).eq('type','secure_browser').maybeSingle()
   const meta=run?.metadata_json
   const linked=Boolean(meta?.commerce_parent_id||meta?.comparison_parent_id)
   const standalone=!params.linkedOnly&&!linked&&run?.status==='paused'&&meta?.plan_type==='secure_browser'&&Boolean(meta?.handoff?.takeoverUrl)
-  if(error||!run||!['paused','completed','failed'].includes(run.status)||meta?.mode!=='read'||(!linked&&!standalone)||meta.browser_safe_to_retry===false)throw new Error('browser_control_unavailable')
+  if(error||!run||retiredRunReason(run)||!['paused','completed','failed'].includes(run.status)||meta?.mode!=='read'||(!linked&&!standalone)||meta.browser_safe_to_retry===false)throw new Error('browser_control_unavailable')
   let target:URL
   try{target=new URL(String(meta.url||''))}catch{throw new Error('browser_control_unavailable')}
   if(!['https:','http:'].includes(target.protocol)||target.username||target.password||!target.hostname||target.hostname==='localhost'||target.hostname.endsWith('.local'))throw new Error('browser_control_unavailable')
@@ -945,13 +946,13 @@ export async function executeApprovedBrowserCommand(params:{actor:AgentActor;run
 export async function resumePausedBrowserRun(params:{actor:AgentActor;runId:string;loginCode?:string|null}){
   const tg=params.actor.legacyTelegramId
   const {data:run,error}=await supabaseAdmin.from('agent_runs')
-    .select('id,status,type,metadata_json')
+    .select('id,status,type,metadata_json,error,summary')
     .eq('id',String(params.runId))
     .eq('telegram_id',String(tg))
     .maybeSingle()
   if(error)throw new Error(`browser_resume_read_failed:${error.message}`)
   if(!run||run.type!=='secure_browser')throw new Error('browser_resume_run_not_found')
-  if(!['paused','failed','waiting_approval'].includes(String(run.status)))throw new Error('browser_resume_not_paused')
+  if(retiredRunReason(run)||!['paused','failed','waiting_approval'].includes(String(run.status)))throw new Error('browser_resume_not_paused')
 
   const meta:any=run.metadata_json||{}
   // An Events venue lookup (lib/events/venue-browse.ts) has its own runner. It is never run as a general read: that
