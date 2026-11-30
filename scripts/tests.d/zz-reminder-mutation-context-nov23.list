@@ -1,1 +1,2 @@
 npx tsx scripts/verify-reminder-mutation-context-nov23.mts
+npx tsx scripts/verify-delivered-reminder-time-followup-nov30.mts

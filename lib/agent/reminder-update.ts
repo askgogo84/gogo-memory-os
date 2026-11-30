@@ -7,7 +7,8 @@ import { recordDecisionLearning } from './decision-learning'
 import { rememberTypedObjects } from './typed-object-context'
 import type { AgentActor } from './actor'
 
-type ReminderUpdate={reminderId:string;title:string;oldTime:string;newTime:string;timezone:string}
+type DeliveredReminderVersion={providerSid:string;sentAt:string;recipient:string;chatId:string|number;status:string|null}
+type ReminderUpdate={reminderId:string;title:string;oldTime:string;newTime:string;timezone:string;delivery?:DeliveredReminderVersion}
 const binding=(runId:string,draft:ReminderUpdate)=>({missionId:runId,stepId:'update',capability:'reminders',actionType:'reminder_change',target:`reminder:${draft.reminderId}`,payload:draft})
 const reply=(text:string,status:string,runId='')=>({text,status,runId,capability:'reminders' as const,risk:'low' as const,handledBy:'reminder-update'})
 export async function pendingReminderUpdate(actor:AgentActor,reminderId:string){
@@ -30,6 +31,43 @@ export async function stageReminderUpdate(actor:AgentActor,draft:ReminderUpdate,
   await recordDecisionLearning({actor,text,domain:'reminders',handler:'reminder-update',decisionId:run.id,outcome:'blocked',objectKind:'reminder',objectRef:draft.reminderId}).catch(()=>{})
   return {...reply(`Ready to move reminder “${draft.title}” to ${when} (${draft.timezone}). Nothing has changed. Reply APPROVE or REJECT.`,'waiting_approval',run.id),approvalId:approval.id,approvalRequired:true}
 }
+async function applyReminderUpdate(actor:AgentActor,draft:ReminderUpdate){
+  if(!draft.delivery){
+    return supabaseAdmin.from('reminders').update({remind_at:draft.newTime}).eq('telegram_id',actor.legacyTelegramId).eq('id',draft.reminderId).eq('remind_at',draft.oldTime).eq('sent',false).select('id,remind_at').maybeSingle()
+  }
+  if(!Number.isSafeInteger(actor.legacyTelegramId)||actor.legacyTelegramId===0||!(Date.parse(draft.newTime)>Date.now()))return {data:null,error:null}
+  const delivery=draft.delivery
+  const phone=(value:string)=>value.replace(/^whatsapp:/i,'')
+  if(String(delivery.chatId)!==String(actor.legacyTelegramId)||phone(delivery.recipient)!==phone(actor.whatsappId)||delivery.status==='completed'||delivery.status==='cancelled')return {data:null,error:null}
+  // reminder_delivery_compat resets the old attempt on sent:true -> false.
+  // Keeping the original row and fencing the delivery version prevent a replay
+  // or a late provider receipt from scheduling another reminder.
+  const change=supabaseAdmin.from('reminders').update({remind_at:draft.newTime,sent:false,fail_attempts:0,last_failed_at:null})
+    .eq('id',draft.reminderId).eq('telegram_id',actor.legacyTelegramId).eq('chat_id',delivery.chatId).eq('whatsapp_to',delivery.recipient)
+    .eq('message',draft.title).eq('timezone',draft.timezone).eq('remind_at',draft.oldTime).eq('sent',true)
+    .eq('sent_at',delivery.sentAt).eq('twilio_sid',delivery.providerSid).in('delivery_state',['delivered','read'])
+    .eq('is_recurring',false).is('recurring_pattern',null).is('next_occurrence_id',null).is('recurrence_parent_id',null)
+  const {data,error}=await (delivery.status===null?change.is('status',null):change.eq('status',delivery.status))
+    .select('id,remind_at,sent,delivery_state,sent_at,twilio_sid,claim_token,send_started_at').maybeSingle()
+  if(data&&(data.sent!==false||data.delivery_state!=='pending'||data.sent_at||data.twilio_sid||data.claim_token||data.send_started_at)){
+    return {data:null,error:new Error('reminder_delivery_reset_unverified')}
+  }
+  return {data,error}
+}
+export async function moveDeliveredReminder(actor:AgentActor,draft:ReminderUpdate&{delivery:DeliveredReminderVersion},text:string,surface:string){
+  const level=await capabilityPermissionLevel(actor.legacyTelegramId,'reminders')
+  if(level!=='auto'&&level!=='ask')return reply('Your reminder permission does not allow changes.','paused')
+  if(level==='ask')return stageReminderUpdate(actor,draft,text,surface)
+  const sentinel=evaluateAgentSentinel({capability:'reminders',mode:'execute',risk:'low',irreversible:false,approved:false,instruction:text,actionCount:1})
+  if(!sentinel.allowed)return reply('I could not safely move that reminder.','paused')
+  const prior=await pendingReminderUpdate(actor,draft.reminderId)
+  if(prior)return prior
+  const {data,error}=await applyReminderUpdate(actor,draft)
+  if(error||!data||data.id!==draft.reminderId||Date.parse(data.remind_at)!==Date.parse(draft.newTime))return reply('I could not verify the move. Check your reminders before trying again.','paused')
+  await rememberTypedObjects(actor.legacyTelegramId,'reminders',[{id:draft.reminderId,title:draft.title}]).catch(()=>{})
+  const when=new Intl.DateTimeFormat('en-IN',{timeZone:draft.timezone,weekday:'short',day:'numeric',month:'short',hour:'numeric',minute:'2-digit',hour12:true}).format(new Date(draft.newTime))
+  return reply(`Moved your reminder “${draft.title.replace(/\s+/g,' ').slice(0,220)}” to ${when} (${draft.timezone}).`,'completed')
+}
 export async function executeApprovedReminderUpdate({actor,runId}:{actor:AgentActor;runId:string}){
   const tg=String(actor.legacyTelegramId)
   const [{data:run,error},{data:approval,error:ae}]=await Promise.all([
@@ -49,7 +87,7 @@ export async function executeApprovedReminderUpdate({actor,runId}:{actor:AgentAc
   if(ce||!claim)throw new Error('agent_run_already_claimed')
   let verified=false,unchanged=false
   try{
-    const {data,error:ue}=await supabaseAdmin.from('reminders').update({remind_at:draft.newTime}).eq('telegram_id',actor.legacyTelegramId).eq('id',draft.reminderId).eq('remind_at',draft.oldTime).eq('sent',false).select('id,remind_at').maybeSingle()
+    const {data,error:ue}=await applyReminderUpdate(actor,draft)
     verified=!ue&&data?.id===draft.reminderId&&Date.parse(data.remind_at)===Date.parse(draft.newTime)
     unchanged=!ue&&!data
   }catch{}
