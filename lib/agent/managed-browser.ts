@@ -13,7 +13,7 @@ type Session={id:string;scope:string;fingerprint:string;paidUntil?:number}
 // Anchor Browser (Addendum 6 pilot): its own records beside Browserbase's, so switching a user between providers never
 // mixes a Browserbase Context with an Anchor profile, and turning the pilot off leaves the Browserbase login untouched.
 type AnchorState={profiles:Record<string,string>;session?:Session&{startedAt?:number;minutes?:number};pending?:string;pendingAt?:number}
-export type ManagedState={owner:string;contexts:Record<string,string>;session?:Session;pending?:string;pendingUntil?:number;anchor?:AnchorState}
+export type ManagedState={owner:string;contexts:Record<string,string>;session?:Session;pending?:string;pendingUntil?:number;pendingContext?:{id:string;scope:string};anchor?:AnchorState}
 type Store={load:()=>Promise<ManagedState|null>;save:(state:ManagedState)=>Promise<void>}
 type Env=Record<string,string|undefined>
 
@@ -127,6 +127,17 @@ export async function resolveManagedSession(owner:string,url:string,store:Store,
     if(result.status!==null)throw Error('managed_browser_provider_http_'+result.status)
     return result.value
   }
+  const contextName=(contextScope:string)=>'gogo-'+digest.slice(0,24)+'-'+createHash('sha256').update(contextScope).digest('hex').slice(0,16)
+  const verifyPendingContext=async()=>{
+    const pending=state.pendingContext
+    if(!pending||!uuid.test(pending.id)||pending.scope!==scope)throw Error('managed_browser_setup_outcome_unknown')
+    await api('contexts/'+pending.id,undefined,value=>
+      value?.id===pending.id&&value.projectId===project&&value.name===contextName(scope))
+    state.contexts[scope]=pending.id
+    delete state.pendingContext
+    delete state.pending
+    await store.save(state)
+  }
   // A session request whose outcome is unknown blocks new sessions (two writers on one Context). It is cleared only when
   // Browserbase confirms no running session belongs to this owner (15 Oct: a 403 left a user stuck on this forever).
   if(state.pending==='session'){
@@ -138,6 +149,9 @@ export async function resolveManagedSession(owner:string,url:string,store:Store,
     }
     delete state.pending;delete state.pendingUntil;await store.save(state)
   }
+  // Context creation returns only the ID. Resume verification by ID if the read failed,
+  // without sending a second create or accepting a context from another project or owner.
+  if(budget&&state.pending==='context'&&state.pendingContext)await verifyPendingContext()
   if(state.pending)throw Error('managed_browser_setup_outcome_unknown')
   // Explicit server-side import, bound to this exact sandbox owner and site.
   // No shared default Context: a new user can never inherit the demo login.
@@ -176,13 +190,19 @@ export async function resolveManagedSession(owner:string,url:string,store:Store,
   }
   if(!state.contexts[scope]){
     state.pending='context';await store.save(state)
-    const context=await api('contexts',{projectId:project,name:'gogo-'+digest.slice(0,24)+'-'+createHash('sha256').update(scope).digest('hex').slice(0,16)},
-      budget?value=>typeof value?.id==='string'&&uuid.test(value.id)&&value.projectId===project:undefined).catch(async(error:Error)=>{
+    const context=await api('contexts',{projectId:project,name:contextName(scope)},
+      budget?value=>typeof value?.id==='string'&&uuid.test(value.id):undefined).catch(async(error:Error)=>{
       if(budget&&isDefiniteSetupRejection(error)){delete state.pending;await store.save(state)}
       throw error
     })
     if(!uuid.test(context.id))throw Error('managed_browser_context_invalid')
-    state.contexts[scope]=context.id;delete state.pending;await store.save(state)
+    if(budget){
+      state.pendingContext={id:context.id,scope}
+      await store.save(state)
+      await verifyPendingContext()
+    }else{
+      state.contexts[scope]=context.id;delete state.pending;await store.save(state)
+    }
   }
   if(!uuid.test(state.contexts[scope]))throw Error('managed_browser_context_invalid')
   state.pending='session'

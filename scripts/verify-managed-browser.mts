@@ -143,7 +143,8 @@ async function governedFixture(keepAlive=false){
   const {makeGovernedRuntime}=await import('../lib/agent/governed-runtime')
   const {managedBrowserBudget}=await import('../lib/agent/governed-managed-browser')
   const {randomUUID}=await import('node:crypto')
-  let allowed=true,unknown=false,invalidExpiry=false,deniedPrice='',presentPending=false
+  let allowed=true,unknown=false,invalidExpiry=false,deniedPrice='',presentPending=false,wrongContextProject=false
+  let contextName=''
   let persisted:ManagedState|null=null,providerSession:any
   const providerCalls:Array<{path:string;body:any}>=[]
   const settled:Array<number|null>=[]
@@ -170,7 +171,11 @@ async function governedFixture(keepAlive=false){
     const url=new URL(String(input)),path=url.pathname.slice(4),body=init?.body?JSON.parse(String(init.body)):null
     assert.equal(url.origin,'https://api.browserbase.com')
     providerCalls.push({path:path+url.search,body})
-    if(path==='contexts')return Response.json({id:context,projectId:project})
+    if(path==='contexts'){
+      contextName=body.name
+      return Response.json({id:context,publicKey:'fixture-key',cipherAlgorithm:'fixture',initializationVectorSize:12})
+    }
+    if(path==='contexts/'+context)return Response.json({id:context,projectId:wrongContextProject?'wrong-project':project,name:contextName})
     if(path==='sessions'&&init?.method==='GET'){
       return Response.json(url.searchParams.get('status')==='PENDING'&&presentPending?[{userMetadata:providerSession?.userMetadata}]:[])
     }
@@ -190,6 +195,7 @@ async function governedFixture(keepAlive=false){
   return {run:()=>resolveManagedSession('owner-a','https://www.swiggy.com/instamart',guardedStore,guardedEnv,guardedFetch,{keepAlive,budget}),
     budget,providerCalls,settled,priced,state:()=>persisted, setAllowed:(v:boolean)=>{allowed=v}, setDeniedPrice:(v:string)=>{deniedPrice=v},
     setUnknown:()=>{unknown=true},setInvalidExpiry:()=>{invalidExpiry=true},setPending:()=>{presentPending=true;if(persisted)persisted.pendingUntil=1},
+    setWrongContextProject:(value:boolean)=>{wrongContextProject=value},
   }
 }
 {
@@ -198,7 +204,7 @@ async function governedFixture(keepAlive=false){
   await assert.rejects(()=>f.budget.request('browserbase.control.read','https://api.browserbase.com/v1/sessions','POST',async()=>{throw Error('must not execute')}),/budget_blocked/)
   assert.deepEqual(f.priced,[])
   const opened=await f.run()
-  assert.deepEqual(f.settled,[2,300])
+  assert.deepEqual(f.settled,[2,1,300])
   const config=f.providerCalls.at(-1)!.body
   assert.equal(config.timeout,300)
   assert.equal(config.proxies,false)
@@ -209,24 +215,34 @@ async function governedFixture(keepAlive=false){
   const reused=await f.run()
   assert.equal(reused.id,opened.id)
   assert.equal(reused.newSession,false)
-  assert.deepEqual(f.settled,[2,300,1])
+  assert.deepEqual(f.settled,[2,1,300,1])
   f.setAllowed(false)
   await assert.rejects(f.run,/budget_blocked/)
-  assert.equal(f.providerCalls.length,3)
+  assert.equal(f.providerCalls.length,4)
   await opened.release()
   assert.deepEqual(f.providerCalls.at(-1)?.body,{status:'REQUEST_RELEASE'})
-  assert.deepEqual(f.settled,[2,300,1],'release is independent of price and budget')
+  assert.deepEqual(f.settled,[2,1,300,1],'release is independent of price and budget')
 }
 {
   const f=await governedFixture(true)
   f.setDeniedPrice('browserbase.session.extended')
   await assert.rejects(f.run,/budget_blocked/)
-  assert.deepEqual(f.providerCalls.map(p=>p.path),['contexts'])
+  assert.deepEqual(f.providerCalls.map(p=>p.path),['contexts','contexts/'+context])
   assert.equal(f.state()?.pending,undefined)
   f.setDeniedPrice('')
   await f.run()
-  assert.deepEqual(f.settled,[2,1200])
+  assert.deepEqual(f.settled,[2,1,1200])
   assert.equal(f.providerCalls.at(-1)?.body.timeout,1200)
+}
+{
+  const f=await governedFixture()
+  f.setWrongContextProject(true)
+  await assert.rejects(f.run,/outcome_unknown/)
+  assert.equal(f.state()?.pendingContext?.id,context)
+  assert.deepEqual(f.state()?.contexts,{})
+  f.setWrongContextProject(false)
+  await f.run()
+  assert.deepEqual(f.providerCalls.map(p=>p.path),['contexts','contexts/'+context,'contexts/'+context,'sessions'])
 }
 for(const corruptReceipt of [false,true]){
   const f=await governedFixture()
