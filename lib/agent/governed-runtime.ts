@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { exactSessionOwnerId } from '@/lib/dashboard/owner-identity'
+import { verifiedClaudeAliasSnapshot } from '@/lib/services/model-ids'
 import type { AgentActor } from './actor'
 import { runGovernedAttempt, type GovernedScope, type BudgetOutcome, type Usage } from './governed-budget-ledger'
 import {withGovernedPersonalRun,currentGovernedRun} from './governed-run-context'
@@ -32,17 +33,11 @@ export function verifiedCeiling(t:ModelTariff|null,model:string,now:number):Usag
   if(tokens===null||rate===null||tokens<1||rate<1||!Number.isSafeInteger(tokens*rate))return null
   return {tokens,costMicrosInr:tokens*rate}
 }
-// Anthropic's 4.5 convenience aliases return the exact snapshot ID in receipts.
-// A different snapshot requires review before it can settle against an alias tariff.
-const anthropicSnapshots = new Map([
-  ['claude-haiku-4-5', 'claude-haiku-4-5-20251001'],
-  ['claude-sonnet-4-5', 'claude-sonnet-4-5-20250929'],
-])
 export function meteredUsage(res:ProviderResponse,t:ModelTariff):Usage|null {
   // Count cache input in addition to uncached input. Charge the operator's
   // verified conservative all-token rate, not an unverified invoice estimate.
   if(!res||typeof res.model!=='string'||!res.usage||
-    (res.model!==t.model&&res.model!==anthropicSnapshots.get(t.model)))return null
+    (res.model!==t.model&&res.model!==verifiedClaudeAliasSnapshot(t.model)))return null
   const u=res.usage
   const values=[u.input_tokens,u.output_tokens,u.cache_read_input_tokens===undefined?0:u.cache_read_input_tokens,u.cache_creation_input_tokens===undefined?0:u.cache_creation_input_tokens].map(v=>typeof v==='number'?count(v):null)
   if(values.some(v=>v===null))return null

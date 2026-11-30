@@ -269,7 +269,7 @@ Workspace members can upload an exported `.eml` message through **Propose an SOP
 
 Enable the `calendar.calendars.readonly` scope in the staging Google OAuth consent configuration and reconnect the primary and secondary test accounts after deploying this commit. Selected Hachi accounts request this metadata scope alongside `calendar.events` so the executor can verify the calendar ID. Existing tokens issued with only the events scope need fresh consent. [Google Calendar identity scopes](https://developers.google.com/workspace/calendar/api/v3/reference/calendars/get)
 
-Governed model receipts can settle against the existing Claude Haiku 4.5 and Sonnet 4.5 alias tariffs when the response identifies the exact documented snapshot for that alias. A different snapshot still requires explicit reconciliation. [Anthropic model IDs](https://platform.claude.com/docs/en/about-claude/models/model-ids-and-versions)
+Governed model receipts can settle against the existing Claude Haiku 4.5 alias tariff when the response identifies its exact documented snapshot. A different snapshot still requires explicit reconciliation. [Anthropic model IDs](https://platform.claude.com/docs/en/about-claude/models/model-ids-and-versions)
 
 ### Managed Browserbase budget
 
