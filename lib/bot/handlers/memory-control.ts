@@ -52,6 +52,14 @@ function isMemorySearchCommand(text: string) {
   )
 }
 
+export function isMemoryMutationCommand(text: string) {
+  const lower = (text || '').toLowerCase().trim()
+  return lower === 'memory on' || lower === 'memory off' ||
+    lower === 'turn memory on' || lower === 'turn memory off' ||
+    lower === 'clear my memory' || lower.startsWith('forget ') ||
+    lower.startsWith('delete memory') || lower.startsWith('remove memory')
+}
+
 export function isMemoryControlCommand(text: string) {
   const lower = (text || '').toLowerCase().trim()
 
@@ -61,20 +69,12 @@ export function isMemoryControlCommand(text: string) {
     lower === 'memories' ||
     lower === 'show memory' ||
     lower === 'show my memory' ||
-    lower === 'memory on' ||
-    lower === 'memory off' ||
-    lower === 'turn memory on' ||
-    lower === 'turn memory off' ||
     lower === 'what do you know about me' ||
     lower === 'what do you remember' ||
     lower === 'what do you remember about me' ||
     lower === 'what you remember about me' ||
     isMemorySearchCommand(text) ||
-    lower.startsWith('forget ') ||
-    lower.startsWith('delete memory') ||
-    lower.startsWith('remove memory') ||
-    lower === 'clear my memory' ||
-    lower === 'forget everything' ||
+    isMemoryMutationCommand(text) ||
     /^(?:export|download|send me|give me)\s+(?:all\s+)?(?:my\s+)?(?:memory|memories|everything you (?:know|remember)(?: about me)?|my data)\s*[.!]?$/i.test(lower)
   )
 }

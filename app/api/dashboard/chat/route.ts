@@ -619,6 +619,22 @@ async function handleChatPost(req: NextRequest) {
         return NextResponse.json({runId:'memory-export',status:'completed',capability:'orchestrator',risk:'low',readOnly:true,mutated:false,text:exported,handledBy:'memory-export'})
       }
     }
+    // Use the same verified memory writes as WhatsApp, ahead of paid chat routing.
+    // A forget receipt contains the removed text, so it must not go back into conversation history.
+    if (text === originalUserText && /^(?:forget\s|(?:delete|remove|clear)\s|(?:turn\s+)?memory\s)/i.test(text)) {
+      const { isMemoryMutationCommand, buildMemoryControlReply } = await import('@/lib/bot/handlers/memory-control')
+      if (isMemoryMutationCommand(text)) {
+        const { detectPreferenceForget } = await import('@/lib/bot/handlers/preferences')
+        if (!detectPreferenceForget(text)) {
+          const owner = Number(session.telegramId)
+          if (!Number.isSafeInteger(owner) || String(owner) !== session.telegramId) {
+            return NextResponse.json({ error: 'memory_owner_unavailable' }, { status: 422 })
+          }
+          const reply = await buildMemoryControlReply(owner, text)
+          return NextResponse.json({ text: reply, handledBy: 'memory-control' }, { headers: { 'Cache-Control': 'no-store' } })
+        }
+      }
+    }
     // "Track my orders" (6 Nov, owner): open orders from the shops' emails in Gmail, read-only.
     const orderList=(globalThis as any).process?.env?.VERCEL_ENV?await import('@/lib/agent/order-tracking').then(m=>m.tryOrderList(actor,text),()=>null):null
     if(orderList){
