@@ -213,13 +213,17 @@ export async function buildDraftRepliesReply(telegramId:number){
  * is seen in the latest 30 INBOX emails or when Gmail cannot be read (the caller then sends the plain reminder).
  * Null is inconclusive: it must never be reported as "hasn't replied". */
 export async function latestEmailFrom(telegramId:number,name:string,sinceIso:string):Promise<{subject:string;at:string}|null>{
-  const access=await gmailAccess(telegramId)
-  if(!access.connected)return null
-  const rows=await fetchLatestEmails(access.accessToken,30)
-  const needle=String(name||'').toLowerCase().split(/\s+/)[0]
-  const since=Date.parse(sinceIso)
-  const hit=rows.find((r:any)=>String(r.from||'').toLowerCase().includes(needle)&&Number(r.internalDate||Date.parse(r.date||''))>since)
-  return hit?{subject:clean(redactEmailAuthSecrets(String(hit.subject||'')),120),at:new Date(Number(hit.internalDate||Date.parse(hit.date))).toISOString()}:null
+  const read = async () => {
+    const access=await gmailAccess(telegramId)
+    if(!access.connected)return null
+    const rows=await fetchLatestEmails(access.accessToken,30)
+    const needle=String(name||'').toLowerCase().split(/\s+/)[0]
+    const since=Date.parse(sinceIso)
+    const hit=rows.find((r:any)=>String(r.from||'').toLowerCase().includes(needle)&&Number(r.internalDate||Date.parse(r.date||''))>since)
+    return hit?{subject:clean(redactEmailAuthSecrets(String(hit.subject||'')),120),at:new Date(Number(hit.internalDate||Date.parse(hit.date))).toISOString()}:null
+  }
+  if (typeof process === 'undefined' || process.env.GOGO_HACHI_ENFORCEMENT !== '1') return read()
+  return (await import('@/lib/agent/governed-google-read')).withGovernedGmailReadBatch(telegramId, read)
 }
 
 

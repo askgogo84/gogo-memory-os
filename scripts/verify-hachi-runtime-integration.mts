@@ -674,6 +674,58 @@ try{
 console.log('Real model/search entry points deny revoked, nested and closed scopes and preserve never-selected requests')
 
 const deliveryAdapter=await import('../lib/agent/governed-whatsapp-delivery')
+let gmailAllowed=true,gmailReads=0
+const {withGovernedGmailReadBatch}=isolateSourceFunctions('lib/agent/governed-google-read.ts',['withGovernedGmailReadBatch'],{
+  exactSessionOwnerId:(id:unknown)=>id===101||id==='101'?'101':null,
+  selectedModelOwner:()=>({kind:'governed',owner:'101'}),
+  GovernedModelError:Error,
+  withGovernedForeground,bindGovernedForegroundOwner,currentGovernedRun,withGovernedPersonalRun,
+  foregroundInTime:()=>true,
+  foregroundRuntime:async()=>googleRt,
+  openPersonalGovernedRuntimeForOwner:async()=>googleRt,
+  permission:async(owner:string,operation:string)=>{
+    assert.equal(owner,'101')
+    assert.equal(operation,'google.gmail.read')
+    return gmailAllowed
+  }
+})
+await withGovernedGmailReadBatch(101,async()=>{
+  const scope=currentGovernedRun()
+  assert.equal(scope?.owner,'101')
+  assert.equal(scope?.runtime,googleRt)
+  assert.equal(await scope?.authorize(),true)
+  gmailReads++
+  gmailAllowed=false
+  assert.equal(await scope?.authorize(),false)
+})
+assert.equal(currentGovernedRun(),null)
+await assert.rejects(()=>withGovernedGmailReadBatch(101,async()=>{gmailReads++}),/authority_revoked/)
+assert.equal(gmailReads,1)
+
+let outcomeState='completed'
+const deliveryWrites:unknown[][]=[]
+const fixtureOutcome={operation:'whatsapp.meta.outcome.template',url:'https://example.invalid/fixture',headers:{},body:'{}'}
+const {sendGovernedOutcomeMessage}=isolateSourceFunctions('lib/agent/governed-whatsapp-delivery.ts',['sendGovernedOutcomeMessage'],{
+  withGovernedForeground,bindGovernedForegroundOwner,currentGovernedRun,
+  foregroundInTime:()=>true,
+  selectedModelOwner:()=>({kind:'governed',owner:'101'}),
+  governedTaskOutcomeAllowed:async()=>true,
+  governedOutcomeMessage:()=>fixtureOutcome,
+  openPersonalGovernedRuntimeForOwner:async()=>null,
+  foregroundRuntime:async()=>({boundedConnector:async()=>({state:outcomeState,value:'wamid.fixture1'})}),
+  recordMeterEvent:async(...args:unknown[])=>{deliveryWrites.push(args)},
+  persistAcceptedChunk:async(...args:unknown[])=>{deliveryWrites.push(args)},
+  process:{env:{}}
+})
+const fixtureOutcomeInput={owner:'101',to:'fixture',text:'fixture',token:'fixture-token',request:fixtureOutcome,authorize:async()=>true}
+assert.equal(await sendGovernedOutcomeMessage(fixtureOutcomeInput),'wamid.fixture1')
+assert.deepEqual(JSON.parse(JSON.stringify(deliveryWrites)),[
+  [{vendor:'meta',category:'whatsapp.outbound',metadata:{template:true}},'101'],
+  ['wamid.fixture1','fixture-token',1,1],
+])
+outcomeState='unknown'
+await assert.rejects(()=>sendGovernedOutcomeMessage(fixtureOutcomeInput),/governed_whatsapp_unknown/)
+assert.equal(deliveryWrites.length,2)
 const deliveryToken='00000000-0000-4000-8000-000000000012'
 const twilioEnv={TWILIO_ACCOUNT_SID:'AC'+'a'.repeat(32),TWILIO_AUTH_TOKEN:'fixture-auth',TWILIO_WHATSAPP_NUMBER:'whatsapp:+15555550133',TWILIO_STATUS_CALLBACK_URL:'https://example.test/status'}
 const twilioRequest=deliveryAdapter.governedOutcomeMessage('15555550123','Task complete',deliveryToken,twilioEnv)

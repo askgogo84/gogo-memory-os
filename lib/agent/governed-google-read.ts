@@ -9,7 +9,7 @@ import {capabilityPermissionLevel} from './adaptive-autonomy'
 import type {AgentCapability} from './policy'
 import {gmailConsentState} from './gmail-consent'
 import {selectedModelOwner,GovernedModelError} from './governed-model-call'
-import {currentGovernedRun,currentGovernedForeground,foregroundRuntime,foregroundInTime} from './governed-run-context'
+import {currentGovernedRun,currentGovernedForeground,foregroundRuntime,foregroundInTime,withGovernedForeground,bindGovernedForegroundOwner,withGovernedPersonalRun} from './governed-run-context'
 import {openPersonalGovernedRuntimeForOwner,type GovernedRuntime} from './governed-runtime'
 import {exactCalendarAccount} from './governed-calendar-create'
 import {googleRequestShape,type GoogleOperation,type GoogleRequest} from './governed-connector-shapes'
@@ -59,6 +59,23 @@ async function permission(owner:string,op:GoogleOperation):Promise<boolean>{
   // Workspace's refresh credential may also authorize Drive/Contacts. Gmail
   // read consent is still required before any mailbox call.
   return await permitted('files')||await permitted('contacts')||(await gmailConsentState(owner))==='on'&&await permitted('email')
+}
+// One owner-bound allowance for a whole background mailbox read, including
+// token refresh. Recheck Gmail-specific consent even on the shared refresh API.
+export async function withGovernedGmailReadBatch<T>(rawOwner: string | number, work: () => Promise<T>): Promise<T> {
+  const owner = exactSessionOwnerId(rawOwner)
+  if (!owner) throw new GovernedModelError('connector_identity_mismatch')
+  const selected = selectedModelOwner(owner)
+  if (selected.kind === 'legacy') return work()
+  if (selected.kind !== 'governed' || selected.owner !== owner) throw new GovernedModelError('connector_identity_mismatch')
+  return withGovernedForeground(async () => {
+    bindGovernedForegroundOwner(owner, true)
+    const parent = currentGovernedRun()
+    const inTime = () => foregroundInTime(owner) && (!parent || parent.inTime())
+    const runtime = parent?.runtime ?? await foregroundRuntime(owner, () => openPersonalGovernedRuntimeForOwner(owner))
+    if (!runtime) throw new GovernedModelError('policy_unavailable')
+    return withGovernedPersonalRun(owner, runtime, inTime, work, () => permission(owner, 'google.gmail.read'))
+  }, 25_000)
 }
 type SendAuthority={actorId:string;senderAccount:string;expectedBody:string;authorize:()=>Promise<boolean>}
 type BookingAuthority={actorId:string;credentialKey:string;expectedUrl:string;expectedBody:string;authorize:()=>Promise<boolean>}

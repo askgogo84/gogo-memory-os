@@ -1,3 +1,4 @@
+import { recordMeterEvent } from '@/lib/metering/record'
 import { maskOutboundIdentifiers } from '@/lib/security/outbound-identifiers'
 import { sanitizeMarkdownForWhatsApp } from '@/lib/whatsapp'
 import { metaGraphBase, metaTemplatePayload, metaTextPayload } from '@/lib/channels/whatsapp-provider/meta'
@@ -90,6 +91,11 @@ export async function sendGovernedOutcomeMessage(p: { owner: string; to: string;
       return id
     }, inTime)
     if (result.state !== 'completed') throw Error('governed_whatsapp_' + result.state)
+    void recordMeterEvent({
+      vendor: operation.startsWith('whatsapp.meta.') ? 'meta' : 'twilio',
+      category: 'whatsapp.outbound',
+      metadata: { template: operation.endsWith('.template') },
+    }, p.owner).catch(() => {})
     await persistAcceptedChunk(result.value, p.token, 1, 1)
     return result.value
   }, 15_000)

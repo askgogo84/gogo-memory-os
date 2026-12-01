@@ -172,20 +172,24 @@ async function deadlineItems(owner: string, db: any, now: number, newerMail: Non
 }
 
 async function defaultNewerMail(owner: string, sender: string, sinceMs: number, mailbox?: string): Promise<boolean | null> {
-  const addr = (sender.match(/[^\s<>@]+@[^\s<>@]+\.[a-z]{2,}/i)?.[0] || '').toLowerCase()
-  if (!addr) return null
-  const { gmailAccessForOwner } = await import('./open-loops') as any
-  if (typeof gmailAccessForOwner !== 'function') return null
-  const access = await gmailAccessForOwner(owner)
-  if (!access?.accessToken) return null
-  // Only the primary inbox is searched here; a mail judged in another mailbox is unknown, so no follow-up (review).
-  if (!mailbox || String(access.ownEmail || '').toLowerCase() !== mailbox.toLowerCase()) return null
-  const { searchGmailThreads } = await import('@/lib/services/google-gmail')
-  const after = Math.floor(sinceMs / 1000)
-  const threads = await searchGmailThreads(access.accessToken, `from:${addr} after:${after}`, 5, { raw: true }).catch(() => null)
-  if (!Array.isArray(threads)) return null
-  // Only mail FROM that sender counts, and only after the flagged mail was judged.
-  return threads.some(t => (t.messages || []).some(m => Number(m.internalDate || 0) > sinceMs && String(m.from || '').toLowerCase().includes(addr)))
+  const read = async () => {
+    const addr = (sender.match(/[^\s<>@]+@[^\s<>@]+\.[a-z]{2,}/i)?.[0] || '').toLowerCase()
+    if (!addr) return null
+    const { gmailAccessForOwner } = await import('./open-loops') as any
+    if (typeof gmailAccessForOwner !== 'function') return null
+    const access = await gmailAccessForOwner(owner)
+    if (!access?.accessToken) return null
+    // Only the primary inbox is searched here; a mail judged in another mailbox is unknown, so no follow-up (review).
+    if (!mailbox || String(access.ownEmail || '').toLowerCase() !== mailbox.toLowerCase()) return null
+    const { searchGmailThreads } = await import('@/lib/services/google-gmail')
+    const after = Math.floor(sinceMs / 1000)
+    const threads = await searchGmailThreads(access.accessToken, `from:${addr} after:${after}`, 5, { raw: true }).catch(() => null)
+    if (!Array.isArray(threads)) return null
+    // Only mail FROM that sender counts, and only after the flagged mail was judged.
+    return threads.some(t => (t.messages || []).some(m => Number(m.internalDate || 0) > sinceMs && String(m.from || '').toLowerCase().includes(addr)))
+  }
+  if (typeof process === 'undefined' || process.env.GOGO_HACHI_ENFORCEMENT !== '1') return read()
+  return (await import('@/lib/agent/governed-google-read')).withGovernedGmailReadBatch(owner, read)
 }
 
 async function defaultEvents(owner: string): Promise<EventItem[]> {
