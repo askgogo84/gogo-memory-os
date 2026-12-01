@@ -2,7 +2,7 @@ import { tryRunGmailContextCommand, tryRunGmailSendCommand } from './gmail-send'
 import { tryStopWatcherFromCommand } from './watch-command'
 import { randomUUID } from 'node:crypto'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { fetchPrimaryCalendarEvents } from '@/lib/google-calendar'
+import { fetchPrimaryCalendarEvents, fetchPrimaryCalendarEventsPage } from '@/lib/google-calendar'
 import { normalizeTimezone, parseLocalDateTime } from '@/lib/timezone'
 import { capabilityPermissionLevel } from './adaptive-autonomy'
 import { latestTypedContext, rememberTypedObjects, normalizedObjectTitle, selectedTypedObject, typedOrdinal, typedMutationOwner } from './typed-object-context'
@@ -210,7 +210,11 @@ export async function tryTypedTimeRouting(p:{actor:AgentActor;text:string;surfac
       // checked again before staging and immediately before provider execution.
       try{access=await calendarAccessForUpdate(p.actor,true)}catch(e:any){if(explicitCalendar||owner==='calendar'||e?.message!=='calendar_not_connected')throw e}
       if(access){
-        const events=selected?[await readExactCalendarEvent(access.token,selected.id)]:await fetchPrimaryCalendarEvents(access.token,new Date(Date.now()-86400000).toISOString(),new Date(Date.now()+31*86400000).toISOString(),'TYPED_CALENDAR_READ_FAILED')
+        const timeMin=new Date(Date.now()-86400000).toISOString()
+        const timeMax=new Date(Date.now()+31*86400000).toISOString()
+        const deletionPage=deleteTarget?await fetchPrimaryCalendarEventsPage(access.token,timeMin,timeMax,'TYPED_CALENDAR_READ_FAILED',100):null
+        if(deletionPage?.hasMore)return clarify('I could not check every Calendar result for that title. Nothing has changed. Open Calendar to identify the exact event.')
+        const events=selected?[await readExactCalendarEvent(access.token,selected.id)]:deletionPage?.events??await fetchPrimaryCalendarEvents(access.token,timeMin,timeMax,'TYPED_CALENDAR_READ_FAILED')
         let matches=selected?events:deleteTarget?events.filter(e=>literalTitle(e.summary)===literalTitle(target)):namedMatches(events,e=>e.summary)
         // Preserve deterministic current-time selectors without reviving fuzzy
         // mutation routing. More than one matching event still requires a choice.
