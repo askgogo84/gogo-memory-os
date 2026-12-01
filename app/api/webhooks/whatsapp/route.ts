@@ -1050,6 +1050,19 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
 
     // WhatsApp marks forwarded messages; they are someone else's words shared with Gogo (29 Oct live).
     const forwardedMessage = String(formData.get('Forwarded') || '').toLowerCase() === 'true'
+    if(!forwardedMessage&&!preserveFriendFlow&&!incoming.wasVoice&&!numMedia&&/^(?:please\s+)?(?:moved?|rescheduled?|shift(?:ed)?)\s+(?:(?:this|that|the|my)\s+reminder\s+)?to\s+(?:today|tomorrow|tmrw|tmw)\b/i.test(text)){
+      const {tryDeliveredReminderReschedule}=await import('@/lib/agent/delivered-reminder-reschedule')
+      const reply=await tryDeliveredReminderReschedule({
+        actor:{userId:String(resolvedUser.id),legacyTelegramId:resolvedUser.telegramId,whatsappId:String(resolvedUser.whatsappId||''),name:resolvedUser.name||'Gogo'},
+        phone:from,text,replyToSid:String(formData.get('OriginalRepliedMessageSid')||''),signed:signatureAudit.verdict.outcome==='valid',
+      })
+      if(reply){
+        await saveConversation(resolvedUser.telegramId,'user',text)
+        await saveConversation(resolvedUser.telegramId,'assistant',reply)
+        await sendWhatsAppMessage(from,reply)
+        return new NextResponse(emptyTwiml(),{status:200,headers:{'Content-Type':'text/xml'}})
+      }
+    }
     // Front door step 1 (owner-approved, 12 Nov): shadow comparison only, scheduled before any handler can return, on the
     // text as typed. Off unless GOGO_BRAIN_FRONT_DOOR_SHADOW lists the owner. Runs in after(); it never sends anything.
     if (!preserveFriendFlow && process.env.GOGO_BRAIN_FRONT_DOOR_SHADOW) await import('@/lib/agent/front-door-shadow').then(m => m.scheduleFrontDoorShadow({ phone: from, telegramId: resolvedUser.telegramId, text, name: resolvedUser.name || profileName, timezone: (resolvedUser as any).timezone || null, userId: String(resolvedUser.id), whatsappId: String(resolvedUser.whatsappId || from), forwarded: forwardedMessage })).catch(() => {})
