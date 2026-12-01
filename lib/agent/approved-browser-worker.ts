@@ -130,6 +130,10 @@ export async function runBackgroundBrowserRead(runId: string): Promise<ApprovedB
   if (meta.slot_check && typeof meta.slot_check === 'object') {
     const { runLiveSlotCheck, liveSlotMessage } = await import('./live-slots')
     try {
+      if (meta.browser_governance_required === true) {
+        const { assertBrowserRunGovernance } = await import('./browser-command')
+        await assertBrowserRunGovernance(meta, String(claimed.telegram_id))
+      }
       const venues = await runLiveSlotCheck({ userId: actor.userId, runId, req: meta.slot_check })
       const text = liveSlotMessage(meta.slot_check, venues)
       const at = new Date().toISOString()
@@ -169,6 +173,10 @@ export async function runVenueBrowseForRun(run: { id: string; telegram_id: strin
   const started = Date.now()
   let outcome: { found: string; text: string | null } = { found: 'unread', text: null }
   try {
+    if (run.metadata_json?.browser_governance_required === true) {
+      const { assertBrowserRunGovernance } = await import('./browser-command')
+      await assertBrowserRunGovernance(run.metadata_json, run.telegram_id)
+    }
     const { runVenueBrowse } = await import('@/lib/events/venue-browse')
     outcome = await runVenueBrowse(actor, run.metadata_json?.venue_enquiry, budgetMs ? { budgetMs } : {})
   } catch (err: any) { console.error('VENUE_BROWSE_RUN_FAILED:', run.id, String(err?.message || '').replace(/[^a-z0-9_: ]/gi, '').slice(0, 80)) }

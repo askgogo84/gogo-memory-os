@@ -145,3 +145,70 @@ await assert.rejects(()=>unsafeMode.restore({actor:unsafeMode.actor,runId:unsafe
   /browser_control_unavailable/,'execute mode may not be restored through read-only entrypoint')
 assert.equal(unsafeMode.started(),0)
 console.log('PASS: actual standalone browser handoff restores without a fake commerce parent; owner, policy and linked controls remain fenced')
+
+const pinStart=browser.indexOf('export async function assertBrowserRunGovernance(')
+const pinEnd=browser.indexOf('async function makeRun(',pinStart)
+const queueStart=browser.indexOf('export async function queueBrowserRead(')
+const queueEnd=browser.indexOf('export async function createApprovalBrowserRun(',queueStart)
+assert.ok(pinStart>=0&&pinEnd>pinStart&&queueStart>=0&&queueEnd>queueStart)
+const pinFixtureSource=browser.slice(pinStart,pinEnd)+resumeBody+browser.slice(queueStart,queueEnd)
+const pinFixtureCode=ts.transpileModule(pinFixtureSource,{
+  compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}
+}).outputText
+const rolloutEnv:Record<string,string|undefined>={GOGO_HACHI_ENFORCEMENT:'1',GOGO_HACHI_PERSONAL_OWNERS:'42'}
+const actor={legacyTelegramId:42}
+let persisted:any,permissionChecks=0,runtimeChecks=0
+const labExports:any={}
+const fixtureDb={from(table:string){
+  assert.equal(table,'agent_runs')
+  const q:any={
+    eq:()=>q,
+    select:()=>q,
+    update(patch:any){if(patch.metadata_json)persisted=patch.metadata_json;return q},
+    maybeSingle:async()=>({data:{type:'secure_browser',status:'paused',metadata_json:persisted},error:null}),
+  }
+  return q
+}}
+runInNewContext(pinFixtureCode,{
+  exports:labExports,
+  process:{env:rolloutEnv},Date,URL,console,
+  require(id:string){
+    assert.equal(id,'./governed-runtime')
+    return {governedEnabled:(scope:string,owner:string)=>{
+      runtimeChecks++
+      return scope==='personal'&&rolloutEnv.GOGO_HACHI_ENFORCEMENT==='1'&&rolloutEnv.GOGO_HACHI_PERSONAL_OWNERS===owner
+    }}
+  },
+  supabaseAdmin:fixtureDb,
+  parseBrowserCommand:()=>({url:'https://example.com',objective:'Read the page',mode:'read'}),
+  makeRun:async()=>({runId:'fixture-browser-run'}),
+  retiredRunReason:()=>null,
+  permission:async()=>{permissionChecks++;return 'read'},
+  commandFlow:()=>undefined,
+  evaluateAgentExecutionPolicy:()=>({allowed:true}),
+  safe:(value:unknown)=>String(value??''),
+  evaluateAgentSentinel:()=>({allowed:false,reason:'fixture_provider_stop'}),
+},{filename:'browser-governance-pin-fixture.js'})
+
+await labExports.queueBrowserRead({actor,surface:'whatsapp',text:'Read the page',metadata:{browser_governance_required:false}})
+assert.equal(persisted.browser_governance_required,true,'caller metadata cannot remove the queue pin')
+const pinned=persisted
+for(const set of [
+  {GOGO_HACHI_ENFORCEMENT:'1',GOGO_HACHI_PERSONAL_OWNERS:''},
+  {GOGO_HACHI_ENFORCEMENT:'0',GOGO_HACHI_PERSONAL_OWNERS:'42'},
+]){
+  Object.assign(rolloutEnv,set)
+  const before=permissionChecks
+  await assert.rejects(labExports.resumePausedBrowserRun({actor,runId:'fixture-browser-run'}),/browser_run_governance_revoked/)
+  assert.equal(permissionChecks,before,'revoked pinned run stops before browser preflight')
+}
+Object.assign(rolloutEnv,{GOGO_HACHI_ENFORCEMENT:'1',GOGO_HACHI_PERSONAL_OWNERS:'42'})
+persisted=pinned
+await assert.rejects(labExports.resumePausedBrowserRun({actor,runId:'fixture-browser-run'}),/fixture_provider_stop/)
+Object.assign(rolloutEnv,{GOGO_HACHI_ENFORCEMENT:'0',GOGO_HACHI_PERSONAL_OWNERS:''})
+const previousRuntimeChecks=runtimeChecks
+await labExports.queueBrowserRead({actor,surface:'whatsapp',text:'Read the page',metadata:{browser_governance_required:true}})
+assert.equal(persisted.browser_governance_required,false,'ordinary runs retain the existing legacy route')
+await assert.rejects(labExports.resumePausedBrowserRun({actor,runId:'fixture-browser-run'}),/fixture_provider_stop/)
+assert.equal(runtimeChecks,previousRuntimeChecks)
+console.log('Queued browser runs retain rollout authority across resume, with zero provider dispatch in the fixture')

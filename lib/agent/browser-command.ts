@@ -319,6 +319,12 @@ async function activity(tg:number,runId:string,event:string,message:string,metad
   if(error)console.error('BROWSER_AGENT_ACTIVITY_FAILED:',error.message)
 }
 
+export async function assertBrowserRunGovernance(metadata: { browser_governance_required?: unknown }, owner: string) {
+  if (metadata.browser_governance_required !== true) return
+  const { governedEnabled } = await import('./governed-runtime')
+  if (!governedEnabled('personal', owner)) throw new Error('browser_run_governance_revoked')
+}
+
 async function makeRun(params:{actor:AgentActor;surface:AgentSurface;command:BrowserCommand}){
   const now=new Date().toISOString();const host=new URL(params.command.url).hostname
   const {data,error}=await supabaseAdmin.from('agent_runs').insert({
@@ -454,6 +460,7 @@ async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:strin
   const {data:currentRun,error:currentRunError}=await supabaseAdmin.from('agent_runs').select('metadata_json').eq('id',params.runId).eq('telegram_id',String(tg)).maybeSingle()
   if(currentRunError||!currentRun)throw new Error('browser_handoff_run_unavailable')
   const runMetadata:any=currentRun.metadata_json||{}
+  if (runMetadata.browser_governance_required === true) await assertBrowserRunGovernance(runMetadata, String(tg))
   const persistentCommerce=Boolean(runMetadata.commerce_parent_id||runMetadata.comparison_parent_id)&&params.mode==='read'
   const accountCreation=params.command.flow==='account_creation'
   const providerBooking=params.command.flow==='provider_booking'&&params.mode==='execute'
@@ -816,6 +823,7 @@ export async function restoreReadBrowserHandoff(params:{actor:AgentActor;runId:s
   const linked=Boolean(meta?.commerce_parent_id||meta?.comparison_parent_id)
   const standalone=!params.linkedOnly&&!linked&&run?.status==='paused'&&meta?.plan_type==='secure_browser'&&Boolean(meta?.handoff?.takeoverUrl)
   if(error||!run||retiredRunReason(run)||!['paused','completed','failed'].includes(run.status)||meta?.mode!=='read'||(!linked&&!standalone)||meta.browser_safe_to_retry===false)throw new Error('browser_control_unavailable')
+  if (meta.browser_governance_required === true) await assertBrowserRunGovernance(meta, owner)
   let target:URL
   try{target=new URL(String(meta.url||''))}catch{throw new Error('browser_control_unavailable')}
   if(!['https:','http:'].includes(target.protocol)||target.username||target.password||!target.hostname||target.hostname==='localhost'||target.hostname.endsWith('.local'))throw new Error('browser_control_unavailable')
@@ -995,6 +1003,7 @@ export async function resumePausedBrowserRun(params:{actor:AgentActor;runId:stri
   if(retiredRunReason(run)||!['paused','failed','waiting_approval'].includes(String(run.status)))throw new Error('browser_resume_not_paused')
 
   const meta:any=run.metadata_json||{}
+  if (meta.browser_governance_required === true) await assertBrowserRunGovernance(meta, String(tg))
   // An Events venue lookup (lib/events/venue-browse.ts) has its own runner. It is never run as a general read: that
   // would use the person's main browser and return the browser's written answer.
   if(meta.venue_browse===true||meta.venue_enquiry!==undefined)throw new Error('browser_resume_venue_lookup')
@@ -1185,8 +1194,10 @@ export async function queueBrowserRead(params:{actor:AgentActor;surface:AgentSur
   const tg=params.actor.legacyTelegramId
   const policy=evaluateAgentExecutionPolicy({capability:'browser',permissionLevel:await permission(tg),mode:'read',risk:'low',irreversible:false,approvalStatus:null})
   if(!policy.allowed)return null
+  const governanceRequired = (globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT === '1'
+    && (await import('./governed-runtime')).governedEnabled('personal', String(tg))
   const {runId}=await makeRun({actor:params.actor,surface:params.surface,command})
-  const metadata={plan_type:'secure_browser',url:command.url,objective:command.objective,mode:'read',risk:'low',approval_action:null,vault_credential_id:null,flow:null,notify_suffix:String(params.notifySuffix||'').slice(0,900)||null,...(params.metadata||{})}
+  const metadata={plan_type:'secure_browser',url:command.url,objective:command.objective,mode:'read',risk:'low',approval_action:null,vault_credential_id:null,flow:null,notify_suffix:String(params.notifySuffix||'').slice(0,900)||null,...(params.metadata||{}),browser_governance_required:governanceRequired}
   const {error:queueError}=await supabaseAdmin.from('agent_runs').update({status:'paused',error:'background_read_queued',summary:'Gogo is opening this page in the background.',metadata_json:metadata,updated_at:new Date().toISOString()}).eq('id',runId).eq('telegram_id',String(tg))
   // A run that never reached the queue would be picked up by nobody; say so instead of promising a result.
   if(queueError)throw new Error('background_read_queue_save_failed')
