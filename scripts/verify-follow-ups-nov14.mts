@@ -108,6 +108,8 @@ const deps = (state: any, env: any) => ({ now: () => state.now, env, db: fakeDb(
     eq(await fu.runFollowUps('-884501501', deps(pending, selection)), { ok: false, reason: 'skipped' }, 'retry uses the same receipt claim')
     eq(calls[1].p_key, calls[0].p_key, 'retry does not open a new daily slot')
     eq(state.agent_activity.length, 1, 'the original follow-up source is retained')
+    eq(await fu.runFollowUps('-884501501', deps({ ...pending, agent_open_loops: [] }, selection)), { ok: true, reason: 'nothing_due' }, 'a resolved follow-up is no longer retried')
+    eq(calls.length, 2, 'the old receipt is never reclaimed after the source stops qualifying')
     sends.length = 0
   } finally { supabaseAdmin.rpc = savedRpc }
 }

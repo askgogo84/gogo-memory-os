@@ -277,18 +277,6 @@ export async function runFollowUps(owner: string, deps: Deps = {}) {
   if (!sent) return { ok: false, reason: 'history_unavailable' }
   const today = localDay(now, tz)
   const governed = live && await followupUsesGovernance(owner, env)
-  if (governed) {
-    for (const prior of sent) {
-      if (localDay(prior.at, tz) !== today || !prior.deliveryKey || !prior.deliveryLabel) continue
-      const { data: receipt, error } = await db.from('notification_deliveries')
-        .select('state,attempts,send_started_at,retry_at').eq('delivery_key', prior.deliveryKey).eq('owner_id', owner).maybeSingle()
-      if (error) return { ok: false, reason: 'receipt_unavailable' }
-      if (receipt?.state === 'pending' && receipt.attempts > 0 && !receipt.send_started_at && Date.parse(receipt.retry_at) <= now) {
-        const state = await deliverGovernedFollowup({ owner, phone: String(user.whatsapp_id), label: prior.deliveryLabel, key: prior.deliveryKey, db, timezone: tz })
-        return state === 'provider_accepted' ? { ok: true, mode: 'live', kind: prior.kind } : { ok: false, reason: state }
-      }
-    }
-  }
   const shadow = await (deps.shadowHistory || (id => recentShadowRows(id, 'followup', FOLLOWUP_REPEAT_DAYS * 24)))(owner)
   if (!shadow) return { ok: false, reason: 'history_unavailable' }
   // Repeats are judged against what was SENT for live owners and what was LOGGED for shadow-only owners.
@@ -303,6 +291,22 @@ export async function runFollowUps(owner: string, deps: Deps = {}) {
     deadlineItems(owner, db, now, deps.newerMail || defaultNewerMail).catch(() => [] as DeadlineItem[]),
     (deps.events || defaultEvents)(owner).catch(() => [] as EventItem[]),
   ])
+  if (governed) {
+    for (const prior of sent) {
+      if (localDay(prior.at, tz) !== today || !prior.deliveryKey || !prior.deliveryLabel) continue
+      const { data: receipt, error } = await db.from('notification_deliveries')
+        .select('state,attempts,send_started_at,retry_at').eq('delivery_key', prior.deliveryKey).eq('owner_id', owner).maybeSingle()
+      if (error) return { ok: false, reason: 'receipt_unavailable' }
+      if (receipt?.state !== 'pending' || receipt.attempts <= 0 || receipt.send_started_at || !(Date.parse(receipt.retry_at) <= now)) continue
+      const otherSent = new Set<string>(sent.filter(row => row !== prior).flatMap(row => row.keys))
+      const current = prior.kind === 'deadline' ? buildDeadline(deadlines, otherSent, now, tz)
+        : prior.kind === 'event' ? buildEvent(events, otherSent, origin)
+          : prior.kind === 'digest' ? buildDigest(loops || [], otherSent, now) : null
+      if (!current || current.label !== prior.deliveryLabel || JSON.stringify(current.keys) !== JSON.stringify(prior.keys)) continue
+      const state = await deliverGovernedFollowup({ owner, phone: String(user.whatsapp_id), label: current.label, key: prior.deliveryKey, db, timezone: tz })
+      return state === 'provider_accepted' ? { ok: true, mode: 'live', kind: prior.kind } : { ok: false, reason: state }
+    }
+  }
   const pick = pickFollowUp({ deadline: buildDeadline(deadlines, recent, now, tz), event: buildEvent(events, recent, origin), digest: buildDigest(loops || [], recent, now) }, digestToday)
   if (!pick) return { ok: true, reason: 'nothing_due' }
 
