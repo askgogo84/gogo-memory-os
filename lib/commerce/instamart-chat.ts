@@ -71,12 +71,12 @@ export async function tryInstamartChat(params: {telegramId: number | string; tex
 
 async function reviewInstamartOrder(owner: string, orderId: string): Promise<InstamartChatResult> {
   const unavailable = () => result('I couldn’t verify that order in the 20 most recent records. Check the exact order ID in the Swiggy app.', 'blocked')
-  if (!commerceEnabled('swiggy')) return unavailable()
+  if (!commerceEnabled('swiggy', owner)) return unavailable()
   try {
     const token = await readStoredCommerceConnection(owner, 'swiggy')
     if (!token || token.expiresAt <= Date.now() + 60_000) return unavailable()
     const authorized = async () => {
-      if (!commerceEnabled('swiggy')) return false
+      if (!commerceEnabled('swiggy', owner)) return false
       const current = await readStoredCommerceConnection(owner, 'swiggy')
       return current?.accessToken === token.accessToken && current.expiresAt > Date.now() + 30_000
     }
@@ -93,12 +93,12 @@ async function reviewInstamartOrder(owner: string, orderId: string): Promise<Ins
 
 async function reviewInstamartCheckout(owner: string, runId: string): Promise<InstamartChatResult> {
   const unavailable = () => result('I could not verify the same Instamart cart and its live payment options. Open Swiggy to review the current cart.', 'blocked', runId)
-  if (!commerceEnabled('swiggy')) return unavailable()
+  if (!commerceEnabled('swiggy', owner)) return unavailable()
   try {
     const [task, token] = await Promise.all([readCommerceTask(owner, runId), readStoredCommerceConnection(owner, 'swiggy')])
     if (!task || !token || token.expiresAt <= Date.now() + 60_000) return unavailable()
     const authorized = async () => {
-      if (!commerceEnabled('swiggy')) return false
+      if (!commerceEnabled('swiggy', owner)) return false
       const [current, connection] = await Promise.all([readCommerceTask(owner, runId), readStoredCommerceConnection(owner, 'swiggy')])
       return current?.updated_at === task.updated_at && current.metadata_json.state === 'cart_contents_verified' &&
         connection?.accessToken === token.accessToken && connection.expiresAt > Date.now() + 30_000
@@ -129,7 +129,7 @@ async function chooseAddress(owner: string, addresses: CommerceAddress[]): Promi
 }
 
 async function startInstamartOrder(owner: string, subject: string, requestText: string, surface: string): Promise<InstamartChatResult> {
-  if (!commerceEnabled('swiggy')) return result('Swiggy Instamart cannot be connected to AskGogo yet, so I cannot add items to your cart. You can order ' + subject + ' in the Swiggy app.', 'blocked')
+  if (!commerceEnabled('swiggy', owner)) return result('Swiggy Instamart cannot be connected to AskGogo yet, so I cannot add items to your cart. You can order ' + subject + ' in the Swiggy app.', 'blocked')
   const token = await readCommerceConnection(owner, 'swiggy').catch(() => null)
   if (!token) return result('Connect your Swiggy account first, then ask me again: ' + connectLink(), 'blocked')
   let task: CommerceTask | null = null
@@ -197,7 +197,7 @@ async function bindInstamartPick(owner: string, pick: 1 | 2 | 3): Promise<Instam
   if (!(await latestAssistantText(owner)).includes('to add it to your Instamart cart. Nothing is ordered')) return null
   const chosen = offer.options[pick - 1]
   if (!chosen) return result('That list has only ' + offer.options.length + ' option' + (offer.options.length === 1 ? '' : 's') + '. Reply with one of those numbers. Nothing was added.', 'paused', task.id)
-  if (!commerceEnabled('swiggy')) return result('Swiggy Instamart cannot be connected to AskGogo right now, so I did not add anything.', 'blocked', task.id)
+  if (!commerceEnabled('swiggy', owner)) return result('Swiggy Instamart cannot be connected to AskGogo right now, so I did not add anything.', 'blocked', task.id)
   const leaseKey = 'commerce:swiggy:' + owner
   const lease = await acquireBrainUserLease(leaseKey, 600).catch(() => null)
   if (!lease) return result('Another Instamart cart change is still running. Nothing new was added; reply ' + pick + ' again in a minute.', 'paused', task.id)

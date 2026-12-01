@@ -14,7 +14,7 @@ export async function POST(request: Request, context: {params: Promise<{runId: s
   if (blocked) return blocked
   const session = await requireAgentSession(request)
   if (!isAgentSession(session)) return session
-  if (!commerceEnabled('swiggy')) return NextResponse.json({error: 'provider_approval_required'}, {status: 409})
+  if (!commerceEnabled('swiggy', session.telegramId)) return NextResponse.json({error: 'provider_approval_required'}, {status: 409})
   let input: any
   try { input = await request.json() } catch { return NextResponse.json({error: 'invalid_selection'}, {status: 400}) }
   if (!input || !['add', 'check'].includes(input.action)) return NextResponse.json({error: 'invalid_selection'}, {status: 400})

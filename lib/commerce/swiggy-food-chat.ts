@@ -80,7 +80,7 @@ export async function trySwiggyFoodChat(params: {telegramId: number | string; te
 } = {}): Promise<SwiggyFoodChatResult | null> {
   const ask = parseSwiggyFoodAsk(params.text)
   if (!ask) return null
-  if (!(deps.enabled || (() => commerceEnabled('swiggy')))()) return null
+  if (!(deps.enabled || (() => commerceEnabled('swiggy', params.telegramId)))()) return null
   const owner = String(params.telegramId || '')
   if (!/^-?\d{1,16}$/.test(owner)) return null
   const subject = ask.dish || ask.restaurant || 'that'

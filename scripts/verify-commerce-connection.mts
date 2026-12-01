@@ -129,6 +129,39 @@ assert.equal(callbackCookie,'')
 const replay=await callback.GET(request,{params:Promise.resolve({provider:'swiggy'})})
 assert.match(replay.location,/connection_failed/)
 assert.equal(callbackExchanges,1,'consumed browser flow does not exchange again')
+const priorVercelEnv = process.env.VERCEL_ENV
+const priorPilot = process.env.COMMERCE_SWIGGY_PILOT_OWNERS
+try {
+  process.env.VERCEL_ENV = 'production'
+  delete process.env.COMMERCE_SWIGGY_PILOT_OWNERS
+  assert.equal(commerceEnabled('swiggy', '9223372036854775807'), false, 'a flag alone cannot open the hosted pilot')
+  process.env.COMMERCE_SWIGGY_PILOT_OWNERS = ' -101, 9223372036854775807, invalid '
+  assert.equal(commerceEnabled('swiggy', -101), true)
+  assert.equal(commerceEnabled('swiggy', '9223372036854775807'), true)
+  assert.equal(commerceEnabled('swiggy', '9223372036854775806'), false)
+  assert.equal(commerceEnabled('swiggy', Number.MAX_SAFE_INTEGER + 1), false)
+  assert.equal(commerceEnabled('swiggy'), false)
+  assert.equal(commerceEnabled('swiggy', '-0101'), false)
+  const pilotFlow = newCommerceFlow('swiggy', '-101', 'registered-client')
+  const pilotRequest = {url: `https://app.askgogo.in/api/commerce/swiggy/callback?code=fixture-code&state=${pilotFlow.state}`}
+  callbackOwner = '-101'
+  callbackCookie = vaultCrypto.encryptVaultValue(JSON.stringify(pilotFlow))
+  process.env.COMMERCE_SWIGGY_PILOT_OWNERS = '-102'
+  const removed = await callback.GET(pilotRequest, {params:Promise.resolve({provider:'swiggy'})})
+  assert.match(removed.location,/connection_failed/)
+  assert.equal(callbackExchanges,1,'removing an owner blocks an in-flight OAuth callback before exchange')
+  assert.equal(callbackCookie,'')
+  process.env.COMMERCE_SWIGGY_PILOT_OWNERS = '-101'
+  callbackCookie = vaultCrypto.encryptVaultValue(JSON.stringify(pilotFlow))
+  const pilot = await callback.GET(pilotRequest, {params:Promise.resolve({provider:'swiggy'})})
+  assert.match(pilot.location,/result=authorized/)
+  assert.equal(callbackExchanges,2)
+} finally {
+  if (priorVercelEnv === undefined) delete process.env.VERCEL_ENV
+  else process.env.VERCEL_ENV = priorVercelEnv
+  if (priorPilot === undefined) delete process.env.COMMERCE_SWIGGY_PILOT_OWNERS
+  else process.env.COMMERCE_SWIGGY_PILOT_OWNERS = priorPilot
+}
 const quoteScope={owner:'owner-a',runId:'run-a',basketKey:'milk-1L',deliveryContextId:'confirmed-home',service:'grocery' as const}
 const quote:CommerceQuote={...quoteScope,provider:'swiggy',addressId:'swiggy-home',observedAt:Date.now(),currency:'INR',evidence:'provider_cart',available:true,
   itemPaise:7700,deliveryPaise:2000,otherFeesPaise:500,discountPaise:0,payablePaise:10200,payableIncludesDelivery:true,

@@ -1,3 +1,5 @@
+import {exactSessionOwnerId} from '@/lib/dashboard/owner-identity'
+
 export type CommerceProvider = 'swiggy' | 'zepto'
 
 // Official metadata read 1 Oct 2026. Never accept endpoint URLs from chat or a tool response.
@@ -30,10 +32,16 @@ export function commerceOrigin() {
   return url.origin
 }
 
-export function commerceEnabled(provider: CommerceProvider) {
+export function commerceEnabled(provider: CommerceProvider, owner?: string | number) {
   // An operator enables this only after the provider approves the exact callback.
   // Merely deploying code must not imply that provider access was granted.
-  return process.env[`COMMERCE_${provider.toUpperCase()}_ENABLED`] === 'true'
+  if (process.env[`COMMERCE_${provider.toUpperCase()}_ENABLED`] !== 'true') return false
+  if (provider !== 'swiggy') return true
+  const allowlist = process.env.COMMERCE_SWIGGY_PILOT_OWNERS
+  // Hosted production requires an explicit, exact test-owner allowlist.
+  if (allowlist === undefined && process.env.VERCEL_ENV !== 'production' && process.env.NODE_ENV !== 'production') return true
+  const id = exactSessionOwnerId(owner)
+  return id !== null && (allowlist ?? '').split(',').some(entry => exactSessionOwnerId(entry.trim()) === id)
 }
 
 export function commerceCallback(provider: CommerceProvider) {

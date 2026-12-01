@@ -9,7 +9,7 @@ export async function GET(request: Request) {
   if (!isAgentSession(session)) return session
   try {
     const providers = await Promise.all((Object.keys(COMMERCE_PROVIDERS) as CommerceProvider[]).map(async provider => {
-      if (!commerceEnabled(provider)) return {provider, label: COMMERCE_PROVIDERS[provider].label, state: 'provider_approval_required'}
+      if (!commerceEnabled(provider, session.telegramId)) return {provider, label: COMMERCE_PROVIDERS[provider].label, state: 'provider_approval_required'}
       const token = await readCommerceConnection(session.telegramId, provider)
       return {provider, label: COMMERCE_PROVIDERS[provider].label, state: token ? 'authorized' : 'not_connected'}
     }))
