@@ -47,7 +47,7 @@ import { detectReadOnlyScheduleRequest, readTomorrowSchedule } from '@/lib/agent
 import { tryRunAppointmentResearch } from '@/lib/agent/appointment-research'
 import { tryRunAppointmentFollowup } from '@/lib/agent/appointment-followup'
 import { queueRestaurantReservationResearch } from '@/lib/agent/restaurant-reservation'
-import { tryRunBrowserCommand } from '@/lib/agent/browser-command'
+import { tryRunBrowserCommand, tryRunBrowserMetadataRead } from '@/lib/agent/browser-command'
 import { tryRunTrainResearch } from '@/lib/agent/train-research'
 import { handleInboxReplyRead, handleOpenLoopQuery, isOpenLoopQuery } from '@/lib/agent/open-loops'
 import { tryRunExpiryReminderPlan } from '@/lib/agent/compound-planner'
@@ -417,6 +417,14 @@ async function handleChatPost(req: NextRequest) {
       if(taste){
         await saveConversation(user.telegram_id,text,taste)
         return NextResponse.json({text:taste,handledBy:'taste',status:'completed'})
+      }
+    }
+    // Explicit page metadata reads use the existing governed browser route before context-first modeling.
+    if(text===originalUserText&&typeof tryRunBrowserMetadataRead==='function'){
+      const browser=await tryRunBrowserMetadataRead({actor,surface:'web',text})
+      if(browser){
+        await saveConversation(user.telegram_id,text,browser.text)
+        return NextResponse.json(browser)
       }
     }
     // Context-first brain (lib/agent/brain.ts), same as WhatsApp: context before keyword rules. Canary users only.

@@ -909,6 +909,14 @@ export async function runBrowserCommand(params:{actor:AgentActor;surface:AgentSu
   return executeBrowser({actor:params.actor,runId,stepId,command,mode:command.mode,approved:false})
 }
 
+export async function tryRunBrowserMetadataRead(params:{actor:AgentActor;surface:AgentSurface;text:string}){
+  const command=parseBrowserCommand(params.text)
+  if(command?.mode!=='read')return null
+  const {isHeadingOnlyObjective,isTitleOnlyObjective}=await import('./browser-evidence')
+  if(!isHeadingOnlyObjective(command.objective)&&!isTitleOnlyObjective(command.objective))return null
+  return runBrowserCommand({actor:params.actor,surface:params.surface,command})
+}
+
 export async function tryRunBrowserCommand(params:{actor:AgentActor;surface:AgentSurface;text:string}){
   const command=parseConnectedProviderCartAction(params.text)||parseBrowserCommand(params.text)||parseConnectedProviderReadCommand(params.text)
   if(!command)return null
