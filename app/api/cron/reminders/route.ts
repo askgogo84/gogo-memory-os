@@ -5,6 +5,7 @@ import { isDefiniteProviderRejection } from '@/lib/services/delivery-state'
 import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { sendWhatsApp, sendWhatsAppReminderTemplate, sendWhatsAppReminderButtons } from '@/lib/whatsapp'
+import { whatsappReminderTemplates } from '@/lib/channels/whatsapp-provider/provider'
 import { isSuppressed } from '@/lib/bot/handlers/reminder-optout'
 // getNextOccurrence now lives in the shared reminder-series module so skip-occurrence
 // advances a series exactly the way this cron does — one implementation, no drift.
@@ -260,6 +261,8 @@ async function runDelivery(req: Request) {
       if (empty) { await finish('suppressed'); results.push({ id: reminder.id, status: 'suppressed' }); continue }
       let message: any = null
       if (whatsappTo) {
+        const templates = whatsappReminderTemplates(whatsappTo)
+        const reminderButtons = templates.buttons && owner
         if (jobDone) {
           // The answer is free text; outside WhatsApp's 24-hour window it is refused, so fall back to the template.
           try { message = await sendWhatsApp(whatsappTo, text, null, token) }
@@ -267,19 +270,20 @@ async function runDelivery(req: Request) {
             // A timeout may follow provider acceptance. Never make a second send
             // without definite rejection: let the outer fence record outcome_unknown.
             if (!isDefiniteProviderRejection(jobErr)) throw jobErr
-            if (!process.env.TWILIO_REMINDER_CONTENT_SID && !process.env.TWILIO_REMINDER_BUTTONS_CONTENT_SID) throw jobErr
+            if (!templates.plain && !reminderButtons) throw jobErr
             console.error('REMINDER_JOB_TEXT_REFUSED:', reminder.id, jobErr instanceof Error ? jobErr.message.slice(0, 120) : 'unknown')
-            message = process.env.TWILIO_REMINDER_BUTTONS_CONTENT_SID
+            message = reminderButtons
               ? await sendWhatsAppReminderButtons(whatsappTo, label, token)
               : await sendWhatsAppReminderTemplate(whatsappTo, label, token)
           }
-        } else if (!topic && !isBriefing && (process.env.TWILIO_REMINDER_BUTTONS_CONTENT_SID || process.env.TWILIO_REMINDER_CONTENT_SID)) {
-          message = process.env.TWILIO_REMINDER_BUTTONS_CONTENT_SID && owner
+        } else if (!topic && !isBriefing && (templates.plain || reminderButtons)) {
+          message = reminderButtons
             ? await sendWhatsAppReminderButtons(whatsappTo, label, token)
             : await sendWhatsAppReminderTemplate(whatsappTo, label, token)
         } else {
           message = await sendWhatsApp(whatsappTo, text, null, token)
         }
+        if (!message?.sid) throw new Error('whatsapp_reminder_receipt_missing')
       } else await sendTelegram(Number(reminder.chat_id), text)
       providerReturned = true
       await finish('provider_accepted', message?.sid || null)

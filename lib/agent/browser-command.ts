@@ -681,9 +681,12 @@ async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:strin
       if(['https:','http:'].includes(source.protocol)&&!source.username&&!source.password&&!source.search&&!source.hash&&!/redacted|withheld/i.test(candidateSource))sourceUrl=source.toString()
     }catch{}
     const sourceText=sourceUrl?'\n\nSource: '+sourceUrl:''
+    const resultText = result.summary.trim() === result.title.trim() || !result.title.trim()
+      ? result.summary
+      : `${result.summary}\n\n${result.title}`
     const compact={url:result.url,...(sourceUrl?{sourceUrl}:{}),title:result.title,summary:result.summary,formCount:result.forms.length,actions:result.actions}
     await supabaseAdmin.from('agent_steps').update({status:'completed',output_json:compact,error:null,completed_at:at}).eq('id',params.stepId)
-    await supabaseAdmin.from('agent_runs').update({status:'completed',summary:safe(`${result.summary} ${result.title}`,1600)+sourceText,progress:100,completed_at:at,error:null,updated_at:at}).eq('id',params.runId).eq('telegram_id',String(tg))
+    await supabaseAdmin.from('agent_runs').update({status:'completed',summary:safe(resultText,1600)+sourceText,progress:100,completed_at:at,error:null,updated_at:at}).eq('id',params.runId).eq('telegram_id',String(tg))
     await activity(tg,params.runId,'run_completed',result.summary,{host:new URL(sourceUrl||params.command.url).hostname,action_count:result.actions.length})
     // 26 Oct live: "open <page> read-only and hand control back to me" read the page but offered no way to take over.
     // A plain public read (no commerce, comparison, Vault, booking or sign-up session) asked for control now opens
@@ -692,7 +695,7 @@ async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:strin
       &&!reconciledResult&&runMetadata.browser_safe_to_retry!==false&&wantsBrowserHandBack(params.command.objective)){
       const appBase=String(process.env.NEXT_PUBLIC_APP_URL||process.env.APP_URL||'https://app.askgogo.in').replace(/\/$/,'')
       const controlUrl=`${appBase}/dashboard/activity/${encodeURIComponent(params.runId)}/browser`
-      const base=`${result.summary}\n\n${result.title}${sourceText}`
+      const base=resultText+sourceText
       try{
         const {startProviderBrowserHandoff,cancelProviderBrowserHandoff}=await import('./provider-browser-handoff')
         const handoff=await startProviderBrowserHandoff({userId:browserOwner,url:sourceUrl||params.command.url,sessionTaskId:params.runId})
@@ -709,7 +712,7 @@ async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:strin
           text:`${base}\n\nI couldn't open a browser for you to take control just now. You can open the page directly: ${sourceUrl||params.command.url}`,handledBy:'secure-browser' as const}
       }
     }
-    return {runId:params.runId,status:'completed' as const,capability:'browser' as const,risk:params.command.risk,text:`${result.summary}\n\n${result.title}${sourceText}\n${params.mode==='read'?'':safe(result.pageText,1800)}`,handledBy:'secure-browser' as const}
+    return {runId:params.runId,status:'completed' as const,capability:'browser' as const,risk:params.command.risk,text:`${resultText}${sourceText}\n${params.mode==='read'?'':safe(result.pageText,1800)}`,handledBy:'secure-browser' as const}
   }catch(err:any){
     if(pendingHandoffReservation)await (await import('./provider-browser-handoff')).cancelBrowserHandoffReservation(browserOwner,pendingHandoffReservation).catch(()=>{})
     if(err?.browserExecutionStarted===true)runMetadata.browser_safe_to_retry=false
