@@ -63,6 +63,21 @@ export function managedBrowserOwner(raw: string | undefined) {
   return telegramId || userId ? { telegramId, userId, suffix } : null
 }
 
+// Check known policy blocks before allocating a sandbox. The connector still
+// reserves the actual operation tariff against current run and monthly usage.
+export async function assertManagedBrowserAllowance(owner: string): Promise<void> {
+  const selection = selectedModelOwner(owner)
+  if (selection.kind !== 'governed' || selection.owner !== owner) throw new Error('managed_browser_budget_blocked')
+  const { data, error } = await supabaseAdmin.from('gogo_governed_policies')
+    .select('enabled,valid_until,run_seconds,run_tool_calls,month_tool_calls,run_cost_micros,month_cost_micros')
+    .eq('scope_kind', 'personal').eq('scope_id', owner).maybeSingle()
+  if (error || data?.enabled !== true || !(Date.parse(data.valid_until) > Date.now()) ||
+    ![data.run_seconds, data.run_tool_calls, data.month_tool_calls, data.run_cost_micros, data.month_cost_micros]
+      .every(limit => Number.isSafeInteger(Number(limit)) && Number(limit) > 0)) {
+    throw new Error('managed_browser_budget_blocked')
+  }
+}
+
 export async function withManagedBrowserBudget<T>(
   rawOwner: string | undefined, sandboxName: string, work: (budget?: ManagedBrowserBudget) => Promise<T>,
 ): Promise<T> {

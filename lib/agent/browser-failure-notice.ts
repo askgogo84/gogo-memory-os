@@ -3,6 +3,7 @@
 export function browserFailureSummary(error:unknown):string{
   const code=String(error||'')
   if(code.includes('browser_live_session_expired'))return 'The browser session expired before this task finished. Open the task, choose Take Control to restore your account or delivery location, then resume the same task. Do not send login codes in chat.'
+  if(code==='managed_browser_budget_blocked')return "I couldn't verify an available browser allowance for this task. The browser didn't open the page."
   // 16 Oct: plain words. The old copy ("No input is requested from you; AskGogo needs to resolve the browser
   // failure before retrying") read like a system log. Still no guessed results, and nothing for the person to do.
   if(code==='browser_read_deadline')return "That site took too long, so I stopped before I could check the answer. Nothing was changed. Try again in a few minutes."

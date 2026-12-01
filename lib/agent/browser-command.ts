@@ -327,11 +327,13 @@ export async function assertBrowserRunGovernance(metadata: { browser_governance_
 
 async function makeRun(params:{actor:AgentActor;surface:AgentSurface;command:BrowserCommand}){
   const now=new Date().toISOString();const host=new URL(params.command.url).hostname
+  const governanceRequired = (globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT === '1' &&
+    (await import('./governed-runtime')).governedEnabled('personal', String(params.actor.legacyTelegramId))
   const {data,error}=await supabaseAdmin.from('agent_runs').insert({
     telegram_id:String(params.actor.legacyTelegramId),type:'secure_browser',capability:'browser',status:'queued',
     title:`Browser · ${host}`,summary:'Gogo is preparing an isolated browser session.',progress:0,
     why:'This work is isolated from the AskGogo server in a per-user secure computer.',source:params.surface,
-    metadata_json:{plan_type:'secure_browser',url:params.command.url,objective:params.command.objective,mode:params.command.mode,risk:params.command.risk,approval_action:params.command.approvalAction||null,vault_credential_id:params.command.vaultCredentialId||null,flow:params.command.flow||null},
+    metadata_json:{plan_type:'secure_browser',url:params.command.url,objective:params.command.objective,mode:params.command.mode,risk:params.command.risk,approval_action:params.command.approvalAction||null,vault_credential_id:params.command.vaultCredentialId||null,flow:params.command.flow||null,browser_governance_required:governanceRequired},
     started_at:now,updated_at:now,
   }).select('id').single()
   if(error||!data?.id)throw new Error(`browser_run_create_failed:${error?.message||'unknown'}`)
@@ -538,6 +540,10 @@ async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:strin
   await activity(tg,params.runId,'run_started','Gogo started the isolated browser session.',{mode:params.mode})
   let pendingHandoffReservation:string|undefined
   try{
+    if (runMetadata.browser_governance_required === true) {
+      const { assertManagedBrowserAllowance } = await import('./governed-managed-browser')
+      await assertManagedBrowserAllowance(String(tg))
+    }
     // 27 Oct: a flight booking uses the ticket mobile the person gave and approved; other bookings use their WhatsApp number.
     const approvedMobile=/^[6-9]\d{9}$/.test(String(runMetadata?.flight_booking?.contact_mobile||''))?String(runMetadata.flight_booking.contact_mobile):null
     const bookingPhone=providerBooking?(approvedMobile||indianMobileFromWhatsApp(params.actor.whatsappId)):null
@@ -778,7 +784,7 @@ async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:strin
       }
     }
     const message=String(err?.message||'secure_browser_failed');const at=new Date().toISOString()
-    const failureSummary=params.mode==='read'?browserFailureSummary(message):'Gogo could not complete the secure browser session.'
+    const failureSummary=params.mode==='read'||message==='managed_browser_budget_blocked'?browserFailureSummary(message):'Gogo could not complete the secure browser session.'
     const readDiagnostics=params.mode==='read'?sanitizeBrowserReadDiagnostics(err?.browserReadDiagnostics):[]
     await Promise.resolve(supabaseAdmin.from('agent_steps').update({status:'failed',error:safe(message,500),...(readDiagnostics.length?{output_json:{diagnostics:readDiagnostics}}:{}),completed_at:at}).eq('id',params.stepId)).catch(()=>{})
     await Promise.resolve(supabaseAdmin.from('agent_runs').update({status:'failed',summary:failureSummary,error:safe(message,500),completed_at:at,updated_at:at}).eq('id',params.runId).eq('telegram_id',String(tg))).catch(()=>{})
@@ -789,7 +795,7 @@ async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:strin
       return {runId:params.runId,status:'failed' as const,capability:'browser' as const,risk:params.command.risk,text:summary,handledBy:'secure-browser' as const}
     }
     if(message==='browser_handoff_in_use')return {runId:params.runId,status:'failed' as const,capability:'browser' as const,risk:params.command.risk,text:await (await import('./browser-auth-notice')).browserHandoffInUseReply(tg),handledBy:'secure-browser' as const}
-    if(message==='browser_read_deadline')return {runId:params.runId,status:'failed' as const,capability:'browser' as const,risk:params.command.risk,text:failureSummary,handledBy:'secure-browser' as const}
+    if(message==='browser_read_deadline'||message==='managed_browser_budget_blocked')return {runId:params.runId,status:'failed' as const,capability:'browser' as const,risk:params.command.risk,text:failureSummary,handledBy:'secure-browser' as const}
     if(message==='browser_objective_unverified'||message==='browser_planning_failed')return {runId:params.runId,status:'failed' as const,capability:'browser' as const,risk:params.command.risk,text:params.mode==='read'?failureSummary:'I could not verify the information you requested from the provider page. This task is not complete; I have no verified result to report.',handledBy:'secure-browser' as const}
     throw err
   }
