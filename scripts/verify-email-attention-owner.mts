@@ -31,6 +31,7 @@ const db={from(table:string){
 const loadedExports:any={}
 const context:any={
   exports:loadedExports,module:{exports:loadedExports},supabaseAdmin:db,Number,BigInt,Object,String,Date,Set,Promise,console,
+  process:{env:{NEXT_PUBLIC_APP_URL:'https://staging.example.test/'}},
   readGmail:async()=>{providerReads++;return null},
   readForwarded:async()=>{providerReads++;return null},
   readComposio:async()=>{providerReads++;return null},
@@ -66,6 +67,7 @@ for(const good of [101,-101,'101']){
   const before=lookups
   const card=await mod.buildAttentionCard({legacyTelegramId:good,timezone:'Asia/Kolkata'},{polish:null})
   assert.equal(card.connected,false,'safe owner without linked mailbox stays disconnected')
+  assert.match(card.text,/https:\/\/staging\.example\.test\/dashboard\/settings\/email/)
   const rules=await mod.handleEmailAttentionCommand({actor:{legacyTelegramId:good,timezone:'Asia/Kolkata'},text:'what do you flag'})
   assert.match(rules.text,/What I flag for you/)
   assert.ok(lookups>before,'legitimate exact owner reaches normal owner-bound private-query path')
