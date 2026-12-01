@@ -635,7 +635,7 @@ async function handleChatPost(req: NextRequest) {
         }
       }
     }
-    if (text === originalUserText && process.env.GOGO_HACHI_ENFORCEMENT === '1') {
+    if (text === originalUserText && (globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT === '1') {
       const { governedEnabled } = await import('@/lib/agent/governed-runtime')
       if (governedEnabled('personal', session.telegramId)) {
         const { savedPersonalNotesQuery, readSavedPersonalNotes } = await import('@/lib/bot/handlers/memory-control')
