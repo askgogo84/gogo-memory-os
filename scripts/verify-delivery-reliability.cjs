@@ -92,12 +92,14 @@ async function main() {
   }
   await query("delete from notification_deliveries where delivery_key like 'followup:%'")
   await db.exec(fs.readFileSync('supabase/governed-browser-notice-delivery.sql','utf8'))
+  await db.exec(fs.readFileSync('supabase/governed-research-notice-delivery.sql','utf8'))
+  await db.exec(fs.readFileSync('supabase/governed-proactive-notice-source.sql','utf8'))
   const browserVersion = '2026-11-30T12:00:00.123Z'
-  for (const [owner, state, allowed] of [['1','paused',true],['2','paused',false],['1','running',false]]) {
+  for (const [owner, state, allowed, type = 'secure_browser'] of [['1','paused',true],['2','paused',false],['1','running',false],['1','paused',true,'train_research'],['1','paused',true,'restaurant_reservation_research'],['1','paused',false,'unrelated_run']]) {
     const id = crypto.randomUUID()
     const key = 'browser_notice/' + id + '/' + Date.parse(browserVersion)
     const token = crypto.randomUUID()
-    await query("insert into agent_runs(id,telegram_id,type,status,updated_at) values($1,$2,'secure_browser',$3,$4)",[id,owner,state,browserVersion])
+    await query("insert into agent_runs(id,telegram_id,type,status,updated_at) values($1,$2,$3,$4,$5)",[id,owner,type,state,browserVersion])
     assert.equal(await rpc('claim_notification_delivery',{
       p_key:key,p_source:'browser_notice',p_owner:1,p_channel:'whatsapp',p_due:new Date(0).toISOString(),p_token:token,
     }),true)

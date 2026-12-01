@@ -6,24 +6,31 @@ import { selectedModelOwner } from './governed-model-call'
 import { governedOutcomeMessage, sendGovernedOutcomeMessage } from './governed-whatsapp-delivery'
 
 const purpose = 'background-outcome'
-const notice = 'Your browser task update is available in AskGogo.'
+const notices = {
+  secure_browser: 'Your browser task update is available in AskGogo.',
+  train_research: 'Your train research update is available in AskGogo.',
+  restaurant_reservation_research: 'Your reservation research update is available in AskGogo.',
+}
+const noticeTypes = Object.keys(notices)
 const states = ['paused', 'waiting_approval', 'completed', 'failed']
 
 export async function deliverBrowserNotice(runId: string, owner: string, expectedKey?: string) {
   const selection = selectedModelOwner(owner)
   if (selection.kind !== 'governed') return 'skipped'
   const [run, recipient] = await Promise.all([
-    supabaseAdmin.from('agent_runs').select('id,telegram_id,status,updated_at')
-      .eq('id', runId).eq('telegram_id', owner).eq('type', 'secure_browser').maybeSingle(),
+    supabaseAdmin.from('agent_runs').select('id,telegram_id,type,status,updated_at')
+      .eq('id', runId).eq('telegram_id', owner).in('type', noticeTypes).maybeSingle(),
     supabaseAdmin.from('users').select('telegram_id,whatsapp_id,access_status').eq('telegram_id', owner).maybeSingle(),
   ])
   const version = run.data?.updated_at
   const timestamp = Date.parse(version || '')
   const status = run.data?.status
+  const type = run.data?.type as keyof typeof notices | undefined
   const phone = recipient.data?.whatsapp_id
-  if (run.error || recipient.error || !status || !states.includes(status) || !Number.isSafeInteger(timestamp) ||
+  if (run.error || recipient.error || !type || !Object.hasOwn(notices,type) || !status || !states.includes(status) || !Number.isSafeInteger(timestamp) ||
       String(run.data?.telegram_id) !== owner || String(recipient.data?.telegram_id) !== owner ||
       recipient.data?.access_status !== 'active' || !phone) return 'skipped'
+  const notice = notices[type]
   const key = 'browser_notice/' + runId + '/' + timestamp
   if (expectedKey && expectedKey !== key) return 'skipped'
   const deadline = Date.now() + 20_000
@@ -31,7 +38,7 @@ export async function deliverBrowserNotice(runId: string, owner: string, expecte
   const ready = async () => {
     const [fresh, user] = await Promise.all([
       supabaseAdmin.from('agent_runs').select('telegram_id,status,updated_at')
-        .eq('id', runId).eq('telegram_id', owner).eq('type', 'secure_browser').maybeSingle(),
+        .eq('id', runId).eq('telegram_id', owner).eq('type', type).maybeSingle(),
       supabaseAdmin.from('users').select('telegram_id,whatsapp_id,access_status').eq('telegram_id', owner).maybeSingle(),
     ])
     if (fresh.error || user.error) throw new Error('browser_notice_readback_failed')

@@ -39,6 +39,27 @@ async function actorFor(telegramId:string|number):Promise<AgentActor|null> {
   }
 }
 
+async function researchNoticePolicy(owner: string) {
+  if ((globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT !== '1') return 'legacy'
+  return (await import('@/lib/agent/governed-model-call')).selectedModelOwner(owner).kind
+}
+
+async function notifyResearch(actor: AgentActor, runId: string, text: string, requiresGovernance: boolean) {
+  const owner = String(actor.legacyTelegramId)
+  const selection = await researchNoticePolicy(owner)
+  if (selection === 'invalid' || (requiresGovernance && selection !== 'governed')) return 'blocked'
+  if (selection === 'governed') {
+    const { error } = await supabaseAdmin.from('conversations')
+      .insert({ telegram_id: actor.legacyTelegramId, role: 'assistant', content: text.slice(0,4000) })
+    if (error) throw new Error('research_notice_history_write_failed')
+    const { deliverBrowserNotice } = await import('@/lib/agent/browser-notice-delivery')
+    return await deliverBrowserNotice(runId, owner)
+  }
+  if (!actor.whatsappId) return 'skipped'
+  await sendWhatsApp(actor.whatsappId,text)
+  return 'legacy_sent'
+}
+
 export async function GET(request:Request){
   if(!authorized(request))return NextResponse.json({error:'unauthorized'},{status:401})
   try{
@@ -52,7 +73,7 @@ export async function GET(request:Request){
     // A meeting with people starting in the next 10 minutes: one WhatsApp nudge with the join link.
     const meetingNudges=await import('@/lib/agent/meeting-nudge').then(m=>m.processMeetingNudges()).catch(()=>({checked:0,sent:0,skipped:0}))
     const outcomeNotices=await processRunOutcomeNotices({deadline:Date.now()+15_000,limit:5}).catch(()=>({checked:0,accepted:0,deferred:0,unknown:0,failed:1}))
-    if (process.env.GOGO_HACHI_ENFORCEMENT === '1') {
+    if ((globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT === '1') {
       await import('@/lib/agent/browser-notice-delivery')
         .then(m => m.retryBrowserNotices(Date.now() + 10_000))
         .catch(() => console.error('BROWSER_NOTICE_RETRY_FAILED'))
@@ -123,6 +144,8 @@ export async function GET(request:Request){
         }).eq('id',run.id).eq('status','running')
         continue
       }
+      const requiresGovernance = run.metadata_json?.hachi_governance_required === true ||
+        await researchNoticePolicy(String(run.telegram_id)) !== 'legacy'
       let result:Awaited<ReturnType<typeof runQueuedRestaurantReservationResearch>>
       try{
         result=await runQueuedRestaurantReservationResearch({actor,runId:String(run.id)})
@@ -131,14 +154,14 @@ export async function GET(request:Request){
         reservationResearchFailed++
         console.error('RESTAURANT_RESEARCH_WORKER_FAILED:',run.id,err?.message||err)
         try{
-          if(actor.whatsappId)await sendWhatsApp(actor.whatsappId,'I could not verify completion of the reservation research. Check Activity for any saved proposal before deciding what to do next. This message does not confirm a booking or payment.')
+          await notifyResearch(actor,String(run.id),'I could not verify completion of the reservation research. Check Activity for any saved proposal before deciding what to do next. This message does not confirm a booking or payment.',requiresGovernance)
         }catch{reservationResearchNotificationFailed++}
         continue
       }
       // A notification may have reached the provider even when its response failed.
       // Preserve the recorded research result; never send a contradictory fallback.
       let reservationResearchSent=false
-      try{if(actor.whatsappId&&result?.text){await sendWhatsApp(actor.whatsappId,result.text);reservationResearchSent=true}}
+      try{if(result?.text)reservationResearchSent=(await notifyResearch(actor,String(run.id),result.text,requiresGovernance))==='legacy_sent'}
       catch{reservationResearchNotificationFailed++;console.error('RESTAURANT_RESEARCH_NOTIFICATION_FAILED:',run.id)}
       // The sent reply is Gogo's latest turn: record it, so a short answer ("Goverdhan" after "What name should I
       // book under?") binds to the question it answers (the pending-question resolver checks the latest turn).
@@ -277,7 +300,7 @@ export async function GET(request:Request){
           const text = result.status==='completed'
             ? `✅ Background Gogo finished ${taskLabel}\n\n${result.text}`
             : `Background Gogo continued ${taskLabel}, but it could not finish safely.\n\n${result.text}`
-          if (meta.browser_governance_required === true || process.env.GOGO_HACHI_ENFORCEMENT === '1') {
+          if (meta.browser_governance_required === true || (globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT === '1') {
             const { notifyBrowser } = await import('@/lib/agent/approved-browser-worker')
             await notifyBrowser(actor, String(run.id), meta, text)
           } else {
@@ -346,9 +369,11 @@ export async function GET(request:Request){
       trainClaimed++
       const actor=await actorFor(String(run.telegram_id))
       if(!actor){trainFailed++;continue}
+      const requiresGovernance = run.metadata_json?.hachi_governance_required === true ||
+        await researchNoticePolicy(String(run.telegram_id)) !== 'legacy'
+      let result: Awaited<ReturnType<typeof runQueuedTrainResearch>>
       try{
-        const result=await runQueuedTrainResearch({actor,runId:String(run.id)})
-        if(actor.whatsappId&&result?.text)await sendWhatsApp(actor.whatsappId,result.text)
+        result=await runQueuedTrainResearch({actor,runId:String(run.id)})
         if(result.status==='failed')trainFailed++;else trainDone++
         results.push({runId:String(run.id),status:result.status,train:true})
       }catch(err:any){
@@ -356,7 +381,12 @@ export async function GET(request:Request){
         console.error('TRAIN_WORKER_RUN_FAILED:',run.id,err?.message||err)
         const failedAt=new Date().toISOString()
         await supabaseAdmin.from('agent_runs').update({status:'failed',error:String(err?.message||'train_worker_failed').slice(0,500),summary:'Gogo could not complete the train task.',completed_at:failedAt,updated_at:failedAt}).eq('id',run.id).eq('status','running')
-        try{if(actor.whatsappId)await sendWhatsApp(actor.whatsappId,'I could not complete the train search. I did not invent timings or availability. Try again shortly, or check IRCTC directly.')}catch{}
+        try{await notifyResearch(actor,String(run.id),'I could not complete the train search. I did not invent timings or availability. Try again shortly, or check IRCTC directly.',requiresGovernance)}catch{}
+        continue
+      }
+      if(result?.text){
+        try{ await notifyResearch(actor,String(run.id),result.text,requiresGovernance) }
+        catch{ console.error('TRAIN_WORKER_NOTIFICATION_FAILED:',run.id) }
       }
     }
     return NextResponse.json({ok:true,flightTracks,flightLegs,meetingNudges,outcomeNotices,voiceCallsReported,staleRunsClosed,abandonedSignInsClosed,approvedBrowserClaimed,approvedBrowserDone,approvedBrowserFailed,checked,resumed,completed,failed,skipped,reservationResearchClaimed,reservationResearchDone,reservationResearchFailed,reservationResearchRequeued,reservationResearchNotificationFailed,browserClaimed,browserDone,browserPaused,browserFailed,browserExpired,trainClaimed,trainDone,trainFailed,trainRequeued,results})

@@ -21,7 +21,7 @@ export function exactNotificationOwnerId(value: string | number): string {
 }
 
 export async function deliverNotification(p: {
-  key: string; source: 'briefing' | 'followup' | 'price_comparison' | 'travel_research' | 'watch_alert' | 'run_outcome' | 'browser_notice'; owner: number | string; channel: 'whatsapp' | 'email'; due: string
+  key: string; source: 'briefing' | 'followup' | 'price_comparison' | 'travel_research' | 'watch_alert' | 'run_outcome' | 'browser_notice' | 'proactive_notice'; owner: number | string; channel: 'whatsapp' | 'email'; due: string
   prepare: (token: string) => Promise<void>; ready: () => Promise<boolean>; send: (token: string) => Promise<string>
   accepted?: (id: string) => Promise<void>; deadline: number
   /** Trusted producer hooks still use the same receipt ledger; no model receives these. */

@@ -787,6 +787,17 @@ for(const [env,operation] of [[twilioEnv,'whatsapp.twilio.outcome.template'],[me
   assert.equal(request?.operation,operation)
   assert.doesNotMatch(request?.body || '',/Private result|Private\+result/)
 }
+const pulseTemplate=deliveryAdapter.governedOutcomeMessage('15555550123','An item needs your attention',deliveryToken,{
+  ...twilioEnv,GOGO_TWILIO_TPL_PULSE:briefSid,
+},'pulse-template')
+assert.equal(pulseTemplate?.operation,'whatsapp.twilio.pulse.template')
+assert.deepEqual(JSON.parse(new URLSearchParams(pulseTemplate?.body).get('ContentVariables')||'{}'),{'1':'An item needs your attention'})
+assert.equal(deliveryAdapter.governedOutcomeMessage('15555550123','Check in',deliveryToken,{...twilioEnv,TWILIO_REMINDER_CONTENT_SID:briefSid},'reengage-template'),null)
+const reengageNotice=deliveryAdapter.governedOutcomeMessage('15555550123','Check in',deliveryToken,{
+  ...metaEnv,GOGO_META_TPL_REENGAGE:'fixture_check_in',
+},'reengage-template')
+assert.equal(reengageNotice?.operation,'whatsapp.meta.reengage.template')
+assert.equal(JSON.parse(reengageNotice!.body).template.components,undefined)
 assert.equal(metaRequest?.operation,'whatsapp.meta.outcome.send')
 assert.equal(JSON.parse(metaRequest!.body).to,'15555550123')
 assert.equal(JSON.parse(metaRequest!.body).text.preview_url,false)
