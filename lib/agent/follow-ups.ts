@@ -228,6 +228,7 @@ async function deliverGovernedFollowup(params: {
 }): Promise<string> {
   const { owner, phone, label, key, db, timezone } = params
   const { deliverNotification } = await import('@/lib/services/notification-delivery')
+  const { deliveryRpc } = await import('@/lib/services/reminder-delivery')
   const { isSuppressed } = await import('@/lib/bot/handlers/reminder-optout')
   const { governedOutcomeMessage, sendGovernedOutcomeMessage } = await import('./governed-whatsapp-delivery')
   const due = Date.now()
@@ -244,6 +245,7 @@ async function deliverGovernedFollowup(params: {
   }
   return deliverNotification({
     key, source: 'followup', owner, channel: 'whatsapp', due: new Date(due).toISOString(), deadline, ready,
+    begin: async token => await deliveryRpc('begin_proactive_followup_delivery', { p_key: key, p_token: token }) === true,
     prepare: async token => {
       // Chat history does not prove that WhatsApp opened a customer-service window.
       request = governedOutcomeMessage(phone, label, token, undefined, purpose)

@@ -57,6 +57,7 @@ async function main() {
       check_at timestamptz,status text default 'pending',created_at timestamptz default now());
     create table agent_runs(id uuid primary key default gen_random_uuid(),telegram_id text,type text,source text,
       status text,updated_at timestamptz default now(),metadata_json jsonb default '{}'::jsonb);
+    create table agent_activity(id uuid primary key,telegram_id text,event_type text,metadata_json jsonb);
     create table conversations(id uuid primary key default gen_random_uuid(),telegram_id bigint,role text,content text,created_at timestamptz default now());`)
   await db.exec(fs.readFileSync('supabase/reminder-insert-idempotency-20260915.sql','utf8'))
   await db.exec(fs.readFileSync('supabase/migrations/20260925110046_reminder_delivery_leases.sql','utf8'))
@@ -69,11 +70,27 @@ async function main() {
   await db.exec(fs.readFileSync('supabase/migrations/20261007044858_comparison_result_delivery.sql','utf8'))
   await db.exec(fs.readFileSync('supabase/migrations/20261007052139_comparison_delivery_due_queue.sql','utf8'))
   await db.exec(fs.readFileSync('supabase/migrations/20261007091720_web_comparison_chat_delivery.sql','utf8'))
+  await db.exec(fs.readFileSync('supabase/migrations/20261201160000_begin_proactive_followup_delivery.sql','utf8'))
   const query = async (sql, params = []) => (await db.query(sql, params)).rows
   const rpc = async (name,args) => {
     const rows = await query(`select * from ${name}(${Object.keys(args).map((k,i)=>k+' => $'+(i+1)).join(',')})`,Object.values(args))
     return ['claim_reminder_delivery','due_followup_deliveries'].includes(name) ? rows : rows[0]?.[name]
   }
+  for (const [index, sourceOwner] of [null, '2', '1'].entries()) {
+    const id = '00000000-0000-8000-a000-00000000000' + index
+    const key = 'followup:' + id
+    const token = crypto.randomUUID()
+    if (sourceOwner) await query("insert into agent_activity values($1,$2,'followup_sent',jsonb_build_object('delivery_key',$3::text))", [id, sourceOwner, key])
+    assert.equal(await rpc('claim_notification_delivery', {
+      p_key:key,p_source:'followup',p_owner:1,p_channel:'whatsapp',p_due:new Date(0).toISOString(),p_token:token,
+    }),true)
+    assert.equal(await rpc('begin_proactive_followup_delivery', {p_key:key,p_token:crypto.randomUUID()}),false)
+    const allowed = sourceOwner === '1'
+    assert.equal(await rpc('begin_proactive_followup_delivery', {p_key:key,p_token:token}),allowed)
+    assert.equal((await query('select state from notification_deliveries where delivery_key=$1',[key]))[0].state, allowed ? 'outcome_unknown' : 'cancelled')
+    assert.equal(await rpc('begin_proactive_followup_delivery', {p_key:key,p_token:token}),false)
+  }
+  await query("delete from notification_deliveries where delivery_key like 'followup:%'")
   const monitoring=load('lib/services/delivery-monitoring.ts',{'./reminder-delivery':{deliveryRpc:rpc}})
   const add = async (recurring = false) => (await query(`insert into reminders(telegram_id,whatsapp_to,message,remind_at,is_recurring,recurring_pattern)
     values(1,'+15555550100',$1,now()-interval '2 days',$2,$3) returning *`,[crypto.randomUUID(),recurring,recurring?'every_2_hours':null]))[0]
