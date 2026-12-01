@@ -724,6 +724,27 @@ for(const objective of [titleRequest,'Open https://provider.example and report t
 }
 console.log('Equivalent direct page-title requests accept the observed title')
 
+const headingObjective='Open https://provider.example in the managed browser and tell me the page heading. Read the page only.'
+const headingParams={...readParams,url:'https://provider.example',objective:headingObjective}
+const headingPage={url:headingParams.url,title:'Provider title',text:'Welcome\nExplore our site.',forms:[],primaryHeading:'Welcome'}
+evidencePage=headingPage
+modelText=JSON.stringify({complete:false,evidence:[]})
+const headingResult=await evidenceComputer.runSecureBrowser(headingParams)
+assert.equal(headingResult.status,'completed')
+assert.equal(headingResult.summary,'Welcome','a visible heading is distinct from the document title')
+evidencePage={...headingPage,title:'Welcome'}
+assert.equal((await evidenceComputer.runSecureBrowser(headingParams)).summary,'Welcome','heading evidence is valid when it also matches the title')
+for(const primaryHeading of [undefined,'An unobserved heading']){
+ evidencePage={...headingPage,primaryHeading}
+ modelText=JSON.stringify({complete:true,evidence:['Explore our site.']})
+ await assert.rejects(()=>evidenceComputer.runSecureBrowser(headingParams),/browser_objective_unverified/)
+}
+evidencePage=headingPage
+modelText=JSON.stringify({complete:false,evidence:[]})
+await assert.rejects(()=>evidenceComputer.runSecureBrowser({...headingParams,objective:'Report the page heading and current price'}),/browser_objective_unverified/)
+
+evidencePage={url:'https://provider.example',title:'Acme',text:'',forms:[]}
+
 for(const objective of ['Report the page title and current price','Show the title plus availability','Read the title, stock and delivery fees']){
  modelText=JSON.stringify({complete:true,evidence:['Acme']})
  await assert.rejects(()=>evidenceComputer.runSecureBrowser({...readParams,url:'https://provider.example',objective}),/browser_objective_unverified/,objective)

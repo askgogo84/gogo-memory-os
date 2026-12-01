@@ -5,7 +5,7 @@ import {ensureManagedBrowser,managedBrowserEnabled} from './managed-browser'
 import { obscuraPilotEligible, type ObscuraRequest } from './obscura-public-read'
 import { tryObscuraPublicRead } from './obscura-pilot-runtime'
 import {ensurePersistentCommerceBrowser, COMMERCE_CDP_URL} from './persistent-commerce-browser'
-import { isLoginDestination, isLoginUrl, isBrowserLoginShell, isBrowserRegistrationBarrier, hasSignInEntry, isTitleOnlyObjective, verifiedBrowserAnswer, publicCromaProductUrl, browserEvidenceChoices, selectedBrowserEvidence, parseBrowserEvidenceResponse } from './browser-evidence'
+import { isLoginDestination, isLoginUrl, isBrowserLoginShell, isBrowserRegistrationBarrier, hasSignInEntry, isHeadingOnlyObjective, isTitleOnlyObjective, verifiedBrowserAnswer, publicCromaProductUrl, browserEvidenceChoices, selectedBrowserEvidence, parseBrowserEvidenceResponse } from './browser-evidence'
 import { blockedHostsLogLine } from './browser-blocked-hosts'
 import { completeAgentPlanPrompt, completeVisionPrompt } from './planner-provider'
 import { Sandbox } from '@vercel/sandbox'
@@ -890,8 +890,12 @@ async function model(page){
       if(!/^₹\s?\d/.test(price))price=price?rupee(price):'';
       return name&&price&&name.length>=6?{name:name.slice(0,300),price:price.slice(0,40)}:undefined;
     }catch{return undefined}})();
+    const primaryHeadings=openDialog?[]:Array.from(document.querySelectorAll('h1,[role="heading"][aria-level="1"]'))
+      .filter(el=>visible(el)&&!el.closest('[aria-hidden="true"],[inert]')&&getComputedStyle(el).opacity!=='0')
+      .map(el=>clean(el.innerText)).filter(Boolean);
+    const primaryHeading=primaryHeadings.length===1&&primaryHeadings[0].length<=300?primaryHeadings[0]:undefined;
     return {
-      url:location.href,title:document.title,
+      url:location.href,title:document.title,primaryHeading,
       ...(flightEvidence?{flightEvidence}:{}),
       ...(productEvidence?{productEvidence}:{}),
       ...(activeDialog?{activeDialog:clean(activeDialog.getAttribute('aria-label')||activeDialog.getAttribute('aria-labelledby')||'Public flight picker')}:{}),
@@ -2285,6 +2289,12 @@ export async function assessReadOutcome(objective:string,page:any,diagnose:(even
     (typeof detectHumanAuthGate==='function'&&detectHumanAuthGate(page).required)){
     diagnose({phase:'assessment',reason:'source_unusable'});return null
   }
+  if(isHeadingOnlyObjective(objective)){
+    const heading=typeof page.primaryHeading==='string'?safeText(page.primaryHeading,300):''
+    const body=safeText(page.text,18000)
+    if(!heading||detectProviderAccessBlock(page)||/^(?:loading|please wait|just a moment)(?:[.!…\s]|$)/i.test(heading)||!body.includes(heading))return null
+    return heading
+  }
   if(productLinkNeedsDetail(objective,page.url)){diagnose({phase:'assessment',reason:'needs_product_detail'});return null}
   if(/\b(?:link|url)\b/i.test(objective)&&!browserSourceUrl(page.url)){diagnose({phase:'assessment',reason:'source_unusable'});return null}
   // Google keeps selected airports, date, cabin and passenger count in ARIA
@@ -2933,6 +2943,11 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
       if(params.googleDiningDiscovery){
         diningObservation=googleDiningObservation(page,params.googleDiningDiscovery.restaurant)
         if(diningObservation){readAnswer='Observed restaurant booking options on Google Maps. Availability and booking are not confirmed.';assessedReadPage=page;break}
+      }
+      if(params.mode==='read'&&!params.googleDiningDiscovery&&isHeadingOnlyObjective(params.objective)){
+        readAnswer=await withinReadBudget(readDeadline,()=>assessReadOutcome(params.objective,page,diagnose))
+        assessedReadPage=page
+        break
       }
       if(params.mode==='read'&&!params.googleDiningDiscovery&&wave>0&&(!flightProgress||flightProgress.rowSignals)){
         readAnswer=await withinReadBudget(readDeadline,()=>assessReadOutcome(params.objective,page,diagnose))
