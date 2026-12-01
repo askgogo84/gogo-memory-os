@@ -52,6 +52,11 @@ export async function GET(request:Request){
     // A meeting with people starting in the next 10 minutes: one WhatsApp nudge with the join link.
     const meetingNudges=await import('@/lib/agent/meeting-nudge').then(m=>m.processMeetingNudges()).catch(()=>({checked:0,sent:0,skipped:0}))
     const outcomeNotices=await processRunOutcomeNotices({deadline:Date.now()+15_000,limit:5}).catch(()=>({checked:0,accepted:0,deferred:0,unknown:0,failed:1}))
+    if (process.env.GOGO_HACHI_ENFORCEMENT === '1') {
+      await import('@/lib/agent/browser-notice-delivery')
+        .then(m => m.retryBrowserNotices(Date.now() + 10_000))
+        .catch(() => console.error('BROWSER_NOTICE_RETRY_FAILED'))
+    }
     // ---- voice_call: read finished Bolna calls and report the outcome ----
     let voiceCallsReported=0
     try{
@@ -269,11 +274,15 @@ export async function GET(request:Request){
           let host=''
           try{host=new URL(String(meta.url||'')).hostname}catch{}
           const taskLabel=host ? `your recent browser task on *${host}*` : 'your recent browser task'
-          await sendWhatsApp(actor.whatsappId,
-            result.status==='completed'
-              ? `✅ Background Gogo finished ${taskLabel}\n\n${result.text}`
-              : `Background Gogo continued ${taskLabel}, but it could not finish safely.\n\n${result.text}`
-          )
+          const text = result.status==='completed'
+            ? `✅ Background Gogo finished ${taskLabel}\n\n${result.text}`
+            : `Background Gogo continued ${taskLabel}, but it could not finish safely.\n\n${result.text}`
+          if (meta.browser_governance_required === true || process.env.GOGO_HACHI_ENFORCEMENT === '1') {
+            const { notifyBrowser } = await import('@/lib/agent/approved-browser-worker')
+            await notifyBrowser(actor, String(run.id), meta, text)
+          } else {
+            await sendWhatsApp(actor.whatsappId, text)
+          }
         }
         results.push({runId:String(run.id),status:result.status,browser:true})
       }catch(err:any){

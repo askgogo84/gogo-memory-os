@@ -12,7 +12,7 @@ import { capabilityPermissionLevel } from './adaptive-autonomy'
 import { evaluateAgentExecutionPolicy } from './policy'
 import type { WhatsAppOperation } from './governed-connector-shapes'
 
-type Purpose = 'outcome' | 'watch' | 'reminder' | 'followup-template' | { reminderTemplate: 'plain' | 'buttons' }
+type Purpose = 'outcome' | 'watch' | 'reminder' | 'followup-template' | 'briefing-template' | 'background-outcome' | { reminderTemplate: 'plain' | 'buttons' }
 type Env = Record<string, string | undefined>
 type MessageRequest = { operation: WhatsAppOperation; url: string; headers: Record<string, string>; body: string }
 
@@ -26,6 +26,8 @@ export function governedOutcomeMessage(to: string, text: string, token: string, 
   const body = sanitizeMarkdownForWhatsApp(maskOutboundIdentifiers(text)).trim()
   if (!recipient || !body || body.length > 1550 || !/^[a-f0-9-]{36}$/i.test(token)) return null
   const followup = purpose === 'followup-template'
+  const briefing = purpose === 'briefing-template'
+  const requiresTemplate = briefing || purpose === 'background-outcome'
   const reminderTemplate = typeof purpose === 'object' ? purpose.reminderTemplate : purpose === 'followup-template' ? 'plain' : null
   const reminder = purpose === 'reminder' || typeof purpose === 'object'
   const label = body.replace(/\s+/g, ' ').slice(0, 400)
@@ -33,28 +35,31 @@ export function governedOutcomeMessage(to: string, text: string, token: string, 
     const phoneId = env.GOGO_META_WA_PHONE_ID?.trim()
     const credential = env.GOGO_META_WA_TOKEN?.trim()
     if (!phoneId || !/^\d{5,20}$/.test(phoneId) || !credential || !/^[^\s]{1,4096}$/.test(credential)) return null
-    const template = reminderTemplate === 'buttons' ? (env.GOGO_META_TPL_REMINDER_BUTTONS?.trim() || 'gogo_reminder_buttons_v1')
+    const template = briefing ? env.GOGO_META_TPL_DAILY_BRIEF?.trim()
+      : reminderTemplate === 'buttons' ? (env.GOGO_META_TPL_REMINDER_BUTTONS?.trim() || 'gogo_reminder_buttons_v1')
       : reminderTemplate === 'plain' ? (env.GOGO_META_TPL_REMINDER?.trim() || 'gogo_reminder_v1')
-        : purpose === 'outcome' ? env.GOGO_META_TPL_TASK_OUTCOME : undefined
-    const language = (reminder || followup ? env.GOGO_META_TPL_LANG : env.GOGO_META_TPL_TASK_OUTCOME_LANGUAGE)?.trim() || 'en'
+        : (purpose === 'outcome' || purpose === 'background-outcome') ? env.GOGO_META_TPL_TASK_OUTCOME : undefined
+    if (requiresTemplate && !template) return null
+    const language = (briefing ? env.GOGO_META_TPL_DAILY_BRIEF_LANGUAGE : reminder || followup ? env.GOGO_META_TPL_LANG : env.GOGO_META_TPL_TASK_OUTCOME_LANGUAGE)?.trim() || 'en'
     if (template !== undefined && (!/^[a-z][a-z0-9_]{0,127}$/.test(template.trim()) || !/^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(language))) return null
     const payload = metaTextPayload(recipient, body)
     payload.text.preview_url = false
     const message = template === undefined ? payload : metaTemplatePayload(recipient, template.trim(), {
-      language, ...(reminderTemplate ? { bodyParams: [label] } : {}),
+      language, ...(reminderTemplate || briefing ? { bodyParams: [label] } : {}),
       ...(reminderTemplate === 'buttons' ? { quickReplyPayloads: ['done', 'snooze_10', 'move_8pm'] } : {}),
     })
-    const operation = followup ? 'whatsapp.meta.followup.template'
+    const operation = briefing ? 'whatsapp.meta.briefing.template' : followup ? 'whatsapp.meta.followup.template'
       : reminder ? (reminderTemplate ? 'whatsapp.meta.reminder.template' : 'whatsapp.meta.reminder.send')
       : purpose === 'watch' ? 'whatsapp.meta.watch.send' : template === undefined ? 'whatsapp.meta.outcome.send' : 'whatsapp.meta.outcome.template'
     return { operation, url: metaGraphBase(env) + '/' + phoneId + '/messages',
       headers: { Authorization: 'Bearer ' + credential, 'Content-Type': 'application/json' }, body: JSON.stringify(message) }
   }
 
-  const templateSid = reminderTemplate === 'buttons' ? env.TWILIO_REMINDER_BUTTONS_CONTENT_SID?.trim()
+  const templateSid = briefing ? env.GOGO_TWILIO_TPL_DAILY_BRIEF?.trim()
+    : reminderTemplate === 'buttons' ? env.TWILIO_REMINDER_BUTTONS_CONTENT_SID?.trim()
     : reminderTemplate === 'plain' ? env.TWILIO_REMINDER_CONTENT_SID?.trim()
-      : purpose === 'outcome' ? env.GOGO_TWILIO_TPL_TASK_OUTCOME?.trim() : undefined
-  if (reminderTemplate && !templateSid) return null
+      : (purpose === 'outcome' || purpose === 'background-outcome') ? env.GOGO_TWILIO_TPL_TASK_OUTCOME?.trim() : undefined
+  if ((reminderTemplate || requiresTemplate) && !templateSid) return null
   if (templateSid !== undefined && !/^HX[a-f0-9]{32}$/i.test(templateSid)) return null
   const from = whatsappAddress(env.TWILIO_WHATSAPP_NUMBER)
   const account = env.TWILIO_ACCOUNT_SID?.trim()
@@ -63,13 +68,13 @@ export function governedOutcomeMessage(to: string, text: string, token: string, 
   try {
     const callback = new URL(deliveryCallbackUrl(env.TWILIO_STATUS_CALLBACK_URL?.trim() || '', token))
     if (callback.protocol !== 'https:' || callback.username || callback.password || callback.hash) return null
-    const operation = followup ? 'whatsapp.twilio.followup.template'
+    const operation = briefing ? 'whatsapp.twilio.briefing.template' : followup ? 'whatsapp.twilio.followup.template'
       : reminder ? (reminderTemplate ? 'whatsapp.twilio.reminder.template' : 'whatsapp.twilio.reminder.send')
       : purpose === 'watch' ? 'whatsapp.twilio.watch.send' : templateSid ? 'whatsapp.twilio.outcome.template' : 'whatsapp.twilio.outcome.send'
     return { operation, url: 'https://api.twilio.com/2010-04-01/Accounts/' + account + '/Messages.json',
       headers: { Authorization: 'Basic ' + Buffer.from(account + ':' + credential).toString('base64'), 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ To: recipient, From: from, ...(templateSid ? { ContentSid: templateSid } : { Body: body }),
-        ...(reminderTemplate ? { ContentVariables: JSON.stringify({ '1': label }) } : {}), StatusCallback: callback.href }).toString() }
+        ...(reminderTemplate || briefing ? { ContentVariables: JSON.stringify({ '1': label }) } : {}), StatusCallback: callback.href }).toString() }
   } catch { return null }
 }
 

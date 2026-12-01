@@ -763,6 +763,30 @@ const followupTemplate=deliveryAdapter.governedOutcomeMessage('15555550123','A f
 },'followup-template')
 assert.equal(followupTemplate?.operation,'whatsapp.twilio.followup.template')
 assert.equal(new URLSearchParams(followupTemplate?.body).get('ContentSid'),'HX'+'c'.repeat(32))
+const briefSid='HX'+'d'.repeat(32)
+const brief=deliveryAdapter.governedOutcomeMessage('15555550123','Morning\n Brief',deliveryToken,{
+  ...twilioEnv,GOGO_TWILIO_TPL_DAILY_BRIEF:briefSid,
+},'briefing-template')
+assert.equal(brief?.operation,'whatsapp.twilio.briefing.template')
+const briefForm=new URLSearchParams(brief?.body)
+assert.equal(briefForm.get('ContentSid'),briefSid)
+assert.deepEqual(JSON.parse(briefForm.get('ContentVariables') || '{}'),{'1':'Morning Brief'})
+assert.equal(briefForm.has('Body'),false)
+const metaEnv={GOGO_WA_PROVIDER:'meta',GOGO_META_WA_TOKEN:'fixture-auth',GOGO_META_WA_PHONE_ID:'123456'}
+const briefMeta=deliveryAdapter.governedOutcomeMessage('15555550123','Morning Brief',deliveryToken,{
+  ...metaEnv,GOGO_META_TPL_DAILY_BRIEF:'fixture_brief',GOGO_META_TPL_DAILY_BRIEF_LANGUAGE:'en_US',
+},'briefing-template')
+assert.equal(briefMeta?.operation,'whatsapp.meta.briefing.template')
+assert.equal(JSON.parse(briefMeta!.body).template.components[0].parameters[0].text,'Morning Brief')
+for(const [env,operation] of [[twilioEnv,'whatsapp.twilio.outcome.template'],[metaEnv,'whatsapp.meta.outcome.template']] as const){
+  assert.equal(deliveryAdapter.governedOutcomeMessage('15555550123','Private result',deliveryToken,env,'briefing-template'),null)
+  assert.equal(deliveryAdapter.governedOutcomeMessage('15555550123','Private result',deliveryToken,env,'background-outcome'),null)
+  const request=deliveryAdapter.governedOutcomeMessage('15555550123','Private result',deliveryToken,{
+    ...env,GOGO_TWILIO_TPL_TASK_OUTCOME:briefSid,GOGO_META_TPL_TASK_OUTCOME:'fixture_outcome',
+  },'background-outcome')
+  assert.equal(request?.operation,operation)
+  assert.doesNotMatch(request?.body || '',/Private result|Private\+result/)
+}
 assert.equal(metaRequest?.operation,'whatsapp.meta.outcome.send')
 assert.equal(JSON.parse(metaRequest!.body).to,'15555550123')
 assert.equal(JSON.parse(metaRequest!.body).text.preview_url,false)

@@ -195,9 +195,9 @@ async function runDelivery(req: NextRequest) {
           }
           fullBriefing = [briefing, ...extras].filter(Boolean).join('\n\n')
         }
-        const ready = async (channel: 'email' | 'whatsapp', target: string) => {
+        const ready = async (channel: 'email' | 'whatsapp', target: string, requireActive = false) => {
           const { data: fresh, error } = await supabaseAdmin.from('users')
-            .select('telegram_id, whatsapp_id, email, briefing_enabled, briefing_time, daily_brief_email_enabled').eq('telegram_id', owner).maybeSingle()
+            .select('telegram_id, whatsapp_id, email, briefing_enabled, briefing_time, daily_brief_email_enabled, access_status').eq('telegram_id', owner).maybeSingle()
           if (error) throw new Error('briefing_consent_read_failed')
           // A query predicate alone is insufficient authorization under a
           // service-role adapter: verify the returned row's exact owner too.
@@ -206,6 +206,7 @@ async function runDelivery(req: NextRequest) {
               (typeof returnedOwner === 'number' && !Number.isSafeInteger(returnedOwner)) ||
               String(returnedOwner) !== ownerExact || nowIstParts().date !== now.date ||
               !shouldRunForTime(fresh.briefing_time, nowMinutes)) return false
+          if (requireActive && fresh.access_status !== 'active') return false
           return channel === 'email' ? fresh.daily_brief_email_enabled === true && String(fresh.email || '').trim().toLowerCase() === target
             : fresh.briefing_enabled === true && normalizePhone(fresh.whatsapp_id) === target && !await isSuppressed(owner, target)
         }
@@ -215,9 +216,43 @@ async function runDelivery(req: NextRequest) {
             const email = String(user.email || '').trim().toLowerCase()
             // Legacy logs protect the rollout day; all new sends also use atomic jobs.
             if (user.briefing_enabled && phone && !await alreadyWhatsappSentToday(owner, now.date)) {
+              const purpose = 'briefing-template'
+              let governedRequest: ReturnType<typeof import('@/lib/agent/governed-whatsapp-delivery').governedOutcomeMessage> = null
+              let text = ''
+              const usesGovernance = async () => {
+                if (process.env.GOGO_HACHI_ENFORCEMENT !== '1') return false
+                const { selectedModelOwner } = await import('@/lib/agent/governed-model-call')
+                const selected = selectedModelOwner(ownerExact)
+                if (selected.kind === 'invalid') throw new Error('briefing_governance_unavailable')
+                return selected.kind === 'governed'
+              }
               const status = await deliverNotification({ key: 'briefing/' + owner + '/' + now.date + '/whatsapp', source: 'briefing', owner,
-                channel: 'whatsapp', due: new Date().toISOString(), deadline, prepare, ready: () => ready('whatsapp', phone),
-                send: async token => (await sendWhatsApp(phone, '☀️ *Good morning*\n\n' + fullBriefing + '\n\nReply *plan my day* to turn this into reminders.', null, token))?.sid || '',
+                channel: 'whatsapp', due: new Date().toISOString(), deadline,
+                prepare: async token => {
+                  await prepare()
+                  if (await usesGovernance()) {
+                    const summary = (fullBriefing || '').replace(/\s+/g, ' ').trim()
+                    text = summary.length <= 400 ? summary : summary.slice(0, 399).trimEnd() + '…'
+                    const { governedOutcomeMessage } = await import('@/lib/agent/governed-whatsapp-delivery')
+                    governedRequest = governedOutcomeMessage(phone, text, token, undefined, purpose)
+                    if (!governedRequest) throw new Error('briefing_template_unavailable')
+                  } else {
+                    text = '☀️ *Good morning*\n\n' + fullBriefing + '\n\nReply *plan my day* to turn this into reminders.'
+                  }
+                },
+                ready: () => ready('whatsapp', phone, governedRequest !== null),
+                send: async token => {
+                  if (governedRequest) {
+                    const { sendGovernedOutcomeMessage } = await import('@/lib/agent/governed-whatsapp-delivery')
+                    return sendGovernedOutcomeMessage({ owner: ownerExact, to: phone, text, token, request: governedRequest, purpose,
+                      authorize: async () => Date.now() < deadline && await ready('whatsapp', phone, true) })
+                  }
+                  if (await usesGovernance()) {
+                    const { GovernedWhatsAppBlocked } = await import('@/lib/services/delivery-state')
+                    throw new GovernedWhatsAppBlocked('briefing_governance_changed')
+                  }
+                  return (await sendWhatsApp(phone, text, null, token))?.sid || ''
+                },
                 accepted: () => markWhatsappSentToday(owner, now.date) })
               if (status === 'provider_accepted') sentWhatsapp++
               if (['failed','outcome_unknown','persistence_failed'].includes(status)) failures.push({ owner, channel: 'whatsapp', status })

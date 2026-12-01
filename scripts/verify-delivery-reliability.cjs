@@ -91,6 +91,32 @@ async function main() {
     assert.equal(await rpc('begin_proactive_followup_delivery', {p_key:key,p_token:token}),false)
   }
   await query("delete from notification_deliveries where delivery_key like 'followup:%'")
+  await db.exec(fs.readFileSync('supabase/governed-browser-notice-delivery.sql','utf8'))
+  const browserVersion = '2026-11-30T12:00:00.123Z'
+  for (const [owner, state, allowed] of [['1','paused',true],['2','paused',false],['1','running',false]]) {
+    const id = crypto.randomUUID()
+    const key = 'browser_notice/' + id + '/' + Date.parse(browserVersion)
+    const token = crypto.randomUUID()
+    await query("insert into agent_runs(id,telegram_id,type,status,updated_at) values($1,$2,'secure_browser',$3,$4)",[id,owner,state,browserVersion])
+    assert.equal(await rpc('claim_notification_delivery',{
+      p_key:key,p_source:'browser_notice',p_owner:1,p_channel:'whatsapp',p_due:new Date(0).toISOString(),p_token:token,
+    }),true)
+    const args = {p_key:key,p_token:token,p_run:id,p_status:'paused',p_updated_at:browserVersion}
+    assert.equal(await rpc('begin_browser_notice_delivery',{...args,p_token:crypto.randomUUID()}),false)
+    assert.equal(await rpc('begin_browser_notice_delivery',args),allowed)
+    assert.equal(await rpc('begin_browser_notice_delivery',args),false)
+    const pending = await query('select * from due_browser_notice_deliveries(5)')
+    assert.equal(pending.length,0,'an attempted or stale notice cannot be requeued')
+    if (allowed) {
+      await rpc('retry_notification_delivery',{p_key:key,p_token:token,p_definite:true})
+      await query("update notification_deliveries set retry_at=now()-interval '1 second' where delivery_key=$1",[key])
+      assert.equal((await query('select * from due_browser_notice_deliveries(5)'))[0].delivery_key,key)
+      await query("update agent_runs set updated_at=now() where id=$1",[id])
+      assert.equal((await query('select * from due_browser_notice_deliveries(5)')).length,0)
+    }
+    await query('delete from notification_deliveries where delivery_key=$1',[key])
+    await query('delete from agent_runs where id=$1',[id])
+  }
   const monitoring=load('lib/services/delivery-monitoring.ts',{'./reminder-delivery':{deliveryRpc:rpc}})
   const add = async (recurring = false) => (await query(`insert into reminders(telegram_id,whatsapp_to,message,remind_at,is_recurring,recurring_pattern)
     values(1,'+15555550100',$1,now()-interval '2 days',$2,$3) returning *`,[crypto.randomUUID(),recurring,recurring?'every_2_hours':null]))[0]

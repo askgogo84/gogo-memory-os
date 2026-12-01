@@ -43,6 +43,22 @@ async function recordThreadOutcome(actor: AgentActor, text: string) {
   if (error) console.error('APPROVED_BROWSER_THREAD_SAVE_FAILED:', error.message)
 }
 
+export async function notifyBrowser(actor: AgentActor, runId: string, meta: Record<string, unknown>, text: string) {
+  if (!actor.whatsappId || !text) return
+  if (meta.browser_governance_required === true || process.env.GOGO_HACHI_ENFORCEMENT === '1') {
+    const owner = String(actor.legacyTelegramId)
+    const { selectedModelOwner } = await import('./governed-model-call')
+    const selected = selectedModelOwner(owner)
+    if (selected.kind === 'governed') {
+      await import('./browser-notice-delivery').then(m => m.deliverBrowserNotice(runId, owner))
+        .catch(() => console.error('BROWSER_NOTICE_DELIVERY_FAILED'))
+      return
+    }
+    if (selected.kind === 'invalid' || meta.browser_governance_required === true) return
+  }
+  await sendWhatsApp(actor.whatsappId, text)
+}
+
 /** Claim one queued, approved, execute-mode secure-browser run and execute it once. */
 export async function runApprovedBrowserRun(runId: string): Promise<ApprovedBrowserRunOutcome> {
   const { data: run, error: runError } = await supabaseAdmin.from('agent_runs')
@@ -91,7 +107,7 @@ export async function runApprovedBrowserRun(runId: string): Promise<ApprovedBrow
         : result.status === 'paused'
           ? result.text
           : / account not created: /.test(String(result.text||"").split("\n")[0]) ? String(result.text) : `Gogo could not finish this task.\n\n${result.text}`
-      if (actor.whatsappId) await sendWhatsApp(actor.whatsappId, outcome)
+      await notifyBrowser(actor, runId, meta, outcome)
       // 26 Oct live: approved bookings and cart runs told only WhatsApp how they ended; the dashboard thread ("one
       // conversation, across here and WhatsApp") showed "Approved…" and then nothing. Record the outcome there too.
       await recordThreadOutcome(actor, outcome)
@@ -107,7 +123,7 @@ export async function runApprovedBrowserRun(runId: string): Promise<ApprovedBrow
       completed_at: at, updated_at: at,
     }).eq('id', run.id).eq('telegram_id', String(run.telegram_id)).eq('status', 'running')
     const failure = 'Gogo could not finish the approved browser task. Nothing was repeated. Check the activity page before retrying.'
-    if (actor.whatsappId) await sendWhatsApp(actor.whatsappId, failure).catch(() => {})
+    await notifyBrowser(actor, runId, meta, failure).catch(() => {})
     await recordThreadOutcome(actor, failure).catch(() => {})
     return 'failed'
   }
@@ -139,13 +155,13 @@ export async function runBackgroundBrowserRead(runId: string): Promise<ApprovedB
       const at = new Date().toISOString()
       await supabaseAdmin.from('agent_runs').update({ status: 'completed', error: null, summary: text.slice(0, 600), completed_at: at, updated_at: at, metadata_json: { ...meta, slot_results: venues } })
         .eq('id', runId).eq('telegram_id', String(claimed.telegram_id))
-      if (actor.whatsappId) await sendWhatsApp(actor.whatsappId, text)
+      await notifyBrowser(actor, runId, meta, text)
       return 'completed'
     } catch (err: any) {
       console.error('LIVE_SLOTS_FAILED:', runId, String(err?.message || '').slice(0, 160))
       const at = new Date().toISOString()
       await supabaseAdmin.from('agent_runs').update({ status: 'failed', error: 'live_slots_failed', completed_at: at, updated_at: at }).eq('id', runId).eq('telegram_id', String(claimed.telegram_id))
-      if (actor.whatsappId) await sendWhatsApp(actor.whatsappId, `I couldn't check the live slots on ${host} just now. Reply *open option 1* and I'll open the venue list for you.`).catch(() => {})
+      await notifyBrowser(actor, runId, meta, `I couldn't check the live slots on ${host} just now. Reply *open option 1* and I'll open the venue list for you.`).catch(() => {})
       return 'failed'
     }
   }
@@ -155,14 +171,14 @@ export async function runBackgroundBrowserRead(runId: string): Promise<ApprovedB
   try {
     const result = await resumePausedBrowserRun({ actor, runId })
     const body = result?.status === 'completed' || result?.status === 'paused' ? String(result.text || '') : `I couldn't finish that on ${host} from here. Nothing was bought, booked or submitted.`
-    if (actor.whatsappId) await sendWhatsApp(actor.whatsappId, [body, suffix].filter(Boolean).join('\n\n'))
+    await notifyBrowser(actor, runId, meta, [body, suffix].filter(Boolean).join('\n\n'))
     return result?.status === 'completed' ? 'completed' : 'blocked'
   } catch (err: any) {
     console.error('BACKGROUND_READ_FAILED:', runId, String(err?.message || '').slice(0, 160))
     const at = new Date().toISOString()
     await supabaseAdmin.from('agent_runs').update({ status: 'failed', error: String(err?.message || 'background_read_failed').slice(0, 500), summary: 'Gogo could not open this page.', completed_at: at, updated_at: at })
       .eq('id', runId).eq('telegram_id', String(claimed.telegram_id)).in('status', ['paused', 'running'])
-    if (actor.whatsappId) await sendWhatsApp(actor.whatsappId, [`I couldn't open ${host} from here just now.${meta.url ? ` You can look at it directly: ${meta.url}` : ''}`, suffix].filter(Boolean).join('\n\n')).catch(() => {})
+    await notifyBrowser(actor, runId, meta, [`I couldn't open ${host} from here just now.${meta.url ? ` You can look at it directly: ${meta.url}` : ''}`, suffix].filter(Boolean).join('\n\n')).catch(() => {})
     return 'failed'
   }
 }
@@ -188,7 +204,7 @@ export async function runVenueBrowseForRun(run: { id: string; telegram_id: strin
   }).eq('id', run.id).eq('telegram_id', String(run.telegram_id)).eq('status', 'paused')
   if (error) console.error('VENUE_BROWSE_RUN_CLOSE_FAILED:', run.id, error.message)
   console.log('VENUE_BROWSE:', JSON.stringify({ found: outcome.found, ms: Date.now() - started }))
-  if (outcome.text && actor.whatsappId) await sendWhatsApp(actor.whatsappId, outcome.text).catch(() => {})
+  if (outcome.text) await notifyBrowser(actor, run.id, run.metadata_json || {}, outcome.text).catch(() => {})
   return drafted ? 'completed' : failed ? 'failed' : 'blocked'
 }
 
