@@ -36,6 +36,12 @@ function isInternalMemory(content: string) {
   )
 }
 
+export function savedPersonalNotesQuery(text: string): string | null {
+  const original = text.trim()
+  if (!/^(?:what did i save about|what have i saved about|show (?:my )?notes about|find (?:my note|notes) about|search (?:my )?memory for)\s+/i.test(original)) return null
+  return extractSearchQuery(original) || null
+}
+
 function isMemorySearchCommand(text: string) {
   const lower = (text || '').toLowerCase().trim()
 
@@ -376,6 +382,19 @@ async function personalMemoryRows(telegramId: number, query?: string) {
     if (data.length < FORGET_SCAN_PAGE_SIZE) return rows
   }
   throw new Error('personal_memory_scan_incomplete')
+}
+
+// Explicit saved-note lookups use the same owner-bound rows as forget. Earlier
+// chat turns and derived records cannot bring a deleted note back into this view.
+export async function readSavedPersonalNotes(telegramId: number, query: string) {
+  try {
+    const notes = (await personalMemoryRows(telegramId, query)).slice(0, 5)
+    return notes.length
+      ? ['Saved notes', ...notes.map(note => '• ' + note.content)].join('\n')
+      : 'I couldn’t find a saved note matching that request.'
+  } catch {
+    return 'I couldn’t verify your saved notes right now. Try again in a moment.'
+  }
 }
 
 // Delete only explicitly selected rows for the authenticated owner. Require DB

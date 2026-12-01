@@ -635,6 +635,21 @@ async function handleChatPost(req: NextRequest) {
         }
       }
     }
+    if (text === originalUserText && process.env.GOGO_HACHI_ENFORCEMENT === '1') {
+      const { governedEnabled } = await import('@/lib/agent/governed-runtime')
+      if (governedEnabled('personal', session.telegramId)) {
+        const { savedPersonalNotesQuery, readSavedPersonalNotes } = await import('@/lib/bot/handlers/memory-control')
+        const query = savedPersonalNotesQuery(text)
+        if (query) {
+          const owner = Number(session.telegramId)
+          if (!Number.isSafeInteger(owner) || String(owner) !== session.telegramId) {
+            return NextResponse.json({ error: 'memory_owner_unavailable' }, { status: 422 })
+          }
+          const reply = await readSavedPersonalNotes(owner, query)
+          return NextResponse.json({ text: reply, handledBy: 'saved-notes' }, { headers: { 'Cache-Control': 'no-store' } })
+        }
+      }
+    }
     // "Track my orders" (6 Nov, owner): open orders from the shops' emails in Gmail, read-only.
     const orderList=(globalThis as any).process?.env?.VERCEL_ENV?await import('@/lib/agent/order-tracking').then(m=>m.tryOrderList(actor,text),()=>null):null
     if(orderList){
