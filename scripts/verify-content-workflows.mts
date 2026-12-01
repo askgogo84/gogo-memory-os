@@ -146,7 +146,8 @@ const common = {'@/lib/agent/autonomy-status':{isConnectionCapabilityQuery:()=>f
   '@/lib/supabase-admin': {supabaseAdmin: db}, '@/lib/agent/actor': {resolveAgentActor: async () => actor},
   '@/lib/agent/content-workflow-entry': entry, crypto: {randomUUID}, 'node:crypto': {randomUUID},
   '@/lib/metering/core': {meterAs: () => {}}}
-const dashboard = load('app/api/dashboard/chat/route.ts', {...common, '@/lib/dashboard/session': {getSession: async () => ({telegramId: '42'})}})
+const dashboard = load('app/api/dashboard/chat/route.ts', {...common,
+  '@/lib/agent/browser-command': {tryRunBrowserMetadataRead: async () => null}, '@/lib/dashboard/session': {getSession: async () => ({telegramId: '42'})}})
 const dashboardReply = await dashboard.POST({headers: new Headers({origin: 'https://fixture.invalid'}), nextUrl: {host: 'fixture.invalid'}, json: async () => ({text: request})})
 assert.equal(dashboardReply.status, 200); assert.equal(dashboardReply.body.handledBy, 'content-workflow')
 // The Agent API runs the REAL objective-first account flow before content workflows. A
