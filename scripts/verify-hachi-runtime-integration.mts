@@ -739,6 +739,25 @@ assert.equal(deliveryAdapter.governedOutcomeMessageId('whatsapp.twilio.outcome.s
 assert.equal(deliveryAdapter.governedOutcomeMessageId('whatsapp.twilio.outcome.send',{id:'SM'+'a'.repeat(32)}),null)
 const metaRequest=deliveryAdapter.governedOutcomeMessage('+15555550123','Task complete https://example.test',deliveryToken,
   {GOGO_WA_PROVIDER:'meta',GOGO_META_WA_TOKEN:'fixture-auth',GOGO_META_WA_PHONE_ID:'123456'})
+const reminderTwilio=deliveryAdapter.governedOutcomeMessage('15555550123','Take a\n break',deliveryToken,{
+  ...twilioEnv,TWILIO_REMINDER_BUTTONS_CONTENT_SID:'HX'+'b'.repeat(32),
+},{reminderTemplate:'buttons'})
+assert.equal(reminderTwilio?.operation,'whatsapp.twilio.reminder.template')
+const reminderForm=new URLSearchParams(reminderTwilio?.body)
+assert.equal(reminderForm.get('ContentSid'),'HX'+'b'.repeat(32))
+assert.deepEqual(JSON.parse(reminderForm.get('ContentVariables') || '{}'),{'1':'Take a break'})
+assert.equal(reminderForm.has('Body'),false)
+assert.equal(deliveryAdapter.governedOutcomeMessage('15555550123','Take a break',deliveryToken,twilioEnv,{reminderTemplate:'plain'}),null)
+const reminderMeta=deliveryAdapter.governedOutcomeMessage('+15555550123','Take a break',deliveryToken,{
+  GOGO_WA_PROVIDER:'meta',GOGO_META_WA_TOKEN:'fixture-auth',GOGO_META_WA_PHONE_ID:'123456',
+  GOGO_META_TPL_REMINDER_BUTTONS:'reminder_buttons_fixture',GOGO_META_TPL_LANG:'en_US',
+},{reminderTemplate:'buttons'})
+assert.equal(reminderMeta?.operation,'whatsapp.meta.reminder.template')
+const reminderPayload=JSON.parse(reminderMeta?.body || '{}')
+assert.equal(reminderPayload.template.name,'reminder_buttons_fixture')
+assert.deepEqual(reminderPayload.template.components.filter((component:any)=>component.type==='button')
+  .map((component:any)=>component.parameters[0].payload),['done','snooze_10','move_8pm'])
+assert.equal(deliveryAdapter.governedOutcomeMessage('15555550123','Take a break',deliveryToken,twilioEnv,'reminder')?.operation,'whatsapp.twilio.reminder.send')
 assert.equal(metaRequest?.operation,'whatsapp.meta.outcome.send')
 assert.equal(JSON.parse(metaRequest!.body).to,'15555550123')
 assert.equal(JSON.parse(metaRequest!.body).text.preview_url,false)

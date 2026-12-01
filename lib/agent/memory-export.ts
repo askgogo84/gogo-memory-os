@@ -3,7 +3,7 @@
 // Internal/system rows (usage counters, follow-up state JSON) are left out, exactly as the "my memory" view leaves them out.
 import { supabaseAdmin } from '@/lib/supabase-admin'
 
-export type ExportedFact = { id: string; source: 'memories' | 'user_insights' | 'user_memory_profile' | 'life_events' | 'reminders' | 'documents' | 'places'; text: string; at: string | null; provenance: Record<string, unknown> }
+export type ExportedFact = { id: string; source: 'memories' | 'dated_personal_preferences' | 'user_insights' | 'user_memory_profile' | 'life_events' | 'reminders' | 'documents' | 'places'; text: string; at: string | null; provenance: Record<string, unknown> }
 export type MemoryExport = { owner: string; generatedAt: string; counts: Record<string, number>; facts: ExportedFact[]; memoryEnabled: boolean | null; note: string }
 
 const INTERNAL = /^(?:askgogo_usage:|askgogo_meeting_notes_created:|\s*[\[{])|followup_state|meeting_action_items|reminder_ampm|calendar_conflict|founder pricing \/ paid plan launch/i
@@ -17,13 +17,17 @@ export async function exportMemory(telegramId: string, db: Db = supabaseAdmin, n
   const facts: ExportedFact[] = []
   const skipped: string[] = []
   const read = async (table: string, q: (b: any) => any): Promise<any[]> => {
-    try { const { data, error } = await q(db.from(table).select('*').eq('telegram_id', tg)); if (error) { skipped.push(table); return [] } return data || [] }
+    try { const { data, error } = await q(db.from(table).select('*').eq('telegram_id', tg)); if (error) { if (table !== 'dated_personal_preferences' || error.code !== 'PGRST205') skipped.push(table); return [] } return data || [] }
     catch { skipped.push(table); return [] }
   }
   const push = (f: ExportedFact) => { if (f.text && !INTERNAL.test(f.text)) facts.push(f) }
 
   for (const m of await read('memories', b => b.order('created_at', { ascending: false }).limit(1000)))
     if (!INTERNAL.test(String(m.content || ''))) push({ id: String(m.id), source: 'memories', text: clean(m.content), at: m.created_at || null, provenance: { table: 'memories', id: m.id, created_at: m.created_at, ...(m.gogo_provenance?.origin==='authenticated_literal'&&['whatsapp','dashboard'].includes(m.gogo_provenance.surface)&&m.gogo_provenance.explicit_save===true&&Number.isFinite(Date.parse(m.gogo_provenance.observed_at))?{origin:'authenticated_literal',surface:m.gogo_provenance.surface,explicit_save:true,observed_at:m.gogo_provenance.observed_at}:{}) } })
+  for (const preference of await read('dated_personal_preferences', b => b.order('effective_on', { ascending: false }).limit(1000)))
+    push({ id: String(preference.id), source: 'dated_personal_preferences',
+      text: clean(`${preference.subject}: ${preference.value}`), at: preference.effective_on,
+      provenance: { table: 'dated_personal_preferences', source: preference.source, recorded_at: preference.recorded_at } })
   for (const i of await read('user_insights', b => b.eq('status', 'active').order('confidence', { ascending: false }).limit(200)))
     push({ id: String(i.id), source: 'user_insights', text: clean(i.insight || i.summary || i.content || i.text), at: i.updated_at || i.created_at || null, provenance: { table: 'user_insights', id: i.id, confidence: i.confidence ?? null, kind: i.kind || i.insight_type || null } })
   for (const p of await read('user_memory_profile', b => b.limit(1)))
@@ -45,7 +49,7 @@ export async function exportMemory(telegramId: string, db: Db = supabaseAdmin, n
 
 /** A readable version of the same export. Pure. */
 export function formatMemoryExport(x: MemoryExport): string {
-  const label: Record<ExportedFact['source'], string> = { memories: 'Notes and things you told me', user_insights: 'Patterns I noticed', user_memory_profile: 'Profile', life_events: 'Trips, bookings and events', reminders: 'Open reminders', documents: 'Documents', places: 'Places' }
+  const label: Record<ExportedFact['source'], string> = { memories: 'Notes and things you told me', dated_personal_preferences: 'Dated preferences', user_insights: 'Patterns I noticed', user_memory_profile: 'Profile', life_events: 'Trips, bookings and events', reminders: 'Open reminders', documents: 'Documents', places: 'Places' }
   const lines = [`# What AskGogo remembers`, `Generated ${x.generatedAt} · memory ${x.memoryEnabled === false ? 'off' : 'on'} · ${x.facts.length} items`, '']
   for (const src of Object.keys(label) as ExportedFact['source'][]) {
     const rows = x.facts.filter(f => f.source === src)

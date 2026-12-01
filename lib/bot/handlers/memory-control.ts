@@ -458,6 +458,10 @@ export async function buildMemoryControlReply(telegramId: number, text: string) 
   if (lower === 'clear my memory' || lower === 'forget everything') {
     try {
       await forgetPersonalRows(telegramId)
+      if (typeof supabaseAdmin.rpc === 'function') {
+        const { forgetDatedPreferences } = await import('@/lib/agent/dated-preferences')
+        await forgetDatedPreferences(telegramId)
+      }
       const results = await Promise.all([
         supabaseAdmin.from('user_insights').update({ status: 'deleted' }).eq('telegram_id', telegramId),
         supabaseAdmin.from('user_memory_profile')
@@ -480,6 +484,11 @@ export async function buildMemoryControlReply(telegramId: number, text: string) 
     if (!query) return `Tell me which saved memory to forget, e.g. *forget my old address*. I haven't deleted anything.`
     try {
       const matched = await forgetPersonalRows(telegramId, query)
+      if (typeof supabaseAdmin.rpc === 'function') {
+        const { forgetDatedPreferences } = await import('@/lib/agent/dated-preferences')
+        const forgotten = await forgetDatedPreferences(telegramId, query.replace(/^my\s+/i, ''))
+        if (forgotten) matched.push({ id: '', content: 'All dated versions of this preference' })
+      }
       if (!matched.length) {
         return `I couldn’t find a saved memory matching *${query || 'that'}*.\n\nTry:\n• my memory\n• forget my office address\n• clear my memory`
       }

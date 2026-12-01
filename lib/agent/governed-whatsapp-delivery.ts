@@ -11,7 +11,7 @@ import { capabilityPermissionLevel } from './adaptive-autonomy'
 import { evaluateAgentExecutionPolicy } from './policy'
 import type { WhatsAppOperation } from './governed-connector-shapes'
 
-type Purpose = 'outcome' | 'watch'
+type Purpose = 'outcome' | 'watch' | 'reminder' | { reminderTemplate: 'plain' | 'buttons' }
 type Env = Record<string, string | undefined>
 type MessageRequest = { operation: WhatsAppOperation; url: string; headers: Record<string, string>; body: string }
 
@@ -24,21 +24,34 @@ export function governedOutcomeMessage(to: string, text: string, token: string, 
   const recipient = whatsappAddress(to)
   const body = sanitizeMarkdownForWhatsApp(maskOutboundIdentifiers(text)).trim()
   if (!recipient || !body || body.length > 1550 || !/^[a-f0-9-]{36}$/i.test(token)) return null
+  const reminderTemplate = typeof purpose === 'object' ? purpose.reminderTemplate : null
+  const reminder = purpose === 'reminder' || reminderTemplate !== null
+  const label = body.replace(/\s+/g, ' ').slice(0, 400)
   if (waProviderFor(recipient, env) === 'meta') {
     const phoneId = env.GOGO_META_WA_PHONE_ID?.trim()
     const credential = env.GOGO_META_WA_TOKEN?.trim()
     if (!phoneId || !/^\d{5,20}$/.test(phoneId) || !credential || !/^[^\s]{1,4096}$/.test(credential)) return null
-    const template = purpose === 'outcome' ? env.GOGO_META_TPL_TASK_OUTCOME : undefined
-    const language = env.GOGO_META_TPL_TASK_OUTCOME_LANGUAGE?.trim() || 'en'
+    const template = reminderTemplate === 'buttons' ? (env.GOGO_META_TPL_REMINDER_BUTTONS?.trim() || 'gogo_reminder_buttons_v1')
+      : reminderTemplate === 'plain' ? (env.GOGO_META_TPL_REMINDER?.trim() || 'gogo_reminder_v1')
+        : purpose === 'outcome' ? env.GOGO_META_TPL_TASK_OUTCOME : undefined
+    const language = (reminder ? env.GOGO_META_TPL_LANG : env.GOGO_META_TPL_TASK_OUTCOME_LANGUAGE)?.trim() || 'en'
     if (template !== undefined && (!/^[a-z][a-z0-9_]{0,127}$/.test(template.trim()) || !/^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(language))) return null
     const payload = metaTextPayload(recipient, body)
     payload.text.preview_url = false
-    const message = template === undefined ? payload : metaTemplatePayload(recipient, template.trim(), { language })
-    return { operation: purpose === 'watch' ? 'whatsapp.meta.watch.send' : template === undefined ? 'whatsapp.meta.outcome.send' : 'whatsapp.meta.outcome.template', url: metaGraphBase(env) + '/' + phoneId + '/messages',
+    const message = template === undefined ? payload : metaTemplatePayload(recipient, template.trim(), {
+      language, ...(reminderTemplate ? { bodyParams: [label] } : {}),
+      ...(reminderTemplate === 'buttons' ? { quickReplyPayloads: ['done', 'snooze_10', 'move_8pm'] } : {}),
+    })
+    const operation = reminder ? (reminderTemplate ? 'whatsapp.meta.reminder.template' : 'whatsapp.meta.reminder.send')
+      : purpose === 'watch' ? 'whatsapp.meta.watch.send' : template === undefined ? 'whatsapp.meta.outcome.send' : 'whatsapp.meta.outcome.template'
+    return { operation, url: metaGraphBase(env) + '/' + phoneId + '/messages',
       headers: { Authorization: 'Bearer ' + credential, 'Content-Type': 'application/json' }, body: JSON.stringify(message) }
   }
 
-  const templateSid = purpose === 'outcome' ? env.GOGO_TWILIO_TPL_TASK_OUTCOME?.trim() : undefined
+  const templateSid = reminderTemplate === 'buttons' ? env.TWILIO_REMINDER_BUTTONS_CONTENT_SID?.trim()
+    : reminderTemplate === 'plain' ? env.TWILIO_REMINDER_CONTENT_SID?.trim()
+      : purpose === 'outcome' ? env.GOGO_TWILIO_TPL_TASK_OUTCOME?.trim() : undefined
+  if (reminderTemplate && !templateSid) return null
   if (templateSid !== undefined && !/^HX[a-f0-9]{32}$/i.test(templateSid)) return null
   const from = whatsappAddress(env.TWILIO_WHATSAPP_NUMBER)
   const account = env.TWILIO_ACCOUNT_SID?.trim()
@@ -47,9 +60,12 @@ export function governedOutcomeMessage(to: string, text: string, token: string, 
   try {
     const callback = new URL(deliveryCallbackUrl(env.TWILIO_STATUS_CALLBACK_URL?.trim() || '', token))
     if (callback.protocol !== 'https:' || callback.username || callback.password || callback.hash) return null
-    return { operation: purpose === 'watch' ? 'whatsapp.twilio.watch.send' : templateSid ? 'whatsapp.twilio.outcome.template' : 'whatsapp.twilio.outcome.send', url: 'https://api.twilio.com/2010-04-01/Accounts/' + account + '/Messages.json',
+    const operation = reminder ? (reminderTemplate ? 'whatsapp.twilio.reminder.template' : 'whatsapp.twilio.reminder.send')
+      : purpose === 'watch' ? 'whatsapp.twilio.watch.send' : templateSid ? 'whatsapp.twilio.outcome.template' : 'whatsapp.twilio.outcome.send'
+    return { operation, url: 'https://api.twilio.com/2010-04-01/Accounts/' + account + '/Messages.json',
       headers: { Authorization: 'Basic ' + Buffer.from(account + ':' + credential).toString('base64'), 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: new URLSearchParams({ To: recipient, From: from, ...(templateSid ? { ContentSid: templateSid } : { Body: body }), StatusCallback: callback.href }).toString() }
+      body: new URLSearchParams({ To: recipient, From: from, ...(templateSid ? { ContentSid: templateSid } : { Body: body }),
+        ...(reminderTemplate ? { ContentVariables: JSON.stringify({ '1': label }) } : {}), StatusCallback: callback.href }).toString() }
   } catch { return null }
 }
 
@@ -70,6 +86,8 @@ export async function governedTaskOutcomeAllowed(owner: string): Promise<boolean
   return evaluateAgentExecutionPolicy({ capability: 'tasks', permissionLevel, mode: 'execute', risk: 'low', irreversible: false }).allowed
 }
 
+export class GovernedWhatsAppBlocked extends Error {}
+
 export async function sendGovernedOutcomeMessage(p: { owner: string; to: string; text: string; token: string; request: MessageRequest; purpose?: Purpose; authorize: () => Promise<boolean> }): Promise<string> {
   return withGovernedForeground(async () => {
     bindGovernedForegroundOwner(p.owner, true)
@@ -77,11 +95,15 @@ export async function sendGovernedOutcomeMessage(p: { owner: string; to: string;
     const inTime = () => foregroundInTime(p.owner) && (!active || active.inTime())
     const authorized = async () => {
       const selected = selectedModelOwner(p.owner)
-      if (!inTime() || selected.kind !== 'governed' || selected.owner !== p.owner || !await governedTaskOutcomeAllowed(p.owner) || !await p.authorize()) return false
+      if (!inTime() || selected.kind !== 'governed' || selected.owner !== p.owner) return false
+      const reminder = p.purpose === 'reminder' || typeof p.purpose === 'object'
+      if (!await (reminder ? capabilityPermissionLevel(p.owner, 'reminders').then(level =>
+        evaluateAgentExecutionPolicy({ capability: 'reminders', permissionLevel: level, mode: 'execute', risk: 'low', irreversible: false }).allowed)
+        : governedTaskOutcomeAllowed(p.owner)) || !await p.authorize()) return false
       return JSON.stringify(governedOutcomeMessage(p.to, p.text, p.token, process.env, p.purpose)) === JSON.stringify(p.request)
     }
     const runtime = active?.runtime ?? await foregroundRuntime(p.owner, () => openPersonalGovernedRuntimeForOwner(p.owner))
-    if (!runtime || !await authorized()) throw Error('governed_whatsapp_unavailable')
+    if (!runtime || !await authorized()) throw new GovernedWhatsAppBlocked('governed_whatsapp_unavailable')
     const { operation, url, headers, body } = p.request
     const result = await runtime.boundedConnector(operation, url, 'POST', authorized, async () => {
       const response = await fetch(url, { method: 'POST', headers, body, redirect: 'error', signal: AbortSignal.timeout(8000) })
@@ -90,6 +112,7 @@ export async function sendGovernedOutcomeMessage(p: { owner: string; to: string;
       if (!id) throw Error('governed_whatsapp_receipt_invalid')
       return id
     }, inTime)
+    if (result.state === 'blocked') throw new GovernedWhatsAppBlocked('governed_whatsapp_blocked')
     if (result.state !== 'completed') throw Error('governed_whatsapp_' + result.state)
     void recordMeterEvent({
       vendor: operation.startsWith('whatsapp.meta.') ? 'meta' : 'twilio',

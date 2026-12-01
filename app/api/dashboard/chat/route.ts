@@ -427,6 +427,11 @@ async function handleChatPost(req: NextRequest) {
         return NextResponse.json(browser)
       }
     }
+    if (text === originalUserText && /^(?:remember|show|forget) (?:my )?dated preference\b/i.test(text)) {
+      const { handleDatedPreference } = await import('@/lib/agent/dated-preferences')
+      const reply = await handleDatedPreference(session.telegramId, text, 'dashboard', actor.timezone || undefined)
+      return NextResponse.json({ text: reply, handledBy: 'dated-preference' }, { headers: { 'Cache-Control': 'no-store' } })
+    }
     // Context-first brain (lib/agent/brain.ts), same as WhatsApp: context before keyword rules. Canary users only.
     // Cheap env gate first: strict route harnesses (and previews) never load the module.
     if(!callCommand&&(globalThis as any).process?.env?.GOGO_BRAIN!=='off'&&((globalThis as any).process?.env?.GOGO_BRAIN_USERS||(globalThis as any).process?.env?.VERCEL_ENV==='production')){

@@ -168,6 +168,7 @@ async function runDelivery(req: Request) {
     let reminder: any = null
     let sendStarted = false
     let providerReturned = false
+    let knownNoDispatch = false
     try {
       const claimed = await deliveryRpc('claim_reminder_delivery', { p_id: candidate.id, p_token: token })
       reminder = claimed?.[0]
@@ -182,6 +183,14 @@ async function runDelivery(req: Request) {
       if (whatsappTo && ((!F2F_REMINDERS_ENABLED && !owner) || await isSuppressed(reminder.telegram_id, whatsappTo))) {
         await finish('suppressed'); results.push({ id: reminder.id, status: 'suppressed' }); continue
       }
+      const reminderOwner = exactReminderOwner(reminder.telegram_id)
+      const selectGovernance = async () => {
+        if (process.env.GOGO_HACHI_ENFORCEMENT !== '1' || !whatsappTo || !reminderOwner) return false
+        const selection = (await import('@/lib/agent/governed-model-call')).selectedModelOwner(reminderOwner)
+        if (selection.kind === 'invalid') throw new Error('reminder_governance_unavailable')
+        return selection.kind === 'governed'
+      }
+      const governed = await selectGovernance()
       const raw = String(reminder.message || '').trim()
       const isBriefing = BRIEFING_KEYWORDS.test(raw)
       const followup = String(reminder.recurring_pattern || '').startsWith('followup:')
@@ -198,7 +207,7 @@ async function runDelivery(req: Request) {
         empty = !data?.length
         text = '📂 *' + topic + ' digest*\n\n' + (data || []).map((r: any) => '• ' + r.content).join('\n')
       }
-      if (isBriefing && whatsappTo) {
+      if (isBriefing && whatsappTo && !governed) {
         const response = await fetch(APP_URL + '/api/briefing', { method: 'POST', headers: { 'Content-Type': 'application/json', ...internalServiceAuthHeaders() },
           body: JSON.stringify({ phone: whatsappTo }), signal: AbortSignal.timeout(15000) })
         if (!response.ok) throw new Error('briefing_prepare_failed')
@@ -231,7 +240,7 @@ async function runDelivery(req: Request) {
         // archived or filtered replies are missed) and null also covers Gmail being unconnected or without consent.
         // So no "hasn't replied" claim is made; the owner gets the plain follow-up question instead.
       }
-      if (owner && whatsappTo && !topic && !isBriefing && !followup && Date.now() - started < 25000 &&
+      if (!governed && owner && whatsappTo && !topic && !isBriefing && !followup && Date.now() - started < 25000 &&
         /\bdeparts?\b|^(?:\W*\s*)?(?:to\s+)?(?:check|see|look\s+up|find\s+out|get|tell\s+me|update\s+me|what|how\s+did)\b/i.test(raw)) {
         const jobs = await import('@/lib/agent/lookup-reminder').catch(() => null)
         const code = jobs?.departureFlightCode(raw) || ''
@@ -253,6 +262,14 @@ async function runDelivery(req: Request) {
       if (whatsappTo && await isSuppressed(reminder.telegram_id, whatsappTo)) {
         await finish('suppressed'); results.push({ id: reminder.id, status: 'suppressed' }); continue
       }
+      const templates = whatsappTo ? whatsappReminderTemplates(whatsappTo) : null
+      const reminderButtons = templates?.buttons && owner
+      const sendTemplate = !jobDone && !topic && (!isBriefing || governed) && (templates?.plain || reminderButtons)
+      const purpose = sendTemplate ? { reminderTemplate: reminderButtons ? 'buttons' as const : 'plain' as const } : 'reminder' as const
+      const content = sendTemplate ? label : text
+      const adapter = governed && !empty ? await import('@/lib/agent/governed-whatsapp-delivery') : null
+      const request = adapter && whatsappTo && owner ? adapter.governedOutcomeMessage(whatsappTo, content, token, undefined, purpose) : null
+      if (governed && !empty && !request) throw new Error('reminder_governed_request_unavailable')
       if (Date.now() - started > 45000) break // lease is safely recoverable: no send intent yet
       const ready = await deliveryRpc('begin_reminder_delivery', { p_id: reminder.id, p_token: token,
         p_due: reminder.remind_at, p_next: next, p_timezone: timezone, p_target: whatsappTo })
@@ -261,22 +278,40 @@ async function runDelivery(req: Request) {
       if (empty) { await finish('suppressed'); results.push({ id: reminder.id, status: 'suppressed' }); continue }
       let message: any = null
       if (whatsappTo) {
-        const templates = whatsappReminderTemplates(whatsappTo)
-        const reminderButtons = templates.buttons && owner
-        if (jobDone) {
+        if (adapter && request && reminderOwner) {
+          try {
+            const sid = await adapter.sendGovernedOutcomeMessage({ owner: reminderOwner, to: whatsappTo, text: content, token, request, purpose,
+              authorize: async () => {
+                const { data: current, error } = await supabaseAdmin.from('reminders')
+                  .select('id').eq('id', reminder.id).eq('telegram_id', reminderOwner)
+                  .eq('claim_token', token).eq('remind_at', reminder.remind_at)
+                  .eq('message', reminder.message).eq('sent', false).eq('delivery_state', 'outcome_unknown').maybeSingle()
+                return !error && !!current && await reminderGoesToOwner(reminder, whatsappTo) &&
+                  !await isSuppressed(reminderOwner, whatsappTo) && Date.now() - started < 45000
+              },
+            })
+            message = { sid }
+          } catch (error) {
+            knownNoDispatch = error instanceof adapter.GovernedWhatsAppBlocked
+            throw error
+          }
+        } else if (await selectGovernance()) {
+          knownNoDispatch = true
+          throw new Error('reminder_governance_changed')
+        } else if (jobDone) {
           // The answer is free text; outside WhatsApp's 24-hour window it is refused, so fall back to the template.
           try { message = await sendWhatsApp(whatsappTo, text, null, token) }
           catch (jobErr) {
             // A timeout may follow provider acceptance. Never make a second send
             // without definite rejection: let the outer fence record outcome_unknown.
             if (!isDefiniteProviderRejection(jobErr)) throw jobErr
-            if (!templates.plain && !reminderButtons) throw jobErr
+            if (!templates?.plain && !reminderButtons) throw jobErr
             console.error('REMINDER_JOB_TEXT_REFUSED:', reminder.id, jobErr instanceof Error ? jobErr.message.slice(0, 120) : 'unknown')
             message = reminderButtons
               ? await sendWhatsAppReminderButtons(whatsappTo, label, token)
               : await sendWhatsAppReminderTemplate(whatsappTo, label, token)
           }
-        } else if (!topic && !isBriefing && (templates.plain || reminderButtons)) {
+        } else if (sendTemplate) {
           message = reminderButtons
             ? await sendWhatsAppReminderButtons(whatsappTo, label, token)
             : await sendWhatsAppReminderTemplate(whatsappTo, label, token)
@@ -291,7 +326,7 @@ async function runDelivery(req: Request) {
     } catch (e) {
       console.error('REMINDER_DELIVERY_ERROR:', candidate.id, e instanceof Error ? e.message : 'unknown')
       let status = sendStarted ? 'outcome_unknown' : 'failed'
-      if (reminder && !providerReturned && (!sendStarted || isDefiniteProviderRejection(e))) {
+      if (reminder && !providerReturned && (!sendStarted || knownNoDispatch || isDefiniteProviderRejection(e))) {
         try {
           await deliveryRpc('retry_reminder_delivery', { p_id: reminder.id, p_token: token, p_definite_rejection: sendStarted })
           status = 'failed'

@@ -126,26 +126,44 @@ async function main() {
   const adapter={from(table){
     // Echo the exact fictional owner returned by this mocked private users read.
     // Production now fail-closes if an identity-less row is accidentally reused.
-    let exactUserOwner=null
-    const q={select:()=>q,eq:(column,value)=>{if(table==='users'&&column==='telegram_id')exactUserOwner=value;return q},in:()=>q,lte:()=>q,or:()=>q,order:()=>q,limit:()=>q,maybeSingle:()=>q,
+    let exactUserOwner=null,reminderId=null
+    const q={select:()=>q,eq:(column,value)=>{if(table==='users'&&column==='telegram_id')exactUserOwner=value;if(table==='reminders'&&column==='id')reminderId=value;return q},in:()=>q,lte:()=>q,or:()=>q,order:()=>q,limit:()=>q,maybeSingle:()=>q,
       then(resolve,reject){return (table==='users'?Promise.resolve({data:{telegram_id:exactUserOwner,whatsapp_id:'+15555550100',timezone:'Asia/Kolkata'}}):
-        query("select * from reminders where not sent and delivery_state in ('pending','claimed') and remind_at<=now()").then(data=>({data}))).then(resolve,reject)}}
+        reminderId?row(reminderId).then(data=>({data})):
+          query("select * from reminders where not sent and delivery_state in ('pending','claimed') and remind_at<=now()").then(data=>({data}))).then(resolve,reject)}}
     return q
   }}
   const send=async()=>{sends++;if(outcome==='unknown')throw Error('socket closed after accepted');if(outcome==='missing_receipt')return {};return {sid:'SMfixture',status:'queued'}}
-  const handler=load('app/api/cron/reminders/route.ts',{
+  class GovernedWhatsAppBlocked extends Error {}
+  let governedDispatches=0
+  const reminderMocks={
     '@/lib/services/delivery-monitoring':monitoring,
     '@/lib/supabase-admin':{supabaseAdmin:adapter},
     '@/lib/services/reminder-delivery':{...delivery,deliveryRpc:async(name,args)=>{if(failFinish&&name==='finish_reminder_delivery')throw Error('fixture write outage');return rpc(name,args)}},
     '@/lib/services/delivery-state':states,
     '@/lib/channels/whatsapp-provider/provider':load('lib/channels/whatsapp-provider/provider.ts',{}, {TWILIO_REMINDER_CONTENT_SID:'fixture'}),
     '@/lib/services/reminder-series':series,
+    '@/lib/agent/governed-model-call':{selectedModelOwner:owner=>({kind:'governed',owner})},
+    '@/lib/agent/governed-whatsapp-delivery':{
+      GovernedWhatsAppBlocked,
+      governedOutcomeMessage:()=>({operation:'whatsapp.twilio.reminder.template'}),
+      sendGovernedOutcomeMessage:async params=>{
+        assert.deepEqual(JSON.parse(JSON.stringify(params.purpose)),{reminderTemplate:'plain'})
+        assert.equal(await params.authorize(),true)
+        if(outcome==='blocked')throw new GovernedWhatsAppBlocked('fixture tariff denied')
+        governedDispatches++
+        if(outcome==='unknown')throw Error('fixture acceptance unknown')
+        return 'SMgoverned'
+      },
+    },
     '@/lib/whatsapp':{sendWhatsApp:send,sendWhatsAppReminderTemplate:send,sendWhatsAppReminderButtons:send},
     '@/lib/bot/handlers/reminder-optout':{isSuppressed:async()=>{if(cancelDuringConsent)await query('update reminders set sent=true where not sent');return consent}},
     '@/lib/security/cron-auth':{internalServiceAuthHeaders:()=>({Authorization:'Bearer fixture'}),
       // The real shared check, against this fixture's CRON_SECRET (15 Nov: the route no longer carries its own copy).
       isCronAuthorized:request=>(request.headers.get('authorization')||'').replace(/^Bearer\s+/i,'').trim()==='fixture'||new URL(request.url).searchParams.get('secret')==='fixture'}
-  },{CRON_SECRET:'fixture',TWILIO_REMINDER_CONTENT_SID:'fixture'})
+  }
+  const reminderEnv={CRON_SECRET:'fixture',TWILIO_REMINDER_CONTENT_SID:'fixture'}
+  const handler=load('app/api/cron/reminders/route.ts',reminderMocks,reminderEnv)
   const req=()=>new Request('https://fixture.invalid/api/cron/reminders',{headers:{authorization:'Bearer fixture'}})
   await query('delete from reminders');r=await add()
   const replies=await Promise.all([handler.GET(req()),handler.GET(req())]);assert.equal(sends,1)
@@ -166,6 +184,20 @@ async function main() {
   await query('delete from reminders');r=await add();cancelDuringConsent=false;consent=true
   await handler.GET(req());assert.equal(sends,0);assert.equal((await row(r.id)).delivery_state,'suppressed')
   assert.equal((await handler.GET(new Request('https://fixture.invalid'))).status,401)
+  const governedHandler=load('app/api/cron/reminders/route.ts',reminderMocks,{...reminderEnv,GOGO_HACHI_ENFORCEMENT:'1'})
+  await query('delete from reminders');r=await add();outcome='ok';consent=false
+  assert.equal((await governedHandler.GET(req())).status,200)
+  assert.equal((await row(r.id)).delivery_state,'provider_accepted')
+  assert.equal(sends,0);assert.equal(governedDispatches,1)
+  await query('delete from reminders');r=await add();outcome='blocked'
+  assert.equal((await governedHandler.GET(req())).status,503)
+  assert.equal((await row(r.id)).delivery_state,'pending')
+  assert.equal(sends,0);assert.equal(governedDispatches,1)
+  await query('delete from reminders');r=await add();outcome='unknown'
+  assert.equal((await governedHandler.GET(req())).status,503)
+  await governedHandler.GET(req())
+  assert.equal((await row(r.id)).delivery_state,'outcome_unknown')
+  assert.equal(sends,0);assert.equal(governedDispatches,2)
   // Signed callback boundary: durable before ACK, matching before SID persistence,
   // chunk completeness and monotonic evidence under delayed/out-of-order events.
   const twilio=require('twilio')
