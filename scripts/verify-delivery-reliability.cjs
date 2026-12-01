@@ -132,12 +132,13 @@ async function main() {
         query("select * from reminders where not sent and delivery_state in ('pending','claimed') and remind_at<=now()").then(data=>({data}))).then(resolve,reject)}}
     return q
   }}
-  const send=async()=>{sends++;if(outcome==='unknown')throw Error('socket closed after accepted');return {sid:'SMfixture',status:'queued'}}
+  const send=async()=>{sends++;if(outcome==='unknown')throw Error('socket closed after accepted');if(outcome==='missing_receipt')return {};return {sid:'SMfixture',status:'queued'}}
   const handler=load('app/api/cron/reminders/route.ts',{
     '@/lib/services/delivery-monitoring':monitoring,
     '@/lib/supabase-admin':{supabaseAdmin:adapter},
     '@/lib/services/reminder-delivery':{...delivery,deliveryRpc:async(name,args)=>{if(failFinish&&name==='finish_reminder_delivery')throw Error('fixture write outage');return rpc(name,args)}},
     '@/lib/services/delivery-state':states,
+    '@/lib/channels/whatsapp-provider/provider':load('lib/channels/whatsapp-provider/provider.ts',{}, {TWILIO_REMINDER_CONTENT_SID:'fixture'}),
     '@/lib/services/reminder-series':series,
     '@/lib/whatsapp':{sendWhatsApp:send,sendWhatsAppReminderTemplate:send,sendWhatsAppReminderButtons:send},
     '@/lib/bot/handlers/reminder-optout':{isSuppressed:async()=>{if(cancelDuringConsent)await query('update reminders set sent=true where not sent');return consent}},
@@ -154,6 +155,9 @@ async function main() {
   await query('delete from reminders');r=await add();sends=0;outcome='unknown'
   assert.equal((await handler.GET(req())).status,503);await handler.GET(req());assert.equal(sends,1)
   assert.equal((await row(r.id)).delivery_state,'outcome_unknown')
+  await query('delete from reminders');r=await add();sends=0;outcome='missing_receipt'
+  assert.equal((await handler.GET(req())).status,503);await handler.GET(req());assert.equal(sends,1)
+  assert.equal((await row(r.id)).delivery_state,'outcome_unknown','acceptance without a message ID stays unknown')
   await query('delete from reminders');r=await add();sends=0;outcome='ok';failFinish=true
   assert.equal((await handler.GET(req())).status,503);await handler.GET(req());assert.equal(sends,1,'DB failure after send never retries')
   assert.equal((await row(r.id)).delivery_state,'outcome_unknown')
