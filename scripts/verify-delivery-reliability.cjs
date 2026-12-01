@@ -278,6 +278,9 @@ async function main() {
   await notify('cancel',{ready:async()=>false});assert.equal(notifySends,1)
   await notify('timeout',{send:async()=>{notifySends++;throw Error('ambiguous')}})
   await notify('timeout');assert.equal(notifySends,2,'notification ambiguous outcome cannot retry')
+  assert.equal(await notify('governed-no-dispatch',{send:async()=>{throw new states.GovernedWhatsAppBlocked('budget blocked')}}),'failed')
+  const retryable = (await query("select state,send_started_at,claim_token,attempts from notification_deliveries where delivery_key='governed-no-dispatch'"))[0]
+  assert.deepEqual(retryable,{state:'pending',send_started_at:null,claim_token:null,attempts:1})
   const failedLegacy=await notify('legacy-log-failure',{accepted:async()=>{throw Error('legacy persistence failed')}})
   assert.notEqual(failedLegacy,'provider_accepted');await notify('legacy-log-failure');assert.equal(notifySends,3)
   const job=(await query("select * from notification_deliveries where delivery_key='race'"))[0]

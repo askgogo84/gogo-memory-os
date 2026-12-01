@@ -4,6 +4,7 @@ import { sanitizeMarkdownForWhatsApp } from '@/lib/whatsapp'
 import { metaGraphBase, metaTemplatePayload, metaTextPayload } from '@/lib/channels/whatsapp-provider/meta'
 import { isMetaMessageId, waProviderFor } from '@/lib/channels/whatsapp-provider/provider'
 import { deliveryCallbackUrl, persistAcceptedChunk } from '@/lib/services/delivery-callback'
+import { GovernedWhatsAppBlocked } from '@/lib/services/delivery-state'
 import { bindGovernedForegroundOwner, currentGovernedRun, foregroundInTime, foregroundRuntime, withGovernedForeground } from './governed-run-context'
 import { selectedModelOwner } from './governed-model-call'
 import { openPersonalGovernedRuntimeForOwner } from './governed-runtime'
@@ -89,7 +90,7 @@ export async function governedTaskOutcomeAllowed(owner: string): Promise<boolean
   return evaluateAgentExecutionPolicy({ capability: 'tasks', permissionLevel, mode: 'execute', risk: 'low', irreversible: false }).allowed
 }
 
-export class GovernedWhatsAppBlocked extends Error {}
+export { GovernedWhatsAppBlocked }
 
 export async function sendGovernedOutcomeMessage(p: { owner: string; to: string; text: string; token: string; request: MessageRequest; purpose?: Purpose; authorize: () => Promise<boolean> }): Promise<string> {
   return withGovernedForeground(async () => {

@@ -141,10 +141,12 @@ export async function followupsStopped(owner: string, db: any = supabaseAdmin): 
 }
 
 async function sentRows(owner: string, db: any, sinceMs: number) {
-  const { data, error } = await db.from('agent_activity').select('created_at,metadata_json').eq('telegram_id', owner)
+  const { data, error } = await db.from('agent_activity').select('id,created_at,metadata_json').eq('telegram_id', owner)
     .eq('event_type', 'followup_sent').gte('created_at', new Date(sinceMs).toISOString()).order('created_at', { ascending: false }).limit(50)
   if (error) return null
-  return (data || []).map((r: any) => ({ at: Date.parse(String(r.created_at)), kind: String(r.metadata_json?.kind || ''), keys: Array.isArray(r.metadata_json?.keys) ? r.metadata_json.keys.map(String) : [] }))
+  return (data || []).map((r: any) => ({ at: Date.parse(String(r.created_at)), kind: String(r.metadata_json?.kind || ''), keys: Array.isArray(r.metadata_json?.keys) ? r.metadata_json.keys.map(String) : [],
+    deliveryKey: r.metadata_json?.delivery_key === 'followup:' + r.id ? String(r.metadata_json.delivery_key) : null,
+    deliveryLabel: typeof r.metadata_json?.delivery_label === 'string' ? r.metadata_json.delivery_label : null }))
 }
 
 async function deadlineItems(owner: string, db: any, now: number, newerMail: NonNullable<Deps['newerMail']>): Promise<DeadlineItem[]> {
@@ -273,11 +275,24 @@ export async function runFollowUps(owner: string, deps: Deps = {}) {
   const live = followupsLiveOwners(env).includes(owner) && Boolean(user.whatsapp_id) && (!user.access_status || user.access_status === 'active')
   const sent = await sentRows(owner, db, now - FOLLOWUP_REPEAT_DAYS * DAY)
   if (!sent) return { ok: false, reason: 'history_unavailable' }
+  const today = localDay(now, tz)
+  const governed = live && await followupUsesGovernance(owner, env)
+  if (governed) {
+    for (const prior of sent) {
+      if (localDay(prior.at, tz) !== today || !prior.deliveryKey || !prior.deliveryLabel) continue
+      const { data: receipt, error } = await db.from('notification_deliveries')
+        .select('state,attempts,send_started_at,retry_at').eq('delivery_key', prior.deliveryKey).eq('owner_id', owner).maybeSingle()
+      if (error) return { ok: false, reason: 'receipt_unavailable' }
+      if (receipt?.state === 'pending' && receipt.attempts > 0 && !receipt.send_started_at && Date.parse(receipt.retry_at) <= now) {
+        const state = await deliverGovernedFollowup({ owner, phone: String(user.whatsapp_id), label: prior.deliveryLabel, key: prior.deliveryKey, db, timezone: tz })
+        return state === 'provider_accepted' ? { ok: true, mode: 'live', kind: prior.kind } : { ok: false, reason: state }
+      }
+    }
+  }
   const shadow = await (deps.shadowHistory || (id => recentShadowRows(id, 'followup', FOLLOWUP_REPEAT_DAYS * 24)))(owner)
   if (!shadow) return { ok: false, reason: 'history_unavailable' }
   // Repeats are judged against what was SENT for live owners and what was LOGGED for shadow-only owners.
   const recent = new Set<string>(live ? sent.flatMap(s => s.keys) : shadow.flatMap(s => s.meta.item_keys || []))
-  const today = localDay(now, tz)
   const digestToday = live ? sent.some(s => s.kind === 'digest' && localDay(s.at, tz) === today) : shadow.some(s => localDay(Date.parse(s.at), tz) === today && (s.meta.item_keys || []).some((k: string) => k.startsWith('open_loop:')))
 
   const { data: loops } = await db.from('agent_open_loops')
@@ -305,10 +320,9 @@ export async function runFollowUps(owner: string, deps: Deps = {}) {
   if (sentToday >= FOLLOWUP_DAILY_CAP) return { ok: true, reason: 'daily_cap' }
   const slot = sentToday + 1
   const claimId = followupClaimId(owner, today, slot)
-  const governed = await followupUsesGovernance(owner, env)
   const deliveryKey = governed ? 'followup:' + claimId : null
   const { error: claimError } = await db.from('agent_activity').insert({ id: claimId, telegram_id: owner, event_type: 'followup_sent',
-    message: shadowText(pick.text, 600), metadata_json: { kind: pick.kind, keys: pick.keys, slot, day: today, ...(deliveryKey ? { delivery_key: deliveryKey } : {}) } })
+    message: shadowText(pick.text, 600), metadata_json: { kind: pick.kind, keys: pick.keys, slot, day: today, ...(deliveryKey ? { delivery_key: deliveryKey, delivery_label: pick.label } : {}) } })
   if (claimError) return { ok: claimError.code === '23505', reason: claimError.code === '23505' ? 'claimed_elsewhere' : 'claim_failed' }
   // Record first, then send: a crash between the two can only skip a follow-up, never send two.
   try {

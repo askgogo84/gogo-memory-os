@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { deliveryRpc } from './reminder-delivery'
-import { isDefiniteProviderRejection } from './delivery-state'
+import { GovernedWhatsAppBlocked, isDefiniteProviderRejection } from './delivery-state'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 
 // Owner IDs are PostgreSQL BIGINTs. Never pass a rounded JS number into the
@@ -58,7 +58,7 @@ export async function deliverNotification(p: {
     await p.accepted?.(id)
     return 'provider_accepted'
   } catch (error) {
-    if (claimed && !returned && (!started || isDefiniteProviderRejection(error))) {
+    if (claimed && !returned && (!started || error instanceof GovernedWhatsAppBlocked || isDefiniteProviderRejection(error))) {
       try { await deliveryRpc('retry_notification_delivery', { p_key: p.key, p_token: token, p_definite: started }) }
       catch { return 'persistence_failed' }
       return 'failed'

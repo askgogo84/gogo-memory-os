@@ -102,6 +102,12 @@ const deps = (state: any, env: any) => ({ now: () => state.now, env, db: fakeDb(
     eq(calls[0].p_owner, '-884501501', 'receipt is owner-bound')
     eq(calls[0].p_key, 'followup:' + state.agent_activity[0].id, 'receipt pins the original daily claim')
     eq(state.agent_activity[0].metadata_json.delivery_key, calls[0].p_key, 'reply routing can check the exact receipt')
+    const pending = { ...state, notification_deliveries: [
+      { delivery_key: calls[0].p_key, owner_id: '-884501501', state: 'pending', attempts: 1, send_started_at: null, retry_at: new Date(now - 1).toISOString() },
+    ] }
+    eq(await fu.runFollowUps('-884501501', deps(pending, selection)), { ok: false, reason: 'skipped' }, 'retry uses the same receipt claim')
+    eq(calls[1].p_key, calls[0].p_key, 'retry does not open a new daily slot')
+    eq(state.agent_activity.length, 1, 'the original follow-up source is retained')
     sends.length = 0
   } finally { supabaseAdmin.rpc = savedRpc }
 }
