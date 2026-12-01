@@ -67,7 +67,7 @@ const delivery = originalTs(deliverySource, {
     if (['claim_notification_delivery', 'begin_notification_delivery', 'reconcile_delivery_receipt'].includes(name)) return true
     throw new Error('Unexpected RPC ' + name)
   } },
-  './delivery-state': { isDefiniteProviderRejection: () => false },
+  './delivery-state': originalTs(readFileSync('lib/services/delivery-state.ts', 'utf8'), {}),
   '@/lib/supabase-admin': { supabaseAdmin: fakeDb },
 })
 const watch = originalTs(watchSource, {
