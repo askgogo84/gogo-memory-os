@@ -215,6 +215,51 @@ async function defaultSend(to: string, text: string, label: string, session: boo
   return session ? wa.sendWhatsApp(to, text) : wa.sendWhatsAppReminderTemplate(to, label)
 }
 
+async function followupUsesGovernance(owner: string, env: Record<string, string | undefined>): Promise<boolean> {
+  if (env.GOGO_HACHI_ENFORCEMENT !== '1') return false
+  const { selectGovernedOwner } = await import('./governed-model-call')
+  const selected = selectGovernedOwner(owner, null, env)
+  if (selected.kind === 'invalid') throw new Error('followup_owner_unavailable')
+  return selected.kind === 'governed'
+}
+
+async function deliverGovernedFollowup(params: {
+  owner: string; phone: string; label: string; key: string; db: any; timezone: string
+}): Promise<string> {
+  const { owner, phone, label, key, db, timezone } = params
+  const { deliverNotification } = await import('@/lib/services/notification-delivery')
+  const { isSuppressed } = await import('@/lib/bot/handlers/reminder-optout')
+  const { governedOutcomeMessage, sendGovernedOutcomeMessage } = await import('./governed-whatsapp-delivery')
+  const due = Date.now()
+  const deadline = due + 25_000
+  const purpose = 'followup-template'
+  let request: ReturnType<typeof governedOutcomeMessage> = null
+  const ready = async () => {
+    const now = Date.now()
+    if (now >= deadline || !inFollowupHours(now, timezone) || !followupsLiveOwners().includes(owner)) return false
+    const { data, error } = await db.from('users').select('telegram_id,whatsapp_id,access_status').eq('telegram_id', ownerKey(owner)).maybeSingle()
+    return !error && String(data?.telegram_id) === owner && data?.access_status === 'active' &&
+      String(data?.whatsapp_id) === phone && !await followupsStopped(owner, db) &&
+      !await defaultQuiet(owner, timezone, now) && !await isSuppressed(owner, phone)
+  }
+  return deliverNotification({
+    key, source: 'followup', owner, channel: 'whatsapp', due: new Date(due).toISOString(), deadline, ready,
+    prepare: async token => {
+      // Chat history does not prove that WhatsApp opened a customer-service window.
+      request = governedOutcomeMessage(phone, label, token, undefined, purpose)
+      if (!request) throw new Error('governed_followup_template_unavailable')
+    },
+    send: async token => {
+      if (!request) throw new Error('governed_followup_request_unavailable')
+      return sendGovernedOutcomeMessage({ owner, to: phone, text: label, token, request, purpose, authorize: async () => {
+        const { data, error } = await db.from('notification_deliveries').select('state')
+          .eq('delivery_key', key).eq('owner_id', owner).eq('claim_token', token).maybeSingle()
+        return !error && data?.state === 'outcome_unknown' && await ready()
+      } })
+    },
+  })
+}
+
 /** One pass for one owner: compute, log the shadow row, and (live owners only) send at most one follow-up. */
 export async function runFollowUps(owner: string, deps: Deps = {}) {
   const now = (deps.now || Date.now)(), env = deps.env || process.env, db = deps.db || supabaseAdmin
@@ -257,12 +302,20 @@ export async function runFollowUps(owner: string, deps: Deps = {}) {
   const sentToday = sent.filter(s => localDay(s.at, tz) === today).length
   if (sentToday >= FOLLOWUP_DAILY_CAP) return { ok: true, reason: 'daily_cap' }
   const slot = sentToday + 1
-  const { error: claimError } = await db.from('agent_activity').insert({ id: followupClaimId(owner, today, slot), telegram_id: owner, event_type: 'followup_sent',
-    message: shadowText(pick.text, 600), metadata_json: { kind: pick.kind, keys: pick.keys, slot, day: today } })
+  const claimId = followupClaimId(owner, today, slot)
+  const governed = await followupUsesGovernance(owner, env)
+  const deliveryKey = governed ? 'followup:' + claimId : null
+  const { error: claimError } = await db.from('agent_activity').insert({ id: claimId, telegram_id: owner, event_type: 'followup_sent',
+    message: shadowText(pick.text, 600), metadata_json: { kind: pick.kind, keys: pick.keys, slot, day: today, ...(deliveryKey ? { delivery_key: deliveryKey } : {}) } })
   if (claimError) return { ok: claimError.code === '23505', reason: claimError.code === '23505' ? 'claimed_elsewhere' : 'claim_failed' }
   // Record first, then send: a crash between the two can only skip a follow-up, never send two.
   try {
+    if (deliveryKey) {
+      const state = await deliverGovernedFollowup({ owner, phone: String(user.whatsapp_id), label: pick.label, key: deliveryKey, db, timezone: tz })
+      return state === 'provider_accepted' ? { ok: true, mode: 'live', kind: pick.kind } : { ok: false, reason: state }
+    }
     const session = await (deps.session || defaultSession)(owner).catch(() => false)
+    if (await followupUsesGovernance(owner, env)) return { ok: false, reason: 'governance_changed' }
     const res = await (deps.send || defaultSend)(String(user.whatsapp_id), pick.text, pick.label, session)
     if (!res?.sid) { console.error('FOLLOWUP_SEND_UNCONFIRMED:', JSON.stringify({ kind: pick.kind })); return { ok: false, reason: 'outcome_unknown' } }
     console.log('FOLLOWUP_SENT:', JSON.stringify({ kind: pick.kind, keys: pick.keys.length, session }))
@@ -320,6 +373,13 @@ export async function handleFollowUpAnswer(owner: string, text: string, db: any 
   if (error || !data?.length) return null
   const last = data[0]
   if (last.event_type !== 'followup_sent') return null // the latest follow-up already has its answer
+  if (last.metadata_json?.delivery_key) {
+    const key = 'followup:' + last.id
+    if (last.metadata_json.delivery_key !== key) return null
+    const { data: receipt, error: receiptError } = await db.from('notification_deliveries').select('state')
+      .eq('delivery_key', key).eq('owner_id', owner).maybeSingle()
+    if (receiptError || !['delivered', 'read'].includes(receipt?.state)) return null
+  }
   const kind = String(last.metadata_json?.kind || '')
   if (kind !== 'deadline' && kind !== 'digest') return null
   if (kind === 'digest' && parsed.doneWord) return null

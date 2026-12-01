@@ -758,6 +758,11 @@ assert.equal(reminderPayload.template.name,'reminder_buttons_fixture')
 assert.deepEqual(reminderPayload.template.components.filter((component:any)=>component.type==='button')
   .map((component:any)=>component.parameters[0].payload),['done','snooze_10','move_8pm'])
 assert.equal(deliveryAdapter.governedOutcomeMessage('15555550123','Take a break',deliveryToken,twilioEnv,'reminder')?.operation,'whatsapp.twilio.reminder.send')
+const followupTemplate=deliveryAdapter.governedOutcomeMessage('15555550123','A follow-up',deliveryToken,{
+  ...twilioEnv,TWILIO_REMINDER_CONTENT_SID:'HX'+'c'.repeat(32),
+},'followup-template')
+assert.equal(followupTemplate?.operation,'whatsapp.twilio.followup.template')
+assert.equal(new URLSearchParams(followupTemplate?.body).get('ContentSid'),'HX'+'c'.repeat(32))
 assert.equal(metaRequest?.operation,'whatsapp.meta.outcome.send')
 assert.equal(JSON.parse(metaRequest!.body).to,'15555550123')
 assert.equal(JSON.parse(metaRequest!.body).text.preview_url,false)

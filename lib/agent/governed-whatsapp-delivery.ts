@@ -11,7 +11,7 @@ import { capabilityPermissionLevel } from './adaptive-autonomy'
 import { evaluateAgentExecutionPolicy } from './policy'
 import type { WhatsAppOperation } from './governed-connector-shapes'
 
-type Purpose = 'outcome' | 'watch' | 'reminder' | { reminderTemplate: 'plain' | 'buttons' }
+type Purpose = 'outcome' | 'watch' | 'reminder' | 'followup-template' | { reminderTemplate: 'plain' | 'buttons' }
 type Env = Record<string, string | undefined>
 type MessageRequest = { operation: WhatsAppOperation; url: string; headers: Record<string, string>; body: string }
 
@@ -24,8 +24,9 @@ export function governedOutcomeMessage(to: string, text: string, token: string, 
   const recipient = whatsappAddress(to)
   const body = sanitizeMarkdownForWhatsApp(maskOutboundIdentifiers(text)).trim()
   if (!recipient || !body || body.length > 1550 || !/^[a-f0-9-]{36}$/i.test(token)) return null
-  const reminderTemplate = typeof purpose === 'object' ? purpose.reminderTemplate : null
-  const reminder = purpose === 'reminder' || reminderTemplate !== null
+  const followup = purpose === 'followup-template'
+  const reminderTemplate = typeof purpose === 'object' ? purpose.reminderTemplate : purpose === 'followup-template' ? 'plain' : null
+  const reminder = purpose === 'reminder' || typeof purpose === 'object'
   const label = body.replace(/\s+/g, ' ').slice(0, 400)
   if (waProviderFor(recipient, env) === 'meta') {
     const phoneId = env.GOGO_META_WA_PHONE_ID?.trim()
@@ -34,7 +35,7 @@ export function governedOutcomeMessage(to: string, text: string, token: string, 
     const template = reminderTemplate === 'buttons' ? (env.GOGO_META_TPL_REMINDER_BUTTONS?.trim() || 'gogo_reminder_buttons_v1')
       : reminderTemplate === 'plain' ? (env.GOGO_META_TPL_REMINDER?.trim() || 'gogo_reminder_v1')
         : purpose === 'outcome' ? env.GOGO_META_TPL_TASK_OUTCOME : undefined
-    const language = (reminder ? env.GOGO_META_TPL_LANG : env.GOGO_META_TPL_TASK_OUTCOME_LANGUAGE)?.trim() || 'en'
+    const language = (reminder || followup ? env.GOGO_META_TPL_LANG : env.GOGO_META_TPL_TASK_OUTCOME_LANGUAGE)?.trim() || 'en'
     if (template !== undefined && (!/^[a-z][a-z0-9_]{0,127}$/.test(template.trim()) || !/^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(language))) return null
     const payload = metaTextPayload(recipient, body)
     payload.text.preview_url = false
@@ -42,7 +43,8 @@ export function governedOutcomeMessage(to: string, text: string, token: string, 
       language, ...(reminderTemplate ? { bodyParams: [label] } : {}),
       ...(reminderTemplate === 'buttons' ? { quickReplyPayloads: ['done', 'snooze_10', 'move_8pm'] } : {}),
     })
-    const operation = reminder ? (reminderTemplate ? 'whatsapp.meta.reminder.template' : 'whatsapp.meta.reminder.send')
+    const operation = followup ? 'whatsapp.meta.followup.template'
+      : reminder ? (reminderTemplate ? 'whatsapp.meta.reminder.template' : 'whatsapp.meta.reminder.send')
       : purpose === 'watch' ? 'whatsapp.meta.watch.send' : template === undefined ? 'whatsapp.meta.outcome.send' : 'whatsapp.meta.outcome.template'
     return { operation, url: metaGraphBase(env) + '/' + phoneId + '/messages',
       headers: { Authorization: 'Bearer ' + credential, 'Content-Type': 'application/json' }, body: JSON.stringify(message) }
@@ -60,7 +62,8 @@ export function governedOutcomeMessage(to: string, text: string, token: string, 
   try {
     const callback = new URL(deliveryCallbackUrl(env.TWILIO_STATUS_CALLBACK_URL?.trim() || '', token))
     if (callback.protocol !== 'https:' || callback.username || callback.password || callback.hash) return null
-    const operation = reminder ? (reminderTemplate ? 'whatsapp.twilio.reminder.template' : 'whatsapp.twilio.reminder.send')
+    const operation = followup ? 'whatsapp.twilio.followup.template'
+      : reminder ? (reminderTemplate ? 'whatsapp.twilio.reminder.template' : 'whatsapp.twilio.reminder.send')
       : purpose === 'watch' ? 'whatsapp.twilio.watch.send' : templateSid ? 'whatsapp.twilio.outcome.template' : 'whatsapp.twilio.outcome.send'
     return { operation, url: 'https://api.twilio.com/2010-04-01/Accounts/' + account + '/Messages.json',
       headers: { Authorization: 'Basic ' + Buffer.from(account + ':' + credential).toString('base64'), 'Content-Type': 'application/x-www-form-urlencoded' },
