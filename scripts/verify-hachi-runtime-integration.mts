@@ -486,7 +486,7 @@ const calendarDb={from(table:string){return {select(fields:string){
 }}}}
 const calendarBindings={supabaseAdmin:calendarDb,exactSessionOwnerId,createHash,decryptGoogleToken:(value:string)=>value}
 const {calendarAccessForUpdate}=isolateSourceFunctions('lib/agent/calendar-update.ts',[
-  'governedCalendarSelected','calendarAccessForUpdate'
+  'governedCalendarSelected','exactCalendarOwnerQuery','exactCalendarOwnerMatches','calendarAccessForUpdate'
 ],{
   ...calendarBindings,process:{env:{GOGO_HACHI_ENFORCEMENT:'1',GOGO_HACHI_PERSONAL_OWNERS:'101,9223372036854776000'}},
   currentGovernedForeground:()=>null,
@@ -861,6 +861,70 @@ await assert.rejects(executeMove,/calendar_fresh_exact_approval_required/)
 moveGoverned=false
 await assert.rejects(executeMove,/calendar_fresh_exact_approval_required/)
 console.log('Calendar move rejects swapped credentials and forces fresh approval for older governed cards')
+
+{
+const primaryCreateDraft={eventId:'g0g0'+'b'.repeat(32),title:'Fixture timed event',operation:'create',
+  startIso:'2026-12-01T10:00:00.000Z',endIso:'2026-12-01T11:00:00.000Z',timezone:'UTC',
+  calendarAccount:'calendar@example.test',calendarCredentialKey:fingerprint('refresh-fixture'),governanceVersion:'calendar-create-v1'}
+const primaryCreateGrant={...bookingApprovals.buildApprovalBinding(moveBinding(bookingRun,primaryCreateDraft as any)),id:'approval',status:'approved'}
+let createRunStatus='queued',createExpired=false,createCalls=0,createWire:any,createStatus=200,createToken='refresh-fixture'
+const primaryCreateRun=()=>({id:bookingRun,status:createRunStatus,metadata_json:{plan_type:'calendar_update',draft:primaryCreateDraft}})
+const createExecutor=isolateSourceFunctions('lib/agent/calendar-update.ts',[
+  'exactCalendarOwnerQuery','exactCalendarOwnerMatches','executeApprovedCalendarUpdate',
+],{
+  governedCalendarSelected:()=>false,currentGovernedForeground:()=>null,currentGovernedRun:()=>null,
+  binding:moveBinding,assertApprovalBinding:bookingApprovals.assertApprovalBinding,
+  reply:(text:string,status:string)=>({text,status}),decryptGoogleToken:(value:string)=>value,createHash,exactSessionOwnerId,AbortSignal,
+  calendarAccessForUpdate:async()=>({credentialKey:primaryCreateDraft.calendarCredentialKey,token:'access-fixture',level:'ask'}),
+  readCalendarIdentity:async()=>primaryCreateDraft.calendarAccount,
+  evaluateAgentExecutionPolicy:()=>({allowed:true}),evaluateAgentSentinel:()=>({allowed:true}),capabilityPermissionLevel:async()=> 'ask',
+  recordDecisionLearning:async()=>{},rememberTypedObjects:async()=>{},googleRequestShape,PRIMARY_CALENDAR_EVENTS,
+  calendarCreateWireBody:(id:string,draft:any)=>({
+    id:draft.eventId,summary:draft.title,start:{dateTime:draft.startIso,timeZone:draft.timezone},end:{dateTime:draft.endIso,timeZone:draft.timezone},
+    extendedProperties:{private:{askgogo_run_id:id,askgogo_source:'calendar_update'}},
+  }),
+  calendarCreateReadbackMatches:(actual:unknown,expected:unknown)=>JSON.stringify(actual)===JSON.stringify(expected),
+  fetchPrimaryCalendarEventResponse:async()=>createStatus===503?new Response(null,{status:404}):Response.json(createWire),
+  fetch:async(url:string,init:RequestInit)=>{
+    assert.equal(url,PRIMARY_CALENDAR_EVENTS)
+    assert.equal(init.redirect,'error')
+    createCalls++;createWire=JSON.parse(String(init.body));return new Response(null,{status:createStatus})
+  },
+  require:(path:string)=>{
+    if(path==='./governed-google-read')return {governedApprovedCalendarCreateFetch:async()=>{throw Error('unexpected metered write')}}
+    if(path==='./approval-ttl')return {isApprovalExpired:()=>createExpired}
+    throw Error('unexpected import '+path)
+  },
+  supabaseAdmin:{from(table:string){
+    let nextStatus:string|undefined
+    const q={select:()=>q,eq:()=>q,in:()=>q,order:()=>q,limit:()=>q,
+      update:(input:{status:string})=>{nextStatus=input.status;if(table==='agent_runs')createRunStatus=nextStatus;return q},
+      maybeSingle:async()=>{
+        if(table==='users')return {data:{...activeCalendarRow,google_refresh_token:createToken}}
+        if(table==='agent_approvals')return {data:primaryCreateGrant}
+        if(nextStatus)createRunStatus=nextStatus
+        return {data:primaryCreateRun()}
+      },
+    }
+    return q
+  }},
+})
+const executePrimaryCreate=()=>createExecutor.executeApprovedCalendarUpdate({actor:calendarActor,runId:bookingRun})
+assert.equal((await executePrimaryCreate()).status,'completed')
+assert.equal(createCalls,1)
+assert.equal(createWire.summary,primaryCreateDraft.title)
+await assert.rejects(executePrimaryCreate,/agent_run_already_claimed/)
+createRunStatus='queued';createExpired=true
+assert.equal((await executePrimaryCreate()).status,'failed')
+assert.equal(createCalls,1)
+createRunStatus='queued';createExpired=false;createToken='replacement'
+assert.equal((await executePrimaryCreate()).status,'failed')
+assert.equal(createCalls,1)
+createRunStatus='queued';createToken='refresh-fixture';createStatus=503
+assert.equal((await executePrimaryCreate()).status,'outcome_unknown')
+assert.equal(createCalls,2)
+console.log('Exact primary Calendar creation works without metering and rejects expired approval and changed credentials before dispatch')
+}
 
 
 const {governedApprovedCalendarDeleteFetch}=await import('../lib/agent/governed-google-read')
