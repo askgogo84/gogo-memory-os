@@ -50,7 +50,7 @@ export function workspaceSearchTerms(input: string, maxTerms = 6) {
 // five newest messages of anyone. Returns the sender and the sentence without the "from X" clause.
 export function extractEmailSender(input: string): { sender: string | null; rest: string } {
   const raw = String(input || '').replace(/\s+/g, ' ').trim()
-  const m = raw.match(/\b(?:e-?mails?|mails?|messages?|notifications?|alerts?)\s+(?:sent\s+)?(?:from|by)\s+([A-Za-z0-9][A-Za-z0-9 .&'@_-]{0,40}?)(?=\s*(?:[?.!,;]|$|\b(?:about|regarding|with|containing|that|which|and|then|please|today|yesterday|last|this)\b))/i)
+  const m = raw.match(/\b(?:e-?mails?|mails?|messages?|notifications?|alerts?)\s+(?:sent\s+)?(?:from|by)\s+(?!(?:the\s+)?(?:last|past)\s+(?:2|two)\s+days\b)([A-Za-z0-9][A-Za-z0-9 .&'@_-]{0,40}?)(?=\s*(?:[?.!,;]|$|\b(?:about|regarding|with|containing|that|which|and|then|please|today|yesterday|last|this)\b))/i)
   if (!m) return { sender: null, rest: raw }
   const sender = m[1].replace(/\s+/g, ' ').trim().replace(/[()"\\]/g, '')
   if (!sender) return { sender: null, rest: raw }
@@ -482,27 +482,29 @@ export function formatWorkspaceEmailAudit(result:{messages:any[];audit?:{days:nu
 }
 
 /** Gmail search operators for plain-language filters, and the words they replace. */
-export function gmailFiltersFor(input:string):{operators:string[];consumed:Set<string>}{
+export function gmailFiltersFor(input:string, attentionOnly=false):{operators:string[];consumed:Set<string>}{
   const t=String(input||'').toLowerCase()
   const operators:string[]=[],consumed=new Set<string>()
   const use=(re:RegExp,op:string,words:string[])=>{if(re.test(t)){operators.push(op);words.forEach(w=>consumed.add(w))}}
   use(/\bunread\b/,'is:unread',['unread'])
   use(/\b(?:important|priority)\b/,'is:important',['important','priority'])
+  if(attentionOnly&&!operators.includes('is:important'))operators.push('is:important')
   use(/\bstarred\b/,'is:starred',['starred'])
   if(/\btoday\b|\bthis morning\b/.test(t)){operators.push('newer_than:1d');['today','morning'].forEach(w=>consumed.add(w))}
   else if(/\byesterday\b/.test(t)){operators.push('newer_than:2d');consumed.add('yesterday')}
+  else if(/\b(?:last|past) (?:2|two) days\b/.test(t)){operators.push('newer_than:2d');['last','past','two','2','days','messages','message','search'].forEach(w=>consumed.add(w))}
   else if(/\bthis week\b|\blast 7 days\b|\bpast week\b/.test(t)){operators.push('newer_than:7d');['week','last','past','days'].forEach(w=>consumed.add(w))}
   if(operators.length){
     ;['summarise','summarize','summary','emails','email','mails','mail','inbox','gmail','my','from','all','new','recent','latest','show','read','check','list','what','are','any'].forEach(w=>consumed.add(w))
     if(!operators.some(o=>o.startsWith('in:')))operators.push('in:inbox')
     // A summary of what came in skips promotions and social mail unless asked (23 Oct live: the "unread today"
     // summary led with a Chrome-extension promo and a cricket ad).
-    if(/\b(?:summar|digest|what came in|need(?:s)? (?:my )?(?:attention|reply)|catch me up)/.test(t)&&!/\b(?:promo|promotion|offer|deal|sale|newsletter|social)/.test(t))operators.push('-category:promotions','-category:social')
+    if((attentionOnly||/\b(?:summar|digest|what came in|need(?:s)? (?:my )?(?:attention|reply)|catch me up)/.test(t))&&!/\b(?:promo|promotion|offer|deal|sale|newsletter|social)/.test(t))operators.push('-category:promotions','-category:social')
   }
   return {operators,consumed}
 }
 
-export async function searchWorkspaceEmails(actor:AgentActor, input:string, options:{missionText?:string;topic?:'meeting';includeMailbox?:boolean}={}) {
+export async function searchWorkspaceEmails(actor:AgentActor, input:string, options:{missionText?:string;topic?:'meeting';includeMailbox?:boolean;attentionOnly?:boolean}={}) {
   const stepAudit=workspaceEmailAuditScope(input)
   const audit=stepAudit?(workspaceEmailAuditScope(options.missionText||'')||stepAudit):null
   const exactSubject=String(input||'').match(/subject\s+["“]([^"”]{2,240})["”]/i)?.[1]?.trim()
@@ -517,7 +519,7 @@ export async function searchWorkspaceEmails(actor:AgentActor, input:string, opti
   const subjectQuery=exactSubject?`subject:"${exactSubject.replace(/"/g,'')}"`:''
   // "Summarise my unread emails from today" (23 Oct live): the words "unread"/"today" were searched as text and
   // nothing matched. They are Gmail filters, not keywords.
-  const filters=gmailFiltersFor(input)
+  const filters=gmailFiltersFor(input,options.attentionOnly)
   if(filters.operators.length){
     for(let i=terms.length-1;i>=0;i--)if(filters.consumed.has(terms[i].toLowerCase()))terms.splice(i,1)
   }

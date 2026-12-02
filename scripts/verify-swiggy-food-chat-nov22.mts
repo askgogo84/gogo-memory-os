@@ -10,6 +10,7 @@ const { CommerceMcpError } = await import('../lib/commerce/mcp')
 assert.deepEqual(f.parseSwiggyFoodAsk('Order chicken biryani from Meghana Foods on Swiggy'), { dish: 'chicken biryani', restaurant: 'Meghana Foods', vegetarian: false })
 assert.deepEqual(f.parseSwiggyFoodAsk('find veg pizza on swiggy'), { dish: 'pizza', restaurant: null, vegetarian: true })
 assert.deepEqual(f.parseSwiggyFoodAsk('search Swiggy for masala dosa'), { dish: 'masala dosa', restaurant: null, vegetarian: false })
+assert.deepEqual(f.parseSwiggyFoodAsk('Find masala dosa on Swiggy. Show me the options. Do not order or pay.'), { dish: 'masala dosa', restaurant: null, vegetarian: false })
 assert.deepEqual(f.parseSwiggyFoodAsk('Can you get me non-veg thali from Nagarjuna on Swiggy?'), { dish: 'non-veg thali', restaurant: 'Nagarjuna', vegetarian: false })
 assert.deepEqual(f.parseSwiggyFoodAsk('order biryani from Meghana on Swiggy. Do not order or pay.'), { dish: 'biryani', restaurant: 'Meghana', vegetarian: false })
 assert.deepEqual(f.parseSwiggyFoodAsk('order from Meghana Foods on Swiggy'), { dish: null, restaurant: 'Meghana Foods', vegetarian: false })
@@ -58,8 +59,10 @@ const OWNER = -3902574319362690
 }
 {
   const calls: string[] = []
-  const r = await f.trySwiggyFoodChat({ telegramId: OWNER, text: 'find biryani on swiggy' }, deps(calls))
-  assert.match(r.text, /^Open now on Swiggy for "biryani", delivering to your Home address:\nPowered by Swiggy\n1\. Meghana Foods · 28 min · 1\.2 km/, 'values as Swiggy returned them')
+  const r = await f.trySwiggyFoodChat({ telegramId: OWNER, text: 'Find masala dosa on Swiggy. Show me the options. Do not order or pay.' }, deps(calls))
+  assert.match(r.text, /^Open now on Swiggy for "masala dosa", delivering to your Home address:\nPowered by Swiggy\n1\. Meghana Foods · 28 min · 1\.2 km/, 'values as Swiggy returned them')
+  assert.deepEqual(calls, ['get_addresses', 'search_restaurants'])
+  assert.equal(r.mutated, false)
   assert.doesNotMatch(r.text, /Closed Place/)
   const miss = await f.trySwiggyFoodChat({ telegramId: OWNER, text: 'order biryani from Truffles on Swiggy' }, deps([]))
   assert.match(miss.text, /I couldn't find Truffles open on Swiggy/); assert.match(miss.text, /Powered by Swiggy/)

@@ -147,9 +147,11 @@ async function setMemoryEnabled(telegramId: number, enabled: boolean) {
 function extractForgetQuery(text: string) {
   return (text || '')
     .replace(/^(forget|delete memory|remove memory)(?:\s+|$)/i, '')
+    .replace(/^that\s+(?=\S)/i, '')
     .replace(/\babout\b/gi, '')
     .replace(/\s+/g, ' ')
     .trim()
+    .replace(/[.!?]+$/, '')
 }
 
 function extractSearchQuery(text: string) {
@@ -481,7 +483,7 @@ export async function buildMemoryControlReply(telegramId: number, text: string) 
   if (lower.startsWith('forget ') || lower.startsWith('delete memory') || lower.startsWith('remove memory')) {
     const query = extractForgetQuery(text)
     // An empty or unparseable target must NEVER become a global forget.
-    if (!query) return `Tell me which saved memory to forget, e.g. *forget my old address*. I haven't deleted anything.`
+    if (!query || /^(?:it|this|that)$/i.test(query)) return `Tell me which saved memory to forget, e.g. *forget my old address*. I haven't deleted anything.`
     try {
       const matched = await forgetPersonalRows(telegramId, query)
       if (typeof supabaseAdmin.rpc === 'function') {

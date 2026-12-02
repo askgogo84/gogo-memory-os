@@ -31,6 +31,7 @@ export function parseSwiggyFoodAsk(text: string): FoodAsk | null {
   const value = String(text || '').replace(/[’]/g, "'").replace(/\s+/g, ' ').trim()
     // Same trailer as the Instamart parser: a closing "do not order / pay" note only restates the rule here.
     .replace(/(?:[.!,;]\s*|\s+)(?:(?:and\s+)?(?:please\s+)?(?:do\s+not|don'?t|never)\s+(?:order|pay|check\s*out|checkout|buy|purchase|place\s+(?:the\s+|an?\s+)?order)(?:\s+(?:or|and|,)?\s*(?:order|pay|check\s*out|checkout|buy|purchase|place\s+(?:the\s+|an?\s+)?order))*(?:\s+(?:anything|it))?\s*[.!]*\s*)+$/i, '').trim()
+    .replace(/[.!?;]\s*(?:please\s+)?(?:show(?:\s+me)?|list|give\s+me)\s+(?:the\s+)?options[.!?]*$/i, '').trim()
   if (value.length < 8 || value.length > 200 || NOT_FOOD.test(value) || NOT_OURS.test(value)) return null
   const lead = String.raw`^(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+|pls\s+)?(?:(?:can|could|will)\s+you\s+)?(?:please\s+)?`
   const on = String.raw`\s+(?:on|from|via|through|using|in)\s+swiggy(?:\s+food)?(?:\s+(?:please|pls))?\s*[.!?]*$`

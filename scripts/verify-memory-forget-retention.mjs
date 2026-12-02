@@ -162,13 +162,23 @@ const foreign = [
 // A phrase with no actual target cannot turn into an unrestricted deletion.
 {
   const { reply, state } = fixture([...notes(65), ...foreign])
-  for (const command of ['delete memory', 'remove memory', 'forget about']) {
+  for (const command of ['delete memory', 'remove memory', 'forget about', 'forget that.', 'forget it']) {
     const response = await reply(71, command)
     assert.match(response, /haven't deleted anything/i)
     assert.equal(state.deletes, 0)
   }
   assert.equal(state.memories.length, 65 + foreign.length)
   console.log('PASS empty forget targets never delete all notes')
+}
+
+{
+  const content = 'Your test project is Mango Lantern'
+  const { reply, state } = fixture([
+    { id: 'owner-project', telegram_id: 71, content },
+    { id: 'other-project', telegram_id: 72, content },
+  ])
+  assert.match(await reply(71, 'Forget that my test project is Mango Lantern.'), /Forgotten/)
+  assert.deepEqual(state.memories.map(row => row.id), ['other-project'])
 }
 
 for (const [description, opts, command] of [
