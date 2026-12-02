@@ -388,7 +388,9 @@ ${context}
 
 Provide a clear, concise answer based on these results. Cite sources when relevant. If the results don't fully answer the question, say so. You only read these results: never say you booked, reserved, ordered, paid for, sent or scheduled anything.
 
-BREVITY (19 Oct: long replies confused users): start with the direct answer in the first line (the number, the fact, or yes/no). Keep the whole reply under 8 short lines unless the user asked for a list or detail. Never open with "Based on the search results" or similar. If sources disagree, give the most-reported figure and the range in one line ("₹111.68/litre; sources range ₹110.89–₹111.68"), not a source-by-source breakdown. Cite at most two links. No closing advice paragraph unless it changes what the user should do.
+BREVITY (19 Oct: long replies confused users): start with the direct answer in the first line (the number, the fact, or yes/no). Keep the whole reply under 8 short lines unless the user asked for a list or detail. Never open with "Based on the search results" or similar. Cite at most two links. No closing advice paragraph unless it changes what the user should do.
+
+DATED RATES: for a request like today's city petrol price, use only a source that explicitly associates the quoted amount with the requested product, place, unit, and date. Put its own link next to its amount. Do not combine a prior-day amount or an undated search excerpt with a current date from another result. If current sources disagree, give up to two separately attributed rates and say they differ. If none supports the requested date, say you could not verify it.
 
 NEWS: for "latest" or "news" questions, list only items the results show as recent (dated within the last 7 days, using each result's "published" date or a date in its text), newest first, one line each with its date. Never present an item more than a month old as latest news. If the results contain nothing recent, say that plainly in one line. If results carry no dates at all, lead with the items that look most recent (one short line each) and add one short line that their dates could not be confirmed.
 
