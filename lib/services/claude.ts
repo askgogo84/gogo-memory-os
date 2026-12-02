@@ -8,6 +8,7 @@ import { sarvamEnabled } from './sarvam-gate'
 import { redactSecretShapedText } from '@/lib/bot/memory-redaction'
 import {selectContentWorkflow, contentWorkflowPrompt} from '@/lib/agent/content-workflows'
 import { SONNET_MODEL, forModel, textOf } from '@/lib/services/model-ids'
+import { currentPetrolAnswer } from '@/lib/bot/handlers/web-answer'
 
 export interface Message {
   role: 'user' | 'assistant'
@@ -376,6 +377,8 @@ export async function askClaudeWithContext(
   context: string,
   userName: string
 ): Promise<string> {
+  const petrol = currentPetrolAnswer(userMessage, context)
+  if (petrol) return petrol
   // 15 Oct live: on Jailer 2's release day Gogo called it "in the future" because the prompt had no date.
   const prompt=`You are AskGogo, a helpful AI assistant for ${userName}. Answer the user's question using the web search results provided below.
 

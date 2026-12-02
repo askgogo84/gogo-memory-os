@@ -22,6 +22,7 @@ let empty = false
 }
 ;(globalThis as any).console = {...console, error() {}, log() {}}
 const ws = await import('../lib/web-search')
+const { currentPetrolAnswer } = await import('../lib/bot/handlers/web-answer')
 
 await ws.searchWeb('Latest news on Tata Motors')
 assert.match(bodies.at(-1).tbs || '', /^cdr:1,cd_min:\d+\/\d+\/\d{4}$/, 'news ask is limited to recent results')
@@ -47,4 +48,20 @@ assert.match(prompt, /DATED RATES:[^\n]+product, place, unit, and date/)
 assert.match(prompt, /Put its own link next to its amount/)
 assert.match(prompt, /give up to two separately attributed rates/)
 assert.doesNotMatch(prompt, /111\.68|110\.89/, 'sample prices must not become candidate answers')
+
+const petrolAsk = 'Petrol price in Bengaluru today, with date, price per litre and source.'
+const now = new Date('2026-12-01T20:30:00Z')
+const quote = (date: string, city: string, price: string, path: string) =>
+  '1. Petrol Price in ' + city + ' Today : ' + date + "\nToday's petrol price in " + city +
+  ' is Rs. ' + price + ' per litre.\nSource: https://fuel.example/' + path
+const evidence = [
+  quote('1 December, 2026', 'Bangalore', '111.68', 'stale'),
+  quote('2 December, 2026', 'Karnataka', '100.00', 'state'),
+  quote('2 December, 2026', 'Bangalore', '110.82', 'city'),
+].join('\n\n')
+const petrol = currentPetrolAnswer(petrolAsk, evidence, now)
+assert.match(petrol || '', /2 December 2026\n₹110\.82 per litre — https:\/\/fuel\.example\/city/)
+assert.doesNotMatch(petrol || '', /111\.68|100\.00|stale|\/state/)
+assert.match(currentPetrolAnswer(petrolAsk, quote('(published 2026-12-02)', 'Bangalore', '111.68', 'undated'), now) || '', /couldn't verify/)
+assert.equal(currentPetrolAnswer('Compare petrol and diesel car maintenance', evidence, now), null)
 process.stdout.write('Concise web answers: news limited to 7 days with fallback; prices unrestricted; brevity rules in the answer prompt.\n')
