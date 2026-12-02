@@ -64,7 +64,8 @@ try {
   assert.match(warning, /Test storm warning/)
   assert.doesNotMatch(warning, /Expired warning/)
   alert = []
-  assert.match(await buildDeterministicWeatherReply('Show weather alerts in Goa'), /reports no active/)
+  assert.match(await buildDeterministicWeatherReply('Check current weather alerts in Goa, India. Name the source.'), /reports no active/)
+  assert.equal(requests.at(-1)?.searchParams.get('q'), 'Goa, India')
   alert = undefined
   assert.match(await buildDeterministicWeatherReply('Show weather alerts in Goa'), /did not return alert coverage/)
 } finally {

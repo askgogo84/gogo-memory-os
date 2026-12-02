@@ -47,6 +47,7 @@ function extractWeatherLocation(userText: string): string | null {
 
   const patterns = [
     /\bin\s+([\p{L}][\p{L}\s,'’.-]*?)(?=\s+(?:(?:on|from|for)\s+\d{4}-\d{2}-\d{2}|right now|now)\b)/iu,
+    /\b(?:weather|storm)\s+(?:alerts?|warnings?)\s+in\s+([\p{L}][\p{L}\s,'’.-]*?)(?=\s+today\b|[?!]|\.(?=\s|$)|$)/iu,
     /\bweather\s+in\s+([a-zA-Z\s]+?)(?:\s+tomorrow|\s+tmrw|\s+today|\?|$)/i,
     /\brain\s+in\s+([a-zA-Z\s]+?)(?:\s+tomorrow|\s+tmrw|\s+today|\?|$)/i,
     /\btemperature\s+in\s+([a-zA-Z\s]+?)(?:\s+tomorrow|\s+tmrw|\s+today|\?|$)/i,
