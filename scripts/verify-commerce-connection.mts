@@ -198,6 +198,13 @@ assert(!JSON.stringify(addressPage).includes('secret-phone'))
 assert.equal(chooseSavedAddress(addressPage.addresses,'Home')?.id,'a1')
 assert.equal(chooseSavedAddress([...addressPage.addresses,{id:'a2',addressLine:'Other address',label:'Home'}],'Home'),null,'ambiguous Home requires selection')
 assert.equal(chooseSavedAddress(addressPage.addresses,'unknown-id'),null)
+const categorized = swiggyAddressPage({addresses:[
+  {id:'primary',addressLine:'First fixture address',addressTag:'Flat',addressCategory:'HOME'},
+  {id:'other',addressLine:'Second fixture address',addressTag:'Old home',addressCategory:'OTHER'},
+],pagination:{hasMore:false}})
+assert.equal(categorized.addresses[0].category,'Home')
+assert.equal(chooseSavedAddress(categorized.addresses,'home')?.id,'primary')
+assert.equal(chooseSavedAddress([...categorized.addresses,{...categorized.addresses[0],id:'second-home'}],'Home'),null)
 assert.throws(()=>swiggyAddressPage({addresses:[{addressLine:'No id'}],pagination:{hasMore:false}}),/response_invalid/)
 console.log('PASS: commerce OAuth owner/state/provider/expiry binding, encrypted owner-scoped storage, callback continuation, MCP JSON/SSE, and write rejection by the read-only tool interface')
 console.log('PASS: equivalent-basket delivered-total comparison, fresh owner-bound cart readback, exact quantity and honest fee/link evidence')
