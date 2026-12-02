@@ -256,10 +256,12 @@ function representative(selected:Quote[]){
 export function formatGoldQuotes(userText:string,searchContext:string,now=Date.now(),fallbackPlace?:string|null):string{
   const extracted=extractGoldQuotes(userText,searchContext,now,fallbackPlace)
   const {place}=extracted,sources=new Set(extracted.sources),warnings=new Set(extracted.warnings)
+  const requestedPurities=new Set(purityLabels(userText).map(label=>label.karat).filter(Boolean))
+  const purities=['24','22','18'].filter(karat=>!requestedPurities.size||requestedPurities.has(karat))
   const lines:string[]=[],details:{karat:string;text:string;dated:boolean}[]=[]
   const links:string[]=[]
   const rupees=(value:number)=>value.toLocaleString('en-IN',{maximumFractionDigits:2})
-  for(const karat of ['24','22','18']){
+  for(const karat of purities){
     const selected=extracted.selected[karat]||[]
     if(!selected.length)continue
     const values=[...new Set(selected.map(q=>q.perGram))].sort((a,b)=>a-b)
@@ -273,6 +275,8 @@ export function formatGoldQuotes(userText:string,searchContext:string,now=Date.n
     if(!pick.locationKnown)warnings.add(`The source does not verify applicability to ${place}.`)
   }
   if(!lines.length)return `I couldn't verify a source-bound per-gram gold quote for ${place}. ${[...warnings].join(' ')}${sources.size?`\nSources:\n${[...sources].slice(0,3).join('\n')}`:''}`
+  const missing=purities.filter(karat=>requestedPurities.has(karat)&&!extracted.selected[karat]?.length)
+  if(missing.length)lines.push(`I couldn't verify a per-gram quote for ${missing.map(karat=>`${karat}K`).join(' or ')}.`)
   // Undated provenance that is identical across purities is said once ("24K/22K/18K — …").
   const grouped:{karat:string;text:string}[]=[]
   for(const d of details){const same=!d.dated&&grouped.find(g=>g.text===d.text&&!details.find(x=>x.karat===g.karat.split('/')[0])?.dated);if(same)same.karat+=`/${d.karat}`;else grouped.push({karat:d.karat,text:d.text})}
