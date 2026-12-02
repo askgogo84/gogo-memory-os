@@ -92,6 +92,14 @@ function callLanguageRequest(raw: string) {
   return { request:raw.slice(0,match.index).trim(), language:match[1].toLowerCase(), directive:match[0] }
 }
 
+export function draftSelfAudioCall(raw: string): string | null {
+  const [request, ...qualifiers] = raw.trim().split(/(?<=[.!?;])\s+/)
+  const selfAudioDraft = /^(?:please\s+)?(?:draft|preview|write)\s+(?:a\s+)?(?:short\s+)?(?:audio\s+)?test call (?:plan|script)\s+(?:to|for)\s+my\s+(?:own\s+)?(?:linked\s+)?(?:phone|number)(?:\s+(?:asking|to ask)\s+(?:only\s+)?(?:whether|if)\s+the\s+audio\s+is\s+clear)?[.!?]?$/i
+  const draftOnly = /^(?:show (?:me )?(?:the plan|it)(?: in this chat)?|draft only|(?:do not|don't|never) call(?:, schedule a call, or contact anyone)?)[.!?]?$/i
+  if (!selfAudioDraft.test(request) || qualifiers.some(clause=>!draftOnly.test(clause))) return null
+  return 'Test call draft for your linked phone: “Hi, this is an AskGogo audio test. Can you hear me clearly?” Wait for the answer, thank the person and end the call. Nothing has been scheduled or dialed.'
+}
+
 export function parseCallCommand(raw: string): CallCommand | null {
   // The lead-in is dropped only for a new call request. "Can you call them?" is a question, never the yes to a shown plan.
   const led = callLead(raw)

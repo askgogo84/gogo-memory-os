@@ -85,6 +85,11 @@ console.log('✅ Agent planner dispatch uses bounded Workspace reads + real Gmai
   }
   const code = ts.transpileModule(sameBrain, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   runInNewContext(code, { exports, console, require: (name: string) => dependencies[name] || {} })
+  const countQuery = 'Search connected Gmail for the exact subject Cobalt Kite QA fixture 1202. Return only the number of exact matches. Do not mark anything read, send mail, or change Gmail.'
+  assert.equal(await exports.tryExplicitGmailSearch(actor,countQuery),'Exact matches: 0.')
+  assert.equal(await exports.tryExplicitGmailSearch(actor,countQuery.replace('Cobalt Kite QA fixture 1202','Developer onboarding')),'Exact matches: 1.')
+  assert.equal(await exports.tryExplicitGmailSearch(actor,countQuery + ' Then send an email.'),null)
+  searches.length=0
   const explicit = 'Search my Gmail for the Swiggy MCP developer onboarding update.'
   const reply = await exports.tryExplicitGmailSearch(actor, explicit + ' Give the sender organization, date and a short status, plus a link to the source thread. Read only. Do not send or create a draft.')
   const exactQuery = 'Search my Gmail the Swiggy MCP developer onboarding update'

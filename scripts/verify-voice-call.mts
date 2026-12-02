@@ -12,6 +12,10 @@ assert.equal(v.displayPhone('+918065539020'), '+91 80655 39020')
 assert.equal(v.displayPhone('+917259906666'), '+91 72599 06666')
 // Commands
 assert.deepEqual(v.parseCallCommand('test call me'), { kind: 'test' })
+const audioDraft = 'Draft a short test call plan to my own linked phone asking only whether the audio is clear. Show the plan in this chat. Do not call, schedule a call, or contact anyone.'
+assert.match(v.draftSelfAudioCall(audioDraft) || '', /Can you hear me clearly.*Nothing has been scheduled or dialed/)
+assert.equal(v.draftSelfAudioCall(audioDraft + ' Then call me.'), null)
+assert.equal(v.parseCallCommand(audioDraft), null)
 assert.deepEqual(v.parseCallCommand('test call me on 8310441698'), { kind: 'test', number: '+918310441698' })
 for (const number of ['12345', '1234567890', '+1 8310441698', '83104416980']) {
   assert.deepEqual(v.parseCallCommand('test call me on ' + number), { kind: 'invalid-test-number' })

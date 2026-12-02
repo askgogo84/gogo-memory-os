@@ -133,7 +133,7 @@ export function isGeneralInboxDigest(text:string){
   return !/\bfrom\s+[a-z0-9]|\babout\s+\w|\bregarding\b|\bsubject\b|\battach|\bbrief\b|\bpdf\b|\blatest (?:e-?mail|mail) from\b|\bpromo|\bnewsletter|\bsocial\b/.test(t)
 }
 
-async function tryWorkspaceRead(actor:AgentActor,text:string,missionText?:string,explicitMail?:{ includeLinks:boolean; retryQuery?:string; limit?:number; attentionOnly?:boolean }):Promise<string|null> {
+async function tryWorkspaceRead(actor:AgentActor,text:string,missionText?:string,explicitMail?:{ includeLinks:boolean; retryQuery?:string; limit?:number; attentionOnly?:boolean; countExactSubject?:string }):Promise<string|null> {
   try {
     if(isWorkspaceDisconnect(text)) return await disconnectWorkspace(actor)
     if(explicitMail || isEmailRead(text)) {
@@ -149,8 +149,13 @@ async function tryWorkspaceRead(actor:AgentActor,text:string,missionText?:string
           catch(err:any){console.error('ATTENTION_DIGEST_FAILED:',String(err?.message||err).slice(0,160))}
         }
       }
-      const searchOptions = { missionText, includeMailbox: explicitMail?.includeLinks, attentionOnly: explicitMail?.attentionOnly }
+      const searchOptions = { missionText, includeMailbox: explicitMail?.includeLinks, attentionOnly: explicitMail?.attentionOnly, exactSubject: explicitMail?.countExactSubject }
       let result=await searchWorkspaceEmails(actor,text,searchOptions)
+      if(explicitMail?.countExactSubject){
+        const subject=explicitMail.countExactSubject.toLowerCase().normalize('NFC')
+        const count=result.messages.filter(message=>String(message.subject).trim().toLowerCase().normalize('NFC')===subject).length
+        return result.hasMore ? 'Exact matches on the first Gmail page: '+count+' (total unverified).' : 'Exact matches: '+count+'.'
+      }
       if(!result.audit && !result.messages.length && explicitMail?.retryQuery){
         result=await searchWorkspaceEmails(actor,explicitMail.retryQuery,searchOptions)
       }
@@ -234,11 +239,21 @@ async function tryWorkspaceRead(actor:AgentActor,text:string,missionText?:string
 export async function tryExplicitGmailSearch(actor: AgentActor, text: string): Promise<string | null> {
   const qualifierBoundary = /(?:(?<=[.!?;])\s+|(?:\s*,\s*(?:(?:and|then|also)\s+)?|\s+(?:and|then|also)\s+)(?=(?:give|show|include|return|read[- ]only|do not send|don['’]t send|never send)\b))(?=(?:[^"“”]*["“][^"“”]*["”])*[^"“”]*$)/i
   const [query, ...qualifiers] = text.trim().split(qualifierBoundary)
-  const search = /^(?:please\s+)?(?:search\s+(?:my\s+)?(?:gmail|inbox)\s+for|find\s+(?:my\s+)?e-?mails?\s+(?:from|about))\s+\S/i
+  const search = /^(?:please\s+)?(?:search\s+(?:my\s+)?(?:(?:connected|my connected)\s+)?(?:gmail|inbox)\s+for|find\s+(?:my\s+)?e-?mails?\s+(?:from|about))\s+\S/i
   const action = /(?:\b(?:and|then|also)\b|[;,\n])\s*(?:(?:and|then|also|please)\s*,?\s+)*(?:send|forward|compose|reply|draft|create|share|publish|open|browse|order|book|delete|cancel|remove|remind|schedule|add|set|update|edit|move|call|buy|pay|submit)\b/i
   const display = /^(?:give|show|include|return)(?: me)? (?:the |a )?(?:sender|date|subject|summary|short status|status|link|source thread)\b/i
   const boundedDisplay = /^show(?: me)? up to (one|two|three|four|five|[1-5])(?: (?:messages|emails))?( that need my attention)?[.!?]*$/i
   const readOnly = /^(?:read[ -]only|(?:do not|don['’]t|never) (?:send(?: anything| (?:any )?(?:e-?mails?|mail))?|create a draft)(?: or create a draft)?)[.!?]*$/i
+  const exactSubject = query.match(/^(?:please\s+)?search\s+(?:(?:my\s+)?connected\s+|my\s+)?gmail\s+for\s+(?:the\s+)?exact subject\s+(?:["“]([^"”]{1,220})["”]|([^"“”!.?;\n]{1,220}))[.!?]*$/i)
+  const countOnly = qualifiers.some(clause => /^(?:return|show|give)(?:\s+me)?\s+only\s+(?:the\s+)?(?:number|count)\s+of\s+exact matches[.!?]*$/i.test(clause))
+  const countQualifier = /^(?:(?:return|show|give)(?:\s+me)?\s+only\s+(?:the\s+)?(?:number|count)\s+of\s+exact matches|read[- ]only|(?:do not|don't|never)\s+mark anything read(?:,\s*send mail,?\s*or change gmail)?)[.!?]*$/i
+  if (exactSubject && countOnly && qualifiers.every(clause => countQualifier.test(clause))) {
+    const subject = (exactSubject[1] || exactSubject[2]).trim()
+    if (subject && !action.test(subject)) {
+      const reply = await tryWorkspaceRead(actor, query, undefined, {includeLinks:false,countExactSubject:subject})
+      return redactSecretShapedText(reply ?? 'I could not complete that search in your connected Gmail.')
+    }
+  }
   if (!search.test(query) || action.test(query.replace(/["“][^"“”]*["”]/g, '')) ||
       qualifiers.some(clause => action.test(clause) || (!readOnly.test(clause) && !display.test(clause) && !boundedDisplay.test(clause)))) return null
   const utterance = query.replace(/[.!?;]+$/, '')

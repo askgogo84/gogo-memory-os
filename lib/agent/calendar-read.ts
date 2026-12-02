@@ -100,9 +100,17 @@ function calendarReadRequestText(raw:string){
     .replace(/^[\s,;]*(?:(?:but|then|and|instead)\b[\s,;]*)+/,'')
 }
 
+export function wantsCalendarAggregate(text:string){
+  return /\b(?:return|show|give|tell me)\s+only\s+(?:the\s+)?(?:total\s+)?(?:number|count)\s+of\s+(?:calendar\s+)?(?:events|meetings)\b/i.test(text)
+}
+
 export function isStandaloneCalendarReadRequest(raw:string){
   if(calendarReadHoldReply(raw))return false
   let text=calendarReadRequestText(raw)
+  if(wantsCalendarAggregate(text)){
+    const summaryOnly=/^for\s+(.+?),\s*(?:check|read)\s+my\s+(?:connected\s+)?(?:google\s+)?calendars?\s+(?:read[- ]only)\s*[.!?;]\s*(?:return|show|give)\s+only\s+(?:the\s+)?(?:total\s+)?(?:number|count)\s+of\s+(?:calendar\s+)?(?:events|meetings)(?:,\s*earliest\s+start\s+time,?\s+and\s+whether\s+events\s+overlap)?[.!?;]*(?:\s+leave\s+out\s+titles,\s*people\s+and\s+locations[.!?;]*)?$/i.exec(text.replace(/\s+[.!?]+$/, ''))
+    if(summaryOnly)return isStandaloneCalendarReadRequest('Show my calendar '+summaryOnly[1])
+  }
   const head=CALENDAR_READ_HEAD
   if(!head.test(text))return false
   const timezoneText=text
@@ -412,6 +420,28 @@ export async function executeReadOnlyCalendarStep(params:{actor:AgentActor;instr
   const complete=!page.hasMore&&!access.incomplete
   const busyEvents=events.filter(blocksCalendarTime)
   const unknownIntervals=busyEvents.filter((event:any)=>!eventInterval(event,timezone)).length
+
+  if(wantsCalendarAggregate(params.missionText)||wantsCalendarAggregate(params.instruction)){
+    const intervals=events.map(event=>eventInterval(event,timezone)).filter(interval=>interval!==null)
+    const timed=intervals.filter(interval=>!interval.allDay&&interval.start>=start.getTime())
+    const earliest=timed.reduce<number|null>((first,interval)=>first===null?interval.start:Math.min(first,interval.start),null)
+    const busy=busyEvents.map(event=>eventInterval(event,timezone)).filter(interval=>interval!==null).sort((a,b)=>a.start-b.start)
+    let latestEnd=-Infinity
+    const overlap=busy.some(interval=>{
+      const found=interval.start<latestEnd
+      latestEnd=Math.max(latestEnd,interval.end)
+      return found
+    })
+    const time=earliest===null?'None verified':new Intl.DateTimeFormat('en-IN',{timeZone:timezone,dateStyle:'medium',timeStyle:'short'}).format(earliest)
+    const count=events.length
+    const summary=[
+      'Calendar events: '+count+(complete?'':' returned (partial coverage)'),
+      'Earliest timed start: '+time+(earliest===null?'':' ('+timezone+')'),
+      'Overlaps: '+(overlap?'Yes':complete&&!unknownIntervals?'No':'Unverified'),
+    ]
+    if(params.rememberSelection)await rememberTypedObjects(params.actor.legacyTelegramId,'calendar',[],null).catch(()=>{})
+    return {text:summary.join('\n'),output:{mode:'read',window,timezone,events:[],itemLines:[],entryCount:count,returnedEventCount:count,complete,unknownIntervals,conflicts:[],conflictsVerified:complete&&unknownIntervals===0,verifiedStore:'google-calendar',mutated:false}}
+  }
 
   if(!wantsAvailability){
     // 20 Oct live: "What do I have tomorrow?" showed 6 copies of a broken multi-week invite and hid the real

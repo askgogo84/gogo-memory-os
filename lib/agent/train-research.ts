@@ -104,7 +104,14 @@ export function isTrainDeviceHandoffFollowup(text:string){
 }
 function trainPreference(text:string):boolean|null{const t=String(text||'').trim().toLowerCase();if(/\b(direct|direct only|non[- ]?stop|no change|without change)\b/.test(t))return true;if(/\b(connections? (?:are )?okay|connections? ok|change(?:s)? (?:are )?okay|any train|doesn'?t matter|either is fine|both are fine)\b/.test(t))return false;return null}
 
-function context(text:string){const from=station(seg(text,'from'));const to=station(seg(text,'to'));const date=parseDate(text);return{from,to,date,routeLabel:from&&to?`${from.code||from.label} → ${to.code||to.label}`:'Train search'}}
+export function trainResearchContext(text:string){
+  const route = text.split(/[.;!?]\s+(?=(?:show|list|search only|read only|do not)\b)/i, 1)[0]
+  const implicit = route.match(/\b(?:trains?|railways?)\s+(?:options?\s+)?([a-z][a-z .'-]{1,42}?)\s+to\s+/i)?.[1]
+  const from = station(seg(route,'from') || (implicit && STATIONS[implicit.trim().toLowerCase()] ? implicit : undefined))
+  const to = station(seg(route,'to'))
+  const date = parseDate(route)
+  return {from,to,date,routeLabel:from&&to?`${from.code||from.label} → ${to.code||to.label}`:'Train search'}
+}
 function parseJsonArray(text:string){const c=String(text||'').replace(/```json|```/g,'').trim();try{const v=JSON.parse(c);return Array.isArray(v)?v:[]}catch{}const m=c.match(/\[[\s\S]*\]/);if(!m)return[];try{const v=JSON.parse(m[0]);return Array.isArray(v)?v:[]}catch{return[]}}
 function fareNumber(v:unknown){const m=String(v||'').replace(/,/g,'').match(/(?:₹|INR|Rs\.?\s*)?\s*(\d{2,6})/i);return m?Number(m[1]):Number.POSITIVE_INFINITY}
 function durationMinutes(v:unknown){const s=String(v||'');const h=Number(s.match(/(\d+)\s*h/i)?.[1]||0),m=Number(s.match(/(\d+)\s*m/i)?.[1]||0);return h*60+m||99999}
@@ -290,7 +297,7 @@ export async function tryRunTrainResearch(params:{actor:AgentActor;surface:Agent
   // 22 Oct run, because "direct" read as the answer to an old "direct or connections?" question.
   // A message that names its own route is a new search; only a bare answer resumes a recent run.
   const pref=trainPreference(params.text)
-  const ownRoute=context(params.text)
+  const ownRoute=trainResearchContext(params.text)
   if(pref!==null&&!(ownRoute.from&&ownRoute.to)){
     const pending=await latestPreferenceRun(params.actor.legacyTelegramId)
     if(pending?.id&&pending?.metadata_json?.context){
@@ -300,7 +307,7 @@ export async function tryRunTrainResearch(params:{actor:AgentActor;surface:Agent
   }
 
   if(!isTrainResearchRequest(params.text))return null
-  const c=context(params.text)
+  const c=trainResearchContext(params.text)
   if(!c.from||!c.to||!c.date)return{runId:'',status:'paused' as const,capability:'travel' as const,risk:'low' as const,text:'I can run the train task, but I still need the missing origin, destination or travel date.',handledBy:'train-research' as const}
   const tg=params.actor.legacyTelegramId,now=new Date().toISOString()
   const explicitPreference=trainPreference(params.text)

@@ -504,10 +504,10 @@ export function gmailFiltersFor(input:string, attentionOnly=false):{operators:st
   return {operators,consumed}
 }
 
-export async function searchWorkspaceEmails(actor:AgentActor, input:string, options:{missionText?:string;topic?:'meeting';includeMailbox?:boolean;attentionOnly?:boolean}={}) {
+export async function searchWorkspaceEmails(actor:AgentActor, input:string, options:{missionText?:string;topic?:'meeting';includeMailbox?:boolean;attentionOnly?:boolean;exactSubject?:string}={}) {
   const stepAudit=workspaceEmailAuditScope(input)
   const audit=stepAudit?(workspaceEmailAuditScope(options.missionText||'')||stepAudit):null
-  const exactSubject=String(input||'').match(/subject\s+["“]([^"”]{2,240})["”]/i)?.[1]?.trim()
+  const exactSubject=options.exactSubject||String(input||'').match(/subject\s+["“]([^"”]{2,240})["”]/i)?.[1]?.trim()
   // An explicit room identifier is the user's matching constraint, not a word
   // to discard after six generic terms such as "connected", "contain" or "link".
   const rooms=[...new Set([...String(input||'').matchAll(/(?:^|[\s(<])(?:https:\/\/)?meet\.google\.com\/([a-z]{3}-[a-z]{4}-[a-z]{3})(?=$|[\s.,;!?)}\]])/gi)].map(match=>match[1].toLowerCase()))]
@@ -540,7 +540,7 @@ export async function searchWorkspaceEmails(actor:AgentActor, input:string, opti
   if(failed?.status==='rejected')throw failed.reason
   const candidates=settled.filter((x):x is PromiseFulfilledResult<any>=>x.status==='fulfilled').map(x=>x.value).filter(Boolean)
   const messages=audit?candidates.filter(hasEmailBillingEvidence):candidates
-  return {queryTerms:terms,messages,audit:audit?{days:audit.days,limit:audit.limit,hasMore:Boolean(data?.nextPageToken),inspected:candidates.length,excluded:candidates.length-messages.length}:null}
+  return {queryTerms:terms,messages,hasMore:Boolean(data?.nextPageToken),audit:audit?{days:audit.days,limit:audit.limit,hasMore:Boolean(data?.nextPageToken),inspected:candidates.length,excluded:candidates.length-messages.length}:null}
 }
 
 function contactName(person:any) {

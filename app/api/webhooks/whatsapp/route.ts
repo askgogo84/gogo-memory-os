@@ -71,7 +71,7 @@ import { tryProductDiscovery } from '@/lib/agent/product-discovery'
 import { mayBeAccountRequest, mentionsExternalAccountCreation, parseAccountProfile, parseExternalAccountRequest, parseLooseAccountProfile, tryRunExternalAccountFlow } from '@/lib/agent/external-account'
 import { contextualizeSavedItemReply } from '@/lib/agent/contextual-association'
 import { observeShadowBrainTurn, type ShadowBrainObservation } from '@/lib/agent/shadow-brain'
-import { jevClarificationReply, promotedJevIntent, recordJevRoutingHint } from '@/lib/agent/jev-router'
+import { jevClarificationReply, promotedJevIntent, recordJevRoutingHint, sameChatReminderCommand } from '@/lib/agent/jev-router'
 import { isFollowUpCommand, isFollowUpAnswer } from '@/lib/agent/follow-up-command'
 import { autoResolveOpenLoopsFromTurn, captureExplicitOpenLoopFromTurn, captureJevOpenLoopFromTurn, isOpenLoopActionCandidate, isOpenLoopQuery, isOpenLoopResolutionCandidate } from '@/lib/agent/open-loops'
 import { recordShadowRouterOutcome } from '@/lib/agent/shadow-router-outcome'
@@ -101,7 +101,8 @@ import { indexMemory } from '@/lib/services/memory-index'
 import { buildThrowbackLine, isThrowbackReply, handleThrowbackReply, getLastAssistantMessage } from '@/lib/bot/handlers/throwback'
 import { detectPreferenceForget, forgetPreference } from '@/lib/bot/handlers/preferences'
 import { handleBucketCommand } from '@/lib/bot/handlers/shared-memory'
-import { parsePdfTicket, parseImageTicket, classifyPdfDocument, readAndSummarizePdfDocument, type PdfClass } from '@/lib/services/pdf-reader'
+import { parsePdfTicket, parseImageTicket, classifyPdfDocument, isReadOnlyPdfCaption, readAndSummarizePdfDocument, type PdfClass } from '@/lib/services/pdf-reader'
+import { redactSecretShapedText } from '@/lib/bot/memory-redaction'
 import { persistAndRemindTicket } from '@/lib/services/travel-tickets'
 import { saveDocumentNote, saveTicketDocument, deriveNoteTitleFromReader } from '@/lib/services/document-store'
 import { tryHandleAssetSave, isAssetRetrievalCommand, buildAssetRetrievalReply, buildAssetFieldReply, isTicketRetrievalAsk, buildTicketRetrievalReply } from '@/lib/services/asset-memory'
@@ -912,11 +913,18 @@ async function handleWhatsAppPost(req: NextRequest) {
 
     // ── PDF / Document handler (BEFORE voice transcription) ──────────────
     if (numMedia > 0 && firstMediaUrl && (firstMediaType.includes('pdf') || firstMediaType.includes('document'))) {
+      const readOnly = isReadOnlyPdfCaption(bodyText)
       // Type-neutral: at this point we don't yet know whether it's a ticket.
       await sendWhatsAppMessage(from, '📄 Reading your document...')
       try {
         const accountSid = process.env.TWILIO_ACCOUNT_SID!
         const authToken = process.env.TWILIO_AUTH_TOKEN!
+
+        if (readOnly) {
+          const reply = await readAndSummarizePdfDocument({mediaUrl:firstMediaUrl,accountSid,authToken,userCaption:bodyText,readOnly:true})
+          await sendWhatsAppMessage(from,redactSecretShapedText(reply))
+          return new NextResponse(emptyTwiml(), { status: 200, headers: { 'Content-Type': 'text/xml' } })
+        }
 
         // Classify the first page before assuming it's a travel ticket. Non-tickets
         // (leases, licences, bills, forms…) go to the summarise-and-save note path,
@@ -984,6 +992,10 @@ async function handleWhatsAppPost(req: NextRequest) {
         }
       } catch (err: any) {
         console.error('PDF_PARSE_ERROR:', err?.message)
+        if (readOnly) {
+          await sendWhatsAppMessage(from, 'I could not reliably read that PDF. Try a clearer copy or paste the fields you want read.')
+          return new NextResponse(emptyTwiml(), { status: 200, headers: { 'Content-Type': 'text/xml' } })
+        }
         await sendWhatsAppMessage(from, `📄 I received your PDF but had trouble reading it.
 
 Tell me the details and I'll save + set reminders:
@@ -1170,6 +1182,23 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
       const offered = await import('@/lib/agent/image-offer').then(m => m.isImageOfferReply(text) ? m.takeImageOffer(String(resolvedUser.telegramId), text) : null, () => null)
       if (offered) text = offered
     }
+    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice) {
+      const reminder = sameChatReminderCommand(text)
+      if (reminder) {
+        const reply = await processIncomingMessage({channel:'whatsapp',externalUserId:from,text:reminder,userName:profileName,messageType:'text',memorySource:'derived',memorySurface:'whatsapp',messageId:inboundMessageSid || null})
+        await sendWhatsAppMessage(from,reply.text)
+        return new NextResponse(emptyTwiml(),{status:200,headers:{'Content-Type':'text/xml'}})
+      }
+    }
+    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /^(?:please\s+)?(?:draft|preview|write)\b.*\btest call (?:plan|script)\b/i.test(text)) {
+      const draft = await import('@/lib/agent/voice-call').then(m => m.draftSelfAudioCall(text))
+      if (draft) {
+        await saveConversation(resolvedUser.telegramId,'user',text)
+        await saveConversation(resolvedUser.telegramId,'assistant',draft)
+        await sendWhatsAppMessage(from,draft)
+        return new NextResponse(emptyTwiml(),{status:200,headers:{'Content-Type':'text/xml'}})
+      }
+    }
     // Context-first brain (lib/agent/brain.ts): reads the conversation and saved context BEFORE any keyword rule.
     // It answers, asks one question, or rewrites the message into an explicit instruction for the handlers below.
     // Canary users only; exact commands (yes/approve/1/2/3) and any failure keep today's pipeline untouched.
@@ -1284,7 +1313,7 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
       return new NextResponse(emptyTwiml(), { status: 200, headers: { 'Content-Type': 'text/xml' } })
     }
     const explicitMemoryForget = !forwardedMessage && /^forget\s+that\s+\S/i.test(text.trim())
-    const explicitGmailSearch = !forwardedMessage && /^(?:please\s+)?(?:search\s+(?:my\s+)?(?:gmail|inbox)\s+for|find\s+(?:my\s+)?e-?mails?\s+(?:from|about))\b/i.test(text.trim())
+    const explicitGmailSearch = !forwardedMessage && /^(?:please\s+)?(?:search\s+(?:my\s+)?(?:connected\s+)?(?:gmail|inbox)\s+for|find\s+(?:my\s+)?e-?mails?\s+(?:from|about))\b/i.test(text.trim())
     const explicitFlightResearch = !forwardedMessage && /^(?:please\s+)?find\s+(?:(?:me|non[- ]?stop|direct|one[- ]way)\s+)*flights?\s+from\b/i.test(text.trim()) && /[.!?]\s+do not book[.!]?$/i.test(text.trim())
     if (!preserveFriendFlow && !callCommand && !explicitMemoryForget && !explicitGmailSearch && !explicitFlightResearch && (globalThis as any).process?.env?.GOGO_BRAIN !== 'off' && ((globalThis as any).process?.env?.GOGO_BRAIN_USERS || (globalThis as any).process?.env?.VERCEL_ENV === 'production')) {
       const brain = await import('@/lib/agent/brain').then(m => m.runBrain({ phone: from, telegramId: resolvedUser.telegramId, text, name: resolvedUser.name || profileName, timezone: (resolvedUser as any).timezone || null, userId: String(resolvedUser.id), whatsappId: String(resolvedUser.whatsappId || from), surface: 'whatsapp', forwarded: forwardedMessage,directLiteral:!forwardedMessage&&!incoming.wasVoice&&text===originalText })).catch((err: any) => { console.error('BRAIN_FAILED:', String(err?.message || err).slice(0, 160)); return null })

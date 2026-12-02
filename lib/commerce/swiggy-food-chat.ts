@@ -14,7 +14,7 @@ import {withSwiggyAttribution} from './swiggy-attribution'
 // existing food search keeps handling these messages exactly as before.
 
 export type SwiggyFoodChatResult = {text: string; handledBy: 'swiggy-food-chat'; status: 'completed' | 'blocked'; runId: null; capability: 'commerce'; risk: 'low'; mutated: false}
-export type FoodAsk = {dish: string | null; restaurant: string | null; vegetarian: boolean}
+export type FoodAsk = {dish: string | null; restaurant: string | null; vegetarian: boolean; pin?: string}
 
 const SWIGGY_APP = 'https://www.swiggy.com'
 const NOT_FOOD = /\b(?:instamart|dineout|genie|minis|status|refund|refunds|invoice|bill|receipt|account|offers?|coupons?|track|tracking|delivered|cancel|order\s+history|my\s+orders?|grocer(?:y|ies)|medicines?|pharmacy|cab|ride|taxi)\b/i
@@ -28,10 +28,21 @@ const cleanPart = (v: string | undefined) => {
 
 /** Pure. "order biryani from Meghana Foods on Swiggy", "find pizza on Swiggy", "search Swiggy for dosa". */
 export function parseSwiggyFoodAsk(text: string): FoodAsk | null {
-  const value = String(text || '').replace(/[’]/g, "'").replace(/\s+/g, ' ').trim()
+  const original = String(text || '').replace(/[’]/g, "'").replace(/\s+/g, ' ').trim()
     // Same trailer as the Instamart parser: a closing "do not order / pay" note only restates the rule here.
     .replace(/(?:[.!,;]\s*|\s+)(?:(?:and\s+)?(?:please\s+)?(?:do\s+not|don'?t|never)\s+(?:order|pay|check\s*out|checkout|buy|purchase|place\s+(?:the\s+|an?\s+)?order)(?:\s+(?:or|and|,)?\s*(?:order|pay|check\s*out|checkout|buy|purchase|place\s+(?:the\s+|an?\s+)?order))*(?:\s+(?:anything|it))?\s*[.!]*\s*)+$/i, '').trim()
     .replace(/[.!?;]\s*(?:please\s+)?(?:show(?:\s+me)?|list|give\s+me)\s+(?:the\s+)?options[.!?]*$/i, '').trim()
+  // An explicit Swiggy Food discovery can ask which prices are verifiable.
+  // Keep standalone price/comparison requests with the existing comparison policy.
+  const [request, ...clauses] = original.split(/(?<=[.!?;])\s+/)
+  const discovery = clauses.length > 0
+    && /^(?:please\s+)?(?:find|search|look\s+for|show\s+me)\s+/i.test(request)
+    && clauses.every(clause => /^(?:show(?:\s+me)?\s+(?:a few |the )?options(?:\s+and what prices and delivery fees you can verify)?|(?:do not|don't)\s+(?:change any cart,\s*)?(?:order(?:,?\s+or\s+pay)?|pay))[.!?]*$/i.test(clause.trim()))
+  const location = discovery
+    ? request.match(/\s+swiggy(?:\s+food)?\s+(?:near|in|for)\s+([a-z][a-z ,'-]{0,75}?)\bpin(?:\s+code)?\s+(\d{6})[.!?]*$/i)
+    : null
+  const value = location ? request.slice(0, location.index) + ' Swiggy'
+    : discovery ? request : original
   if (value.length < 8 || value.length > 200 || NOT_FOOD.test(value) || NOT_OURS.test(value)) return null
   const lead = String.raw`^(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+|pls\s+)?(?:(?:can|could|will)\s+you\s+)?(?:please\s+)?`
   const on = String.raw`\s+(?:on|from|via|through|using|in)\s+swiggy(?:\s+food)?(?:\s+(?:please|pls))?\s*[.!?]*$`
@@ -45,7 +56,7 @@ export function parseSwiggyFoodAsk(text: string): FoodAsk | null {
   const dish = cleanPart(vegetarian ? m[1]?.replace(/\b(?:pure\s+)?(?:veg|vegetarian)\b/ig, '').replace(/\s+/g, ' ').trim() : m[1]), restaurant = cleanPart(m[2])
   if (!dish && !restaurant) return null
   if (dish && /^(?:food|something|anything|dinner|lunch|breakfast)$/i.test(dish)) return restaurant ? {dish: null, restaurant, vegetarian} : null
-  return {dish, restaurant, vegetarian}
+  return {dish, restaurant, vegetarian, ...(location ? {pin: location[2]} : {})}
 }
 
 const result = (text: string, status: SwiggyFoodChatResult['status']): SwiggyFoodChatResult =>
@@ -90,7 +101,17 @@ export async function trySwiggyFoodChat(params: {telegramId: number | string; te
   try {
     const client = (deps.client || ((t: string) => new CommerceMcpClient('swiggy', 'food', t)))(token.accessToken)
     const page = swiggyAddressPage(await client.readTool('get_addresses', {page: 1, pageSize: 10}))
-    const address = pickAddress(page.addresses)
+    const matching = ask.pin
+      ? page.addresses.filter(address => address.addressLine.match(/\b\d{6}\b/g)?.includes(ask.pin!))
+      : page.addresses
+    if (ask.pin && (page.hasMore || matching.length !== 1)) {
+      return result(withSwiggyAttribution(
+        'I could not verify one saved Swiggy address for PIN ' + ask.pin
+          + '. Choose the delivery address in Swiggy before checking its listings or fees.\n\n' + foodHandoff(),
+        'food',
+      ), 'blocked')
+    }
+    const address = pickAddress(matching)
     if (!address) return result('Your Swiggy account has no saved delivery address. Add one in the Swiggy app, then ask me again. Nothing was ordered.', 'blocked')
     const where = `delivering to your ${address.label} address`
     if (ask.restaurant) {

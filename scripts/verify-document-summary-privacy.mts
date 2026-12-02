@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { safeDocumentSummary, redactDocumentMetadata } from '../lib/services/document-summary-privacy'
 
 const legacy = 'Indian passport for Example Person · Passport number Z1234567 · Date of birth 12 March 1985 · expires March 2028'
@@ -25,7 +26,16 @@ console.log('Document metadata privacy: legacy passport/DOB, misclassification, 
 process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://privacy-fixture.supabase.co'
 process.env.SUPABASE_SERVICE_ROLE_KEY = 'fixture-only'
 process.env.OPENAI_API_KEY = 'fixture-only'
+process.env.ANTHROPIC_API_KEY ||= 'fixture-only'
 process.env.METER_ENABLED = 'false'
+const { isReadOnlyPdfCaption } = await import('../lib/services/pdf-reader')
+const pdfPrompt = 'Read the attached synthetic PDF only. Return just the passenger alias and the outbound and return departure dates and times in IST. Do not save the trip or schedule anything.'
+assert.equal(isReadOnlyPdfCaption(pdfPrompt), true)
+assert.equal(isReadOnlyPdfCaption('Please save these tickets and remind me.'), false)
+const webhook = readFileSync(new URL('../app/api/webhooks/whatsapp/route.ts', import.meta.url),'utf8')
+const pdfHandler = webhook.slice(webhook.indexOf('// ── PDF / Document handler'),webhook.indexOf('let incoming'))
+assert.match(pdfHandler,/if \(readOnly\) \{[^}]+readAndSummarizePdfDocument\(\{[^}]+readOnly:true/)
+assert.ok(pdfHandler.indexOf('if (readOnly)') < pdfHandler.indexOf('classifyPdfDocument(firstMediaUrl'))
 const originalFetch = globalThis.fetch
 const writes: any[] = []
 globalThis.fetch = async (input, init) => {

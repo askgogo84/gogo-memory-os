@@ -23,6 +23,10 @@ for (const t of ['order milk on Instamart', 'book a table at Toit on Swiggy Dine
   assert.equal(f.parseSwiggyFoodAsk(t), null, t)
 console.log('✓ food asks are recognised; Instamart, Dineout, order status and vague asks are not')
 
+const localFood = 'Find masala dosa on Swiggy near Rajajinagar, Bengaluru, PIN 560086. Show a few options and what prices and delivery fees you can verify. Do not change any cart, order, or pay.'
+assert.deepEqual(f.parseSwiggyFoodAsk(localFood), {dish: 'masala dosa', restaurant: null, vegetarian: false, pin: '560086'})
+assert.equal(f.parseSwiggyFoodAsk(localFood + ' Then order it.'), null)
+
 // Matching and address choice.
 const R = (id: string, name: string) => ({ id, name, distanceKm: 2.34, deliveryMinutes: 31.6 })
 assert.deepEqual(f.matchRestaurants([R('1', 'Meghana Foods Koramangala'), R('2', 'Meghana Biryani')], 'meghana foods').map((r: any) => r.id), ['1'])
@@ -96,6 +100,14 @@ const OWNER = -3902574319362690
   assert.equal(r, null)
 }
 console.log('✓ read-only search and menu with attribution, hand-off to the Swiggy app, honest failures')
+
+{
+  const calls: string[] = []
+  const r = await f.trySwiggyFoodChat({telegramId: OWNER, text: localFood}, deps(calls))
+  assert.equal(r.status, 'blocked')
+  assert.match(r.text, /could not verify one saved Swiggy address for PIN 560086/)
+  assert.deepEqual(calls, ['get_addresses'])
+}
 
 // The MCP client still refuses any food cart or order tool.
 const mcp = readFileSync(new URL('../lib/commerce/mcp.ts', import.meta.url), 'utf8')

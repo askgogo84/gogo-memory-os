@@ -14,6 +14,10 @@ const train = await import('../lib/agent/train-research.ts')
 const uf = await import('../lib/agent/understand-first.ts')
 const tr = await import('../lib/services/translator.ts')
 const ws = await import('../lib/web-search.ts')
+const {sameChatReminderCommand} = await import('../lib/agent/jev-router.ts')
+const constrainedReminder = 'Remind me in 3 minutes to run the AskGogo QA check. Deliver it back in this chat, once, and do not email or contact anyone else.'
+assert.equal(sameChatReminderCommand(constrainedReminder),'Remind me in 3 minutes to run the AskGogo QA check.')
+assert.equal(sameChatReminderCommand(constrainedReminder + ' Then email me.'),null)
 
 // ── 1. Train route questions go to the train specialist; times are never model-recalled ──
 const LIVE_TRAIN = 'Train from Bangalore to Mysore tomorrow morning'
@@ -24,6 +28,13 @@ for (const t of ['trains from Bengaluru to Chennai on 25th', 'train from SBC to 
 for (const t of ['train a model from scratch to classify images', 'Train my dog to sit', 'how do I train from home to run a marathon', 'what is the weather in Mysore tomorrow']) {
   assert.equal(train.isTrainResearchRequest(t), false, `not a train request: ${t}`)
 }
+const benchmarkTrain = 'Find morning train options Bengaluru to Mysuru for Saturday 12 December 2026. Show class availability if verified and the official booking link. Search only, do not book.'
+assert.equal(train.isTrainResearchRequest(benchmarkTrain), true)
+const benchmarkRoute = train.trainResearchContext(benchmarkTrain)
+assert.equal(benchmarkRoute.from?.code, 'SBC')
+assert.equal(benchmarkRoute.to?.code, 'MYS')
+assert.equal(benchmarkRoute.date, '2026-12-12')
+assert.equal(train.trainResearchContext('Find trains Hogwarts to Mysuru tomorrow').from, null)
 console.log('PASS 1a: train route phrasing reaches the train specialist')
 
 // understand-first must not read (and so cannot answer) a rail route: the model call would throw.

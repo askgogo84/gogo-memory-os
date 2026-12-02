@@ -445,6 +445,29 @@ async function handleChatPost(req: NextRequest) {
       const reply = await handleDatedPreference(session.telegramId, text, 'dashboard', actor.timezone || undefined)
       return NextResponse.json({ text: reply, handledBy: 'dated-preference' }, { headers: { 'Cache-Control': 'no-store' } })
     }
+    if (text === originalUserText && /^(?:please\s+)?(?:draft|preview|write)\b.*\btest call (?:plan|script)\b/i.test(text)) {
+      const draft = await import('@/lib/agent/voice-call').then(m => m.draftSelfAudioCall(text))
+      if (draft) {
+        await saveConversation(user.telegram_id,text,draft)
+        return NextResponse.json({text:draft,handledBy:'voice-call-draft',status:'completed'})
+      }
+    }
+    if (text === originalUserText && /\b(?:number|count)\s+of\s+(?:exact matches|(?:calendar\s+)?(?:events|meetings))\b/i.test(text)) {
+      const {wantsCalendarAggregate,isStandaloneCalendarReadRequest} = await import('@/lib/agent/calendar-read')
+      if (wantsCalendarAggregate(text) && isStandaloneCalendarReadRequest(text)) {
+        const reply = await readTomorrowSchedule({actor,scope:'calendar',text})
+        await saveConversation(user.telegram_id,text,reply.text)
+        return NextResponse.json({text:reply.text,handledBy:'read-only-schedule',status:'completed',readOnly:true,mutated:false})
+      }
+      if (/^(?:please\s+)?search\b.*\bgmail\s+for\b.*\bexact subject\b/i.test(text)) {
+        const {tryExplicitGmailSearch} = await import('@/lib/agent/same-brain')
+        const reply = await tryExplicitGmailSearch(actor,text)
+        if (reply) {
+          await saveConversation(user.telegram_id,text,reply)
+          return NextResponse.json({text:reply,handledBy:'explicit-gmail-search',readOnly:true,mutated:false})
+        }
+      }
+    }
     // Context-first brain (lib/agent/brain.ts), same as WhatsApp: context before keyword rules. Canary users only.
     // Cheap env gate first: strict route harnesses (and previews) never load the module.
     if(!callCommand&&(globalThis as any).process?.env?.GOGO_BRAIN!=='off'&&((globalThis as any).process?.env?.GOGO_BRAIN_USERS||(globalThis as any).process?.env?.VERCEL_ENV==='production')){
