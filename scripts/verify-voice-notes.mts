@@ -15,7 +15,7 @@ assert.equal(speechText('*Top pick:* Ather Rizta https://ather.in 🚀\n- Range 
 assert.ok(speechText('x'.repeat(5000)).length <= 3500)
 
 const script = parsePodcastScript('Here you go: [{"speaker":"A","text":"UPI credit is *great*"},{"speaker":"B","text":"Not so fast"},{"speaker":"C","text":"Odd"},{"speaker":"A","text":""}]')
-assert.deepEqual(script.map((l) => l.speaker), ['A', 'B', 'A'])
+assert.deepEqual(script.map((l) => l.speaker), ['A', 'B'])
 assert.equal(script[0].text, 'UPI credit is great')
 assert.deepEqual(parsePodcastScript('no json here'), [])
 
@@ -26,6 +26,13 @@ const pm = readFileSync('lib/bot/process-message.ts', 'utf8')
 assert.match(pm, /if \(wantsVoiceReply\(incomingText\) &&/)
 assert.match(pm, /I couldn't create the voice note this time/, 'a failed voice note is said plainly')
 const route = readFileSync('app/api/webhooks/whatsapp/route.ts', 'utf8')
+const dashboard = readFileSync('app/api/dashboard/chat/route.ts', 'utf8')
+assert.match(dashboard, /signSavedVoiceReply\(String\(user.telegram_id\), audioId\)/)
+assert.match(dashboard, /row.role === 'assistant' \? .*gogo-audio/)
+assert.match(dashboard, /mediaUrl: result.audioId \? '\/api\/dashboard\/chat\?audio='/)
+const chat = readFileSync('components/dashboard/gogo-chat.tsx', 'utf8')
+assert.match(chat, /startsWith\('audio\/'\)\)return <audio src=\{mediaUrl\} controls/)
+assert.match(chat, /mediaType:data.mediaType/)
 assert.match(route, /startsWith\('audio\/'\)\) \{\s*\/\/ WhatsApp does not show a caption on audio/)
 
 
@@ -38,9 +45,13 @@ assert.match(route, /startsWith\('audio\/'\)\) \{\s*\/\/ WhatsApp does not show 
   const nodeRequire = createRequire(import.meta.url)
   const events: string[] = []
   const storedPaths: string[] = []
+  const signedPaths: string[] = []
+  const voices: string[] = []
+  let twoHosts = true
   class FakeOpenAI {
-    audio = { speech: { create: async () => {
+    audio = { speech: { create: async ({voice}: {voice:string}) => {
       events.push('tts')
+      voices.push(voice)
       return { arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer }
     } } }
   }
@@ -49,7 +60,7 @@ assert.match(route, /startsWith\('audio\/'\)\) \{\s*\/\/ WhatsApp does not show 
       events.push('script')
       return { content: [{ type: 'text', text: JSON.stringify([
         { speaker: 'A', text: 'Synthetic first segment' },
-        { speaker: 'B', text: 'Synthetic second segment' },
+        { speaker: twoHosts ? 'B' : 'A', text: 'Synthetic second segment' },
       ]) }] }
     } }
   }
@@ -65,6 +76,8 @@ assert.match(route, /startsWith\('audio\/'\)\) \{\s*\/\/ WhatsApp does not show 
       createSignedUrl: async (path: string, seconds: number) => {
         assert.equal(seconds, 3600)
         events.push('sign')
+        signedPaths.push(path)
+        if (!storedPaths.includes(path)) return { data: null, error: { message: 'missing fixture object' } }
         return { data: { signedUrl: 'https://fixture.invalid/' + encodeURIComponent(path) }, error: null }
       },
     }
@@ -92,7 +105,8 @@ assert.match(route, /startsWith\('audio\/'\)\) \{\s*\/\/ WhatsApp does not show 
   )
   const service = cjs.exports as {
     createVoiceNote: (owner: unknown, text: string) => Promise<string | null>,
-    createPodcast: (owner: unknown, topic: string, minutes: number) => Promise<{script: unknown[], url: string | null}>,
+    createPodcast: (owner: unknown, topic: string, minutes: number) => Promise<{script: unknown[], url: string | null; audioId?: string}>,
+    signSavedVoiceReply: (owner: unknown, audioId: string) => Promise<string | null>,
   }
   const unsafeOwners: unknown[] = [
     Number('9007199254740993'), -9007199254740992, 0, -0, NaN, Infinity, -Infinity, 1.5,
@@ -109,6 +123,10 @@ assert.match(route, /startsWith\('audio\/'\)\) \{\s*\/\/ WhatsApp does not show 
     assert.deepEqual(episode, { script: [], url: null }, 'invalid podcast owner ' + String(owner))
     assert.deepEqual(events, [], 'invalid podcast owner MUST be denied before model/storage')
   }
+  twoHosts = false
+  assert.equal((await service.createPodcast(42, 'Synthetic single-host script', 1)).url, null)
+  assert.deepEqual(events, ['script'], 'single-host fallback must produce no audio')
+  twoHosts = true
   for (const owner of [42, -42, '42', '-42', '9007199254740993', '-9223372036854775808']) {
     events.length = 0
     const expected = String(owner) + '/voice-replies/'
@@ -120,10 +138,65 @@ assert.match(route, /startsWith\('audio\/'\)\) \{\s*\/\/ WhatsApp does not show 
     events.length = 0
     const podcast = await service.createPodcast(owner, 'Synthetic podcast', 1)
     assert.equal(podcast.script.length, 2)
+    assert.deepEqual(voices.slice(-2), ['alloy', 'onyx'])
     assert.equal(storedPaths[before + 1]?.startsWith(expected), true, 'podcast asset owner prefix exact ' + owner)
     assert.deepEqual(events, ['script', 'tts', 'tts', 'upload', 'sign'])
     assert.match(String(podcast.url), /^https:\/\/fixture\.invalid\//)
+    assert.ok(podcast.audioId)
+    assert.equal(await service.signSavedVoiceReply(owner, podcast.audioId), podcast.url)
+    assert.equal(signedPaths.at(-1), expected + podcast.audioId + '.mp3')
+    assert.equal(await service.signSavedVoiceReply(owner, '../other-user'), null)
+    assert.equal(await service.signSavedVoiceReply('0900', podcast.audioId), null)
   }
+  const episode = await service.createPodcast(42, 'Dashboard history fixture', 1)
+  assert.ok(episode.audioId)
+  const marker = '\n\n[gogo-audio:' + episode.audioId + ']'
+  let session: {telegramId:string} | null = {telegramId:'42'}
+  let historyOwner: unknown
+  const historyDb = { from(table: string) {
+    assert.equal(table, 'conversations')
+    return {
+      select() { return this },
+      eq(column: string, value: unknown) { assert.equal(column, 'telegram_id'); historyOwner = value; return this },
+      in() { return this },
+      order() { return this },
+      limit() { return {data: [
+        {role:'assistant', content:'Episode preview' + marker, created_at:'later'},
+        {role:'user', content:'Synthetic prompt' + marker, created_at:'earlier'},
+      ], error:null} },
+    }
+  } }
+  const routeStart = dashboard.indexOf('export async function GET(')
+  const routeEnd = dashboard.indexOf('\nasync function makeDocWasLastReply', routeStart)
+  assert.ok(routeStart >= 0 && routeEnd > routeStart)
+  const routeJs = ts.transpileModule(dashboard.slice(routeStart, routeEnd), {
+    compilerOptions: {module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},
+  }).outputText
+  const routeExports: {GET?: (request: {url:string}) => Promise<Response>} = {}
+  const routeRequire = (id: string) => {
+    assert.equal(id, '@/lib/services/voice-reply')
+    return service
+  }
+  new Function('require','exports','process','getSession','resolveDashboardUser','supabaseAdmin','NextResponse','cleanHistory', routeJs)(
+    routeRequire,routeExports,fakeProcess,async () => session,async (telegramId:string) => ({telegram_id:telegramId}),historyDb,
+    {json:Response.json,redirect:(url:string, options:ResponseInit) => new Response(null, {...options,status:307,headers:{...options.headers,Location:url}})},
+    (_role:string, text:string) => text,
+  )
+  assert.ok(routeExports.GET)
+  const get = (suffix = '') => routeExports.GET!({url:'https://app.example.test/api/dashboard/chat' + suffix})
+  const history = await (await get()).json()
+  assert.equal(historyOwner, '42')
+  assert.equal(history.messages[0].mediaUrl, undefined)
+  assert.equal(history.messages[1].content, 'Episode preview')
+  assert.equal(history.messages[1].mediaType, 'audio/mpeg')
+  const audio = await get('?audio=' + episode.audioId)
+  assert.equal(audio.status, 307)
+  assert.equal(audio.headers.get('Location'), episode.url)
+  assert.match(audio.headers.get('Cache-Control') || '', /private, no-store/)
+  session = {telegramId:'43'}
+  assert.equal((await get('?audio=' + episode.audioId)).status, 404)
+  session = null
+  assert.equal((await get('?audio=' + episode.audioId)).status, 401)
   console.log('PASS voice/podcast owner isolation: unsafe 64-bit/malformed owners fail before provider/storage; exact canonical IDs preserved')
 }
 

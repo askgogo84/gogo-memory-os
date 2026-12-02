@@ -231,6 +231,7 @@ export type ProcessIncomingResult = {
   resolvedUser: Awaited<ReturnType<typeof resolveUser>>
   mediaUrl?: string
   mediaType?: string
+  audioId?: string
 }
 
 /**
@@ -692,7 +693,7 @@ export async function processIncomingMessage(params: ProcessIncomingParams): Pro
     if (podcast) {
       await saveConversation(resolvedUser.telegramId, 'user', incomingText)
       const made = await createPodcast(resolvedUser.telegramId, podcast.topic, podcast.minutes).catch((error: any) => {
-        console.error('PODCAST_FAILED:', String(error?.message || error).slice(0, 160)); return { script: [] as Array<{ speaker: string; text: string }>, url: null as string | null }
+        console.error('PODCAST_FAILED:', String(error?.message || error).slice(0, 160)); return { script: [] as Array<{ speaker: string; text: string }>, url: null, audioId: undefined }
       })
       const preview = made.script.slice(0, 6).map((l) => `*${l.speaker === 'A' ? 'Host A' : 'Host B'}:* ${l.text}`).join('\n\n')
       const reply = made.url
@@ -700,8 +701,9 @@ export async function processIncomingMessage(params: ProcessIncomingParams): Pro
         : made.script.length
           ? `I wrote the podcast script but couldn't create the audio this time, so here is the script:\n\n${made.script.map((l) => `*${l.speaker === 'A' ? 'Host A' : 'Host B'}:* ${l.text}`).join('\n\n')}`
           : "I couldn't make that podcast right now. Nothing was created; please try again in a few minutes."
-      await saveConversation(resolvedUser.telegramId, 'assistant', reply)
-      return { text: formatOutgoingText(params.channel, reply), resolvedUser, ...(made.url ? { mediaUrl: made.url, mediaType: 'audio/mpeg' } : {}) }
+      const historyReply = made.audioId ? reply + '\n\n[gogo-audio:' + made.audioId + ']' : reply
+      await saveConversation(resolvedUser.telegramId, 'assistant', historyReply)
+      return { text: formatOutgoingText(params.channel, reply), resolvedUser, ...(made.url ? { mediaUrl: made.url, mediaType: 'audio/mpeg', audioId: made.audioId } : {}) }
     }
   }
   {

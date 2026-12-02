@@ -140,7 +140,15 @@ export async function GET(req?: NextRequest) {
 
   // Duet parity step 4: channels. ?thread=<id> shows that channel; no param shows the one ongoing thread (everything
   // not in a channel, WhatsApp included). Before the thread_id migration the plain view still works.
-  const threadParam = (() => { try { return new URL(String((req as any)?.url || '')).searchParams.get('thread') || '' } catch { return '' } })()
+  const search = req?.url ? new URL(req.url).searchParams : null
+  const audioId = search?.get('audio')
+  if (audioId) {
+    const { signSavedVoiceReply } = await import('@/lib/services/voice-reply')
+    const signedUrl = await signSavedVoiceReply(String(user.telegram_id), audioId).catch(() => null)
+    if (!signedUrl) return NextResponse.json({ error: 'audio_not_found' }, { status: 404 })
+    return NextResponse.redirect(signedUrl, { headers: { 'Cache-Control': 'private, no-store' } })
+  }
+  const threadParam = search?.get('thread') || ''
   let threadId: string | null = null
   if (threadParam) {
     const ctx = await import('@/lib/agent/thread-context').catch(() => null)
@@ -169,11 +177,16 @@ export async function GET(req?: NextRequest) {
   if (error) return NextResponse.json({ error: 'history_failed' }, { status: 500 })
   const messages = (data || [])
     .reverse()
-    .map((row: any) => ({
-      role: row.role,
-      content: cleanHistory(row.role, row.content),
-      createdAt: row.created_at,
-    }))
+    .map((row: any) => {
+      const raw = String(row.content || '')
+      const audio = row.role === 'assistant' ? /\n\n\[gogo-audio:([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\]$/i.exec(raw) : null
+      return {
+        role: row.role,
+        content: cleanHistory(row.role, audio ? raw.slice(0, audio.index) : raw),
+        createdAt: row.created_at,
+        ...(audio ? { mediaUrl: '/api/dashboard/chat?audio=' + audio[1], mediaType: 'audio/mpeg' } : {}),
+      }
+    })
     .filter((row: any) => row.content)
 
   // v2 (9 Nov): today's saved topic brief rides along with the main thread, for the brief card with topic chips.
@@ -1162,7 +1175,7 @@ async function handleChatPost(req: NextRequest) {
 
     return NextResponse.json({
       text: safeReplyText(result.text),
-      mediaUrl: result.mediaUrl || null,
+      mediaUrl: result.audioId ? '/api/dashboard/chat?audio=' + result.audioId : result.mediaUrl || null,
       mediaType: result.mediaType || null,
       handledBy: result.handledBy || 'same-brain',
     })
