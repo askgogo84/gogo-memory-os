@@ -1182,7 +1182,7 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
       const offered = await import('@/lib/agent/image-offer').then(m => m.isImageOfferReply(text) ? m.takeImageOffer(String(resolvedUser.telegramId), text) : null, () => null)
       if (offered) text = offered
     }
-    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice) {
+    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /\bdeliver it back in this chat\b/i.test(text)) {
       const reminder = sameChatReminderCommand(text)
       if (reminder) {
         const reply = await processIncomingMessage({channel:'whatsapp',externalUserId:from,text:reminder,userName:profileName,messageType:'text',memorySource:'derived',memorySurface:'whatsapp',messageId:inboundMessageSid || null})
