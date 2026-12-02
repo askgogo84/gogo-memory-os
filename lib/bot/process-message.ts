@@ -67,7 +67,7 @@ import { detectFriendReminder, isFriendReminderFollowupCandidate, normalizePhone
 import { handleCreditIqLink } from '@/lib/bot/handlers/creditiq-link'
 import { handleCreditIqCards } from '@/lib/bot/handlers/creditiq-cards'
 import { pickRecurringDuplicate, mayExecuteChatReminderDirective } from '@/lib/bot/reminder-dedup'
-import { stripSecretShapedMemories, explicitMemoryFact, isSecretShapedMemory } from '@/lib/bot/memory-redaction'
+import { stripSecretShapedMemories, explicitMemoryFact, isSecretShapedMemory, redactSecretShapedText } from '@/lib/bot/memory-redaction'
 import { detectShareIntent, hasTopic, resolveRecipientTelegramId, grantShare } from '@/lib/bot/handlers/shared-memory'
 import { isFollowupReminderText, parseFollowupReminder, buildFollowupConfirmation } from '@/lib/services/followup-reminder'
 import { isTranslationRequest, translateText, buildTranslationReply, parseTargetLanguage } from '@/lib/services/translator'
@@ -1355,6 +1355,20 @@ export async function processIncomingMessage(params: ProcessIncomingParams): Pro
   }
 
   await saveConversation(resolvedUser.telegramId, 'user', incomingText)
+
+  if (!params.internalStep && !isPersonalDataQuestion(incomingText) && /\b(?:on|via|from)\s+(?:district|zomato)\b/i.test(incomingText)) {
+    const { parseBookingListingResearch, searchBookingListings } = await import('@/lib/agent/booking-listing-research')
+    const listingRequest = parseBookingListingResearch(incomingText)
+    if (listingRequest) {
+      const guard = await guardAiAction(resolvedUser.telegramId)
+      const reply = guard.ok === false
+        ? guard.reply
+        : redactSecretShapedText(await searchBookingListings(listingRequest)) +
+          await recordWebSearch(resolvedUser, params.channel, inboundMessageId, guard.usage)
+      await saveConversation(resolvedUser.telegramId, 'assistant', reply)
+      return { text: formatOutgoingText(params.channel, reply), handledBy: 'booking-listing-research', resolvedUser }
+    }
+  }
 
   if(intent.type==='read_calendar'){
     let reply:string

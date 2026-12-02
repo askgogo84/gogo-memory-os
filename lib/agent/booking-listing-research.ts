@@ -1,16 +1,20 @@
 import { searchWebResults } from '@/lib/web-search'
 
-export async function tryBookingListingResearch(text: string, search = searchWebResults): Promise<string | null> {
+export function parseBookingListingResearch(text: string) {
   const query = text.trim().replace(/\s+(?:research only|read only|do not (?:book|reserve|buy|order|pay)\b).*$/is, '').trim()
   if (!/^(?:please\s+)?(?:find|search for|look up|browse|show(?: me)?|what(?:'s| is| are))\b/i.test(query)) return null
   if (/\b(?:and(?:\s+then)?|then|to)\s+(?:please\s+)?(?:book|reserve|buy|order|pay|cancel)\b/i.test(query)) return null
-  if (/\bmy\s+(?:bookings?|orders?|reservations?|tickets?|payments?)\b/i.test(query)) return null
+  if (/\bmy\s+(?:bookings?|orders?|reservations?|tickets?|payments?|account|delivery address)\b/i.test(query)) return null
   if (!/\b(?:restaurant|restaurants|dining|menus?|events?|comedy|stand-up|shows?|movies?|cinemas?|courts?|salons?|listings?)\b/i.test(query)) return null
 
   const provider = /\b(?:on|via|from)\s+(district|zomato)\b/i.exec(query)?.[1].toLowerCase()
   if (!provider) return null
   const domain = provider === 'district' ? 'district.in' : 'zomato.com'
   const label = provider === 'district' ? 'District' : 'Zomato'
+  return { query, domain, label }
+}
+
+export async function searchBookingListings({ query, domain, label }: NonNullable<ReturnType<typeof parseBookingListingResearch>>, search = searchWebResults): Promise<string> {
   try {
     const results = await search(`site:${domain} ${query.slice(0, 400)}`, {
       includeDomains: [domain], pageTextOnly: true, timeoutMs: 5000,
