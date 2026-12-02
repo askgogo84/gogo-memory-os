@@ -144,6 +144,25 @@ for (const text of ['4', '0', '12', '100', '560086', '1234', '482913', '₹1', '
   assert.equal(chat.parseInstamartPick(text), null, text)
 assert.equal(await say('what is on my calendar'), null)
 
+const readPrompt = 'Find milk on Swiggy Instamart for my Home address. Show me the prices. Do not add anything to my cart.'
+for (const text of ['Find milk on Instamart and add it to my cart', 'Find milk on Instamart. Then pay.', 'Find milk on Instamart or Blinkit']) {
+  assert.equal(chat.parseInstamartLookup(text), null, text)
+}
+addressList = [{id: 'office', addressLine: 'Fixture 1', addressTag: 'Work'}, {id: 'home', addressLine: 'Fixture 2', addressTag: 'Home'}]
+const readOnly = await say(readPrompt)
+assert.equal(readOnly.status, 'completed')
+assert.match(readOnly.text, /deliver.*Home[\s\S]*₹54[\s\S]*Nothing was added/)
+assert.doesNotMatch(readOnly.text, /Reply \d|Fixture 2/)
+assert.deepEqual(calls.splice(0), ['get_addresses', 'search_products'])
+assert.equal(readOnly.mutated, false)
+assert.equal(tables.agent_runs.length, 0)
+assert.equal(await say('1'), null)
+addressList.push({id: 'second-home', addressLine: 'Fixture 3', addressCategory: 'Home'})
+assert.equal((await say(readPrompt)).status, 'paused')
+assert.deepEqual(calls.splice(0), ['get_addresses'])
+assert.equal(writes.length, 0)
+addressList = [{id: 'home', addressLine: 'Private street', addressTag: 'Home'}]
+
 // 2. Not connected: the connect link, nothing else, and no task or provider call.
 connected = false
 let reply = await say('Order milk on Swiggy Instamart')

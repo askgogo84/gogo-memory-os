@@ -3,7 +3,7 @@ import {acquireBrainUserLease, releaseBrainUserLease} from '@/lib/agent/brain-ru
 import {commerceEnabled, commerceOrigin} from './providers'
 import {readCommerceConnection, readStoredCommerceConnection} from './connection-store'
 import {CommerceMcpClient, CommerceMcpError} from './mcp'
-import {swiggyAddressPage, type CommerceAddress} from './addresses'
+import {chooseSavedAddress, swiggyAddressPage, type CommerceAddress} from './addresses'
 import {readInstamartProducts, type GroceryChoice} from './swiggy-read'
 import {commerceHandoffUrl} from './evidence'
 import {readCommerceTask, selectCommerceTaskAddress, saveCommerceCatalogue, saveCommerceReadBlocker, commerceTaskLink, type CommerceTask} from './task'
@@ -42,6 +42,16 @@ export function parseInstamartOrderRequest(text: string): string | null {
   return raw ? cleanSubject(raw) : null
 }
 
+export function parseInstamartLookup(text: string): {subject: string; home: boolean} | null {
+  const value = text.trim()
+    .replace(/[.!?]\s+(?:do not|don't) (?:order or pay|add anything to (?:my|the) cart)[.!?]*$/i, '')
+    .replace(/[.!?]\s+show(?: me)? (?:the )?(?:options|prices)[.!?]*$/i, '')
+  const match = /^(?:please\s+)?(?:find|show(?: me)?|look for|search for|check (?:the )?prices? (?:of|for))\s+(.{1,120}?)\s+(?:on|in|from)\s+(?:swiggy\s+)?instamart(?:\s+(?:for|at)\s+(?:my\s+)?(home)(?:\s+address)?)?[.!?]*$/i.exec(value)
+  if (!match || /\b(?:add|buy|checkout|pay|compare|against)\b/i.test(match[1])) return null
+  const subject = cleanSubject(match[1])
+  return subject ? {subject, home: Boolean(match[2])} : null
+}
+
 // Single digit 1-3 or an ordinal only. PIN codes, amounts, sign-in codes and longer numbers never match.
 export function parseInstamartPick(text: string): 1 | 2 | 3 | null {
   const value = String(text || '').trim()
@@ -61,6 +71,8 @@ export async function tryInstamartChat(params: {telegramId: number | string; tex
   if (order) return reviewInstamartOrder(String(params.telegramId), order[1])
   const review = /^review instamart checkout ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i.exec(params.text.trim())
   if (review) return reviewInstamartCheckout(String(params.telegramId), review[1].toLowerCase())
+  const lookup = parseInstamartLookup(params.text)
+  if (lookup) return lookupInstamartProducts(String(params.telegramId), lookup)
   const subject = parseInstamartOrderRequest(params.text)
   const pick = subject ? null : parseInstamartPick(params.text)
   if (!subject && !pick) return null
@@ -126,6 +138,28 @@ async function chooseAddress(owner: string, addresses: CommerceAddress[]): Promi
     if (match) return match
   }
   return addresses.length === 1 ? addresses[0] : null
+}
+
+async function lookupInstamartProducts(owner: string, {subject, home}: {subject: string; home: boolean}): Promise<InstamartChatResult> {
+  if (!commerceEnabled('swiggy', owner)) return result('Instamart search is unavailable for this AskGogo account. Check prices in the Swiggy app.', 'blocked')
+  const token = await readCommerceConnection(owner, 'swiggy').catch(() => null)
+  if (!token) return result('Connect your Swiggy account first, then ask me again: ' + connectLink(), 'blocked')
+  try {
+    const client = new CommerceMcpClient('swiggy', 'grocery', token.accessToken)
+    const page = swiggyAddressPage(await client.readTool('get_addresses', {page: 1, pageSize: 10}))
+    if (!page.addresses.length) return result('Add a delivery address in the Swiggy app, then ask me to search Instamart again.', 'blocked')
+    const address = page.hasMore ? null : home ? chooseSavedAddress(page.addresses, 'Home') : await chooseAddress(owner, page.addresses)
+    if (!address) return result('I could not identify one saved delivery address for this search. You can search for ' + subject + ' with the address selected in the Swiggy app.', 'paused')
+    const options = (await readInstamartProducts(client, address.id, subject)).slice(0, 3)
+    const lines = options.map((option, index) => (index + 1) + '. ' + option.name + ' — ' + option.variant + ' — ' + rupees(option.pricePaise))
+    const message = lines.length
+      ? 'Instamart options for "' + subject + '" delivering to ' + address.label + ':\n' + lines.join('\n')
+      : 'Instamart returned no in-stock matches for "' + subject + '" at ' + address.label + '.'
+    return result(withSwiggyAttribution(message + '\n\nNothing was added to your cart.', 'instamart'), 'completed')
+  } catch (error) {
+    if (error instanceof CommerceMcpError && error.reason === 'reauth_required') return result('Your Swiggy sign-in has expired. Reconnect here, then ask me again: ' + connectLink(), 'blocked')
+    return result('Instamart did not return prices I could verify. Try again in a minute or check the Swiggy app.', 'blocked')
+  }
 }
 
 async function startInstamartOrder(owner: string, subject: string, requestText: string, surface: string): Promise<InstamartChatResult> {
