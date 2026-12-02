@@ -556,6 +556,16 @@ async function handleChatPost(req: NextRequest) {
       await saveConversation(user.telegram_id,text,pendingAnswer.text)
       return NextResponse.json(pendingAnswer)
     }
+    // A live Gmail draft needs a bound approval before model routing can answer this follow-up.
+    if (/^send (?:it|this reply)[.!?]*$/i.test(String(body?.text || '').trim()) &&
+        /^send (?:it|this reply)[.!?]*$/i.test(text.trim())) {
+      const {tryRunGmailSendCommand} = await import('@/lib/agent/gmail-send')
+      const approval = await tryRunGmailSendCommand({actor,text:text.trim().replace(/[.!?]+$/, '')})
+      if (approval) {
+        await saveConversation(user.telegram_id,text,approval.text)
+        return NextResponse.json(approval)
+      }
+    }
     const inboxReplyRead = await handleInboxReplyRead({actor,text})
     __trace.mark('inboxReplyRead')
     if(inboxReplyRead){

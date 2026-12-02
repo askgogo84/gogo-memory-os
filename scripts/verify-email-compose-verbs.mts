@@ -25,6 +25,10 @@ const route = readFileSync('app/api/dashboard/chat/route.ts', 'utf8')
 assert.ok(route.includes('(?:(?:draft|write|compose|prepare|send)\\b[^\\n]*?\\b(?:e-?mail|mail)\\b|(?:e-?mail|mail)\\s+\\S)'), 'dashboard gate admits the new phrasings')
 const src = readFileSync('lib/agent/gmail-send.ts', 'utf8')
 assert.match(src, /Nothing has been sent\. Check the address above, then say \*send it\* when you want me to stage approval\./, 'compose still only drafts')
+const sendFollowup = route.indexOf('const approval = await tryRunGmailSendCommand')
+assert.ok(sendFollowup > route.indexOf('const pendingAnswer = await tryResolvePendingQuestion'))
+assert.ok(sendFollowup < route.indexOf('tryUnderstandFirst({ actor, surface:'))
+assert.match(route.slice(sendFollowup, sendFollowup + 400), /NextResponse\.json\(approval\)/)
 console.log('Email compose: "email X saying", "send an email to X", "send X an email", "mail X:" all draft for review; nothing sends')
 
 // "send it" after a NEW-email draft (23 Oct live: "Please select the exact object…"): the draft becomes the selected

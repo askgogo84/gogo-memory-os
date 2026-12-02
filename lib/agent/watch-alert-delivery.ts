@@ -8,6 +8,7 @@ import { getAlertPreferences, type AlertTopic } from './alert-preferences'
 // its stable key is distinct from reminder/briefing jobs. Acceptance is NOT delivery.
 export async function deliverWatchAlert(params: {
   watcherId: string; owner: string; key: string; due: string; message: string; condition: unknown; topic?: AlertTopic | AlertTopic[]
+  requireScheduled?: boolean
   /** What the message is about, so a short reply can be read against it (lib/agent/open-thread). */
   thread?: { kind: 'mail_alert' | 'order_alert' | 'watch_alert'; data: Record<string, unknown> }
 }) {
@@ -29,14 +30,15 @@ export async function deliverWatchAlert(params: {
   // A returned users row that names a different owner is never this owner's recipient.
   const foreignRow = (row: any) => row?.telegram_id != null && String(row.telegram_id) !== owner
   const ready = async () => {
-    const { data, error } = await supabaseAdmin.from('agent_watchers').select('active,condition_json')
+    const { data, error } = await supabaseAdmin.from('agent_watchers').select('active,condition_json,next_check_at')
       .eq('id', params.watcherId).eq('telegram_id', owner).maybeSingle()
     if (error) throw new Error('watch_alert_owner_read_failed')
     if (data?.active !== true || JSON.stringify(data.condition_json) !== JSON.stringify(params.condition)) return false
+    if (params.requireScheduled && (!data.next_check_at || Date.parse(data.next_check_at) > Date.now())) return false
     const { data: latest, error: latestError } = await supabaseAdmin.from('users')
       .select('telegram_id,whatsapp_id,access_status').eq('telegram_id', owner).maybeSingle()
     if (latestError || foreignRow(latest) || !latest?.whatsapp_id || String(latest.whatsapp_id) !== phone) return false
-    if (!governedRequest) return true
+    if (!governedRequest && !params.requireScheduled) return true
     if (String(latest.telegram_id ?? '') !== owner || latest.access_status !== 'active') return false
     const currentPrefs = await getAlertPreferences(owner)
     const { isSuppressed } = await import('@/lib/bot/handlers/reminder-optout')
