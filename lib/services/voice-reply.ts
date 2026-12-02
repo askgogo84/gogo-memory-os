@@ -41,9 +41,14 @@ export function wantsVoiceReply(text: string): boolean {
 export function podcastRequest(text: string): { topic: string; minutes: number } | null {
   const t = String(text || '').trim()
   if (!/\b(?:make|create|generate|record|produce)\b[^.?!]{0,40}\bpodcast\b/i.test(t)) return null
-  const topic = t.match(/\b(?:debating|about|on|discussing|covering)\s+(.+?)[.!?]*$/i)?.[1]?.trim() || ''
+  const topicMatch = /\b(?:debating|about|on|discussing|covering)\s+(.+?)[.!?]*$/i.exec(t)
+  const topic = topicMatch?.[1].trim() || ''
   if (topic.length < 3) return null
-  const minutes = Math.min(5, Math.max(1, Number(t.match(/\b(\d{1,2})\s*-?\s*min(?:ute)?s?\b/i)?.[1] || 3)))
+  const request = t.slice(0, topicMatch?.index)
+  const duration = /\b(\d{1,2}|one|two|three|four|five)\s*-?\s*min(?:ute)?s?\b/i.exec(request)?.[1]?.toLowerCase()
+  const words = ['one', 'two', 'three', 'four', 'five']
+  const requestedMinutes = duration ? (words.indexOf(duration) + 1 || Number(duration)) : 3
+  const minutes = Math.min(5, Math.max(1, requestedMinutes))
   return { topic: topic.slice(0, 200), minutes }
 }
 

@@ -9,6 +9,9 @@ for (const t of ['I sent you a voice note yesterday', 'transcribe this voice not
 
 assert.deepEqual(podcastRequest('Make a 5-minute two-voice podcast debating UPI credit lines.'), { topic: 'UPI credit lines', minutes: 5 })
 assert.equal(podcastRequest('Make a 30 minute podcast about EVs')?.minutes, 5, 'capped at 5 minutes')
+assert.equal(podcastRequest('Make a one-minute two-voice podcast debating public libraries versus e-book subscriptions.')?.minutes, 1)
+assert.equal(podcastRequest('Create a two minute podcast about Delhi gardens.')?.minutes, 2)
+assert.equal(podcastRequest('Make a podcast about a five-minute warm-up for tennis.')?.minutes, 3)
 assert.equal(podcastRequest('I listened to a podcast about EVs'), null)
 
 assert.equal(speechText('*Top pick:* Ather Rizta https://ather.in 🚀\n- Range 123 km'), 'Top pick: Ather Rizta \nRange 123 km'.replace(' \n', ' \n'))
