@@ -116,12 +116,23 @@ export class CommerceMcpClient {
     await this.initialize()
     const result = await this.rpc('tools/call', {name, arguments: args})
     if (result.isError) throw new CommerceMcpError('provider_unavailable')
-    let payload = result.structuredContent
-    if (!payload) {
-      const text = result.content?.find((part: any) => part.type === 'text')?.text
-      try { payload = JSON.parse(text) } catch { throw new CommerceMcpError('invalid_response') }
+    const structured = result.structuredContent
+    const hasStructuredData = structured && typeof structured === 'object' &&
+      !Array.isArray(structured) && Object.keys(structured).length > 0
+    if (hasStructuredData && !('success' in structured) && !('error' in structured)) {
+      // Food and Instamart return the tool fields directly in structuredContent.
+      // The tool's reader still validates its own address, catalogue or cart schema.
+      return structured
     }
-    if (!payload || payload.success !== true || !payload.data) throw new CommerceMcpError('invalid_response')
-    return payload.data
+    let envelope = hasStructuredData ? structured : null
+    if (!envelope) {
+      const text = result.content?.find((part: any) => part.type === 'text')?.text
+      try { envelope = JSON.parse(text) } catch { throw new CommerceMcpError('invalid_response') }
+    }
+    if (envelope?.success === false || envelope?.error != null) throw new CommerceMcpError('provider_unavailable')
+    if (envelope?.success !== true || !envelope.data || typeof envelope.data !== 'object') {
+      throw new CommerceMcpError('invalid_response')
+    }
+    return envelope.data
   }
 }

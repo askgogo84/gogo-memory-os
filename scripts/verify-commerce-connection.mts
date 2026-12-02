@@ -53,11 +53,25 @@ const client = new CommerceMcpClient('swiggy', 'food', 'fixture-secret', (async 
   if (body.method === 'notifications/initialized') return new Response(null, {status: 202})
   if (body.method === 'tools/list') return Response.json({jsonrpc: '2.0', id: body.id, result: {tools: [{name: 'get_addresses'}]}})
   assert.equal(body.params.name, 'get_addresses')
+  if (body.params.arguments.page === 1) return Response.json({
+    jsonrpc: '2.0', id: body.id, result: {
+      structuredContent: {addresses: [{id: 'work'}], pagination: {hasMore: false}},
+      content: [{type: 'text', text: 'One saved address.'}],
+    },
+  })
+  if (body.params.arguments.page === 2) return Response.json({
+    jsonrpc: '2.0', id: body.id, result: {
+      structuredContent: {success: false, error: {message: 'Fixture provider error'}},
+      content: [{type: 'text', text: JSON.stringify({success: true, data: {addresses: []}})}],
+    },
+  })
   const result = {jsonrpc: '2.0', id: body.id, result: {content: [{type: 'text', text: JSON.stringify({success: true, data: {addresses: [{id: 'home'}]}})}]}}
   return new Response(`event: message\ndata: ${JSON.stringify(result)}\n\n`, {headers: {'Content-Type': 'text/event-stream'}})
 }) as typeof fetch)
 assert.equal((await client.listTools())[0].name, 'get_addresses')
 assert.equal((await client.readTool('get_addresses', {})).addresses[0].id, 'home')
+assert.equal((await client.readTool('get_addresses', {page: 1})).addresses[0].id, 'work')
+await assert.rejects(() => client.readTool('get_addresses', {page: 2}), /provider_unavailable/)
 const before = methods.length
 await assert.rejects(() => client.readTool('place_food_order', {}), /tool_not_allowed/)
 await assert.rejects(() => client.readTool('update_food_cart', {}), /tool_not_allowed/)
