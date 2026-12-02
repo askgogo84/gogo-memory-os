@@ -279,6 +279,16 @@ export async function dispatchThroughSameBrain(params: {
     }
   }
 
+  if (!params.internalStep && /\b(?:on|via|from)\s+(?:district|zomato)\b/i.test(text)) {
+    const { tryBookingListingResearch } = await import('./booking-listing-research')
+    const listings = await tryBookingListingResearch(text)
+    if (listings) {
+      const reply = redactSecretShapedText(listings)
+      await saveFeatureConversation(params.actor.legacyTelegramId, text, reply).catch(() => {})
+      return { text: reply, mediaUrl: null, mediaType: null, handledBy: 'feature-intent' }
+    }
+  }
+
   // Research asks get several searches, page reads and a cited answer (public web only).
   if(!params.internalStep){
     const dr:any=/\b(?:research|investigate|sources|citations|references)\b/i.test(text)?await import('./deep-research').catch(()=>null):null
