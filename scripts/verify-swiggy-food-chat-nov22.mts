@@ -107,6 +107,14 @@ console.log('✓ read-only search and menu with attribution, hand-off to the Swi
   assert.equal(r.status, 'blocked')
   assert.match(r.text, /could not verify one saved Swiggy address for PIN 560086/)
   assert.deepEqual(calls, ['get_addresses'])
+  calls.length = 0
+  const matchingAddress = {id:'matching',addressLine:'Synthetic test address, 560086',addressTag:'Home'}
+  const allowed = await f.trySwiggyFoodChat({telegramId:OWNER,text:localFood},deps(calls,{
+    get_addresses:{addresses:[matchingAddress],pagination:{hasMore:false}},
+  }))
+  assert.equal(allowed.status,'completed')
+  assert.match(allowed.text,/Open now on Swiggy for "masala dosa"/)
+  assert.deepEqual(calls,['get_addresses','search_restaurants'])
 }
 
 // The MCP client still refuses any food cart or order tool.
