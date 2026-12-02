@@ -15,6 +15,7 @@ assert.deepEqual(v.parseCallCommand('test call me'), { kind: 'test' })
 const audioDraft = 'Draft a short test call plan to my own linked phone asking only whether the audio is clear. Show the plan in this chat. Do not call, schedule a call, or contact anyone.'
 assert.match(v.draftSelfAudioCall(audioDraft) || '', /Can you hear me clearly.*Nothing has been scheduled or dialed/)
 assert.equal(v.draftSelfAudioCall(audioDraft + ' Then call me.'), null)
+assert.deepEqual(v.parseCallCommand('Test call me on my linked test number. Show the plan first and wait for approval.'), { kind: 'test' })
 assert.equal(v.parseCallCommand(audioDraft), null)
 assert.deepEqual(v.parseCallCommand('test call me on 8310441698'), { kind: 'test', number: '+918310441698' })
 for (const number of ['12345', '1234567890', '+1 8310441698', '83104416980']) {

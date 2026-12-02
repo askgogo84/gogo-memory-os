@@ -25,6 +25,8 @@ console.log('✓ food asks are recognised; Instamart, Dineout, order status and 
 
 const localFood = 'Find masala dosa on Swiggy near Rajajinagar, Bengaluru, PIN 560086. Show a few options and what prices and delivery fees you can verify. Do not change any cart, order, or pay.'
 assert.deepEqual(f.parseSwiggyFoodAsk(localFood), {dish: 'masala dosa', restaurant: null, vegetarian: false, pin: '560086'})
+const homeFood = 'Find masala dosa on Swiggy for my saved Home address. Show options. Do not order or pay.'
+assert.deepEqual(f.parseSwiggyFoodAsk(homeFood), {dish: 'masala dosa', restaurant: null, vegetarian: false, home: true})
 assert.equal(f.parseSwiggyFoodAsk(localFood + ' Then order it.'), null)
 
 // Matching and address choice.
@@ -117,16 +119,35 @@ console.log('✓ read-only search and menu with attribution, hand-off to the Swi
   assert.deepEqual(calls,['get_addresses','search_restaurants'])
 }
 
+{
+  const calls: string[] = []
+  const work = {id:'work',addressLine:'Synthetic office',addressTag:'Work'}
+  const blocked = await f.trySwiggyFoodChat({telegramId:OWNER,text:homeFood},deps(calls,{
+    get_addresses:{addresses:[work],pagination:{hasMore:false}},
+  }))
+  assert.equal(blocked.status,'blocked')
+  assert.match(blocked.text,/labelled Home/)
+  assert.deepEqual(calls,['get_addresses'])
+  const found = await f.trySwiggyFoodChat({telegramId:OWNER,text:homeFood},deps([],{
+    get_addresses:{addresses:[work,{id:'home',addressLine:'Synthetic delivery address',addressTag:'Home'}],pagination:{hasMore:false}},
+  }))
+  assert.equal(found.status,'completed')
+  assert.match(found.text,/your Home address/i)
+}
+
 // The MCP client still refuses any food cart or order tool.
 const mcp = readFileSync(new URL('../lib/commerce/mcp.ts', import.meta.url), 'utf8')
 assert.match(mcp, /food: \['get_addresses', 'search_restaurants', 'search_menu', 'get_restaurant_menu', 'get_food_cart'\]/)
 const mod = readFileSync(new URL('../lib/commerce/swiggy-food-chat.ts', import.meta.url), 'utf8')
 assert.doesNotMatch(mod, /supabaseAdmin|update_food_cart|place_food_order|\.insert\(|\.update\(/, 'no writes, no cart or order tools')
-// Both routes: after Instamart, gated on "swiggy" without Instamart/Dineout.
+// Literal discovery is offered before the broad model; rewritten text is still handled after Instamart.
 for (const p of ['../app/api/dashboard/chat/route.ts', '../app/api/webhooks/whatsapp/route.ts']) {
   const r = readFileSync(new URL(p, import.meta.url), 'utf8')
-  const i = r.indexOf('trySwiggyFoodChat('), j = r.indexOf('tryInstamartChat(')
-  assert.ok(i > j && j > 0, p + ': after Instamart')
-  assert.match(r, /\\bswiggy\\b\/i\.test\(text\) ?&& ?!\/\\b\(\?:instamart\|dineout\)\\b\/i\.test\(text\)/, p + ': gate')
+  const named = r.indexOf('const namedSwiggyFood')
+  const brain = r.indexOf('.runBrain(', named)
+  const instamart = r.indexOf('tryInstamartChat(', brain)
+  const rewritten = r.indexOf('await readNamedSwiggyFood(text)', instamart)
+  assert.ok(named > 0 && brain > named && instamart > brain && rewritten > instamart, p + ': exact provider takes precedence')
+  assert.match(r, /!\/\\bswiggy\\b\/i\.test\(request\) \|\| \/\\b\(\?:instamart\|dineout\)\\b\/i\.test\(request\)/, p + ': gate')
 }
-console.log('✓ no cart, order or database writes; both surfaces wired after Instamart')
+console.log('✓ no cart, order or database writes; both surfaces prioritize explicit Swiggy Food')

@@ -105,6 +105,7 @@ export function parseCallCommand(raw: string): CallCommand | null {
   const led = callLead(raw)
   const t = String(raw || '').trim()
   const testText = callLanguageRequest(t)?.request ?? t
+  if (/^test\s+call\s+me\s+on\s+my\s+linked\s+test\s+number[.!?]\s*show\s+the\s+plan\s+first\s+and\s+wait\s+for\s+approval[.!]?$/i.test(testText)) return { kind: 'test' }
   const test = testText.match(/^(?:(?:do\s+a\s+)?test\s+call(?:\s+me)?|call\s+me\s+(?:to|for\s+a)\s+test|make\s+a\s+test\s+call)(?:\s+(?:on|at|to)\s+([+\d][\d \t-]{0,24}))?[.!]?$/i)
   if (test) {
     if (!test[1]) return { kind: 'test' }

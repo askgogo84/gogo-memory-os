@@ -459,14 +459,26 @@ async function handleChatPost(req: NextRequest) {
         await saveConversation(user.telegram_id,text,reply.text)
         return NextResponse.json({text:reply.text,handledBy:'read-only-schedule',status:'completed',readOnly:true,mutated:false})
       }
-      if (/^(?:please\s+)?search\b.*\bgmail\s+for\b.*\bexact subject\b/i.test(text)) {
-        const {tryExplicitGmailSearch} = await import('@/lib/agent/same-brain')
-        const reply = await tryExplicitGmailSearch(actor,text)
-        if (reply) {
-          await saveConversation(user.telegram_id,text,reply)
-          return NextResponse.json({text:reply,handledBy:'explicit-gmail-search',readOnly:true,mutated:false})
-        }
+    }
+    if (text === originalUserText && /^(?:please\s+)?search\b.*\bgmail\s+for\b.*\bexact subject\b/i.test(text)) {
+      const {tryExplicitGmailSearch} = await import('@/lib/agent/same-brain')
+      const reply = await tryExplicitGmailSearch(actor,text)
+      if (reply) {
+        await saveConversation(user.telegram_id,text,reply)
+        return NextResponse.json({text:reply,handledBy:'explicit-gmail-search',readOnly:true,mutated:false})
       }
+    }
+    const readNamedSwiggyFood = async (request: string) => {
+      if (!/\bswiggy\b/i.test(request) || /\b(?:instamart|dineout)\b/i.test(request)) return null
+      return import('@/lib/commerce/swiggy-food-chat').then(m => m.trySwiggyFoodChat({ telegramId: actor.legacyTelegramId, text: request }))
+        .catch((err: any) => { console.error('SWIGGY_FOOD_CHAT_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+    }
+    const checkedFoodText = text === originalUserText ? text : null
+    const namedSwiggyFood = checkedFoodText === null ? null : await readNamedSwiggyFood(checkedFoodText)
+    if (namedSwiggyFood) {
+      __trace.mark('swiggy-food')
+      await saveConversation(user.telegram_id,text,namedSwiggyFood.text)
+      return NextResponse.json(namedSwiggyFood)
     }
     // Context-first brain (lib/agent/brain.ts), same as WhatsApp: context before keyword rules. Canary users only.
     // Cheap env gate first: strict route harnesses (and previews) never load the module.
@@ -501,8 +513,7 @@ async function handleChatPost(req: NextRequest) {
       return NextResponse.json(instamart)
     }
     // 22 Nov: Swiggy Food (read-only search and menu, then the Swiggy app). Returns null while Swiggy access is off.
-    const swiggyFoodChat:any=(/\bswiggy\b/i.test(text)&&!/\b(?:instamart|dineout)\b/i.test(text))?await import('@/lib/commerce/swiggy-food-chat').catch(()=>null):null
-    const swiggyFood=typeof swiggyFoodChat?.trySwiggyFoodChat==='function'?await Promise.resolve().then(()=>swiggyFoodChat.trySwiggyFoodChat({telegramId:actor.legacyTelegramId,text})).catch((err:any)=>{console.error('SWIGGY_FOOD_CHAT_FAILED:',String(err?.message||err).slice(0,160));return null}):null
+    const swiggyFood = text === checkedFoodText ? null : await readNamedSwiggyFood(text)
     __trace.mark('swiggy-food')
     if(swiggyFood){
       await saveConversation(user.telegram_id,text,swiggyFood.text)

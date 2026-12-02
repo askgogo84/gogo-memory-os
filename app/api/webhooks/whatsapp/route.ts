@@ -1199,6 +1199,19 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
         return new NextResponse(emptyTwiml(),{status:200,headers:{'Content-Type':'text/xml'}})
       }
     }
+    const readNamedSwiggyFood = async (request: string) => {
+      if (!/\bswiggy\b/i.test(request) || /\b(?:instamart|dineout)\b/i.test(request)) return null
+      return import('@/lib/commerce/swiggy-food-chat').then(m => m.trySwiggyFoodChat({ telegramId: resolvedUser.telegramId, text: request }))
+        .catch((err: any) => { console.error('SWIGGY_FOOD_CHAT_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+    }
+    const checkedFoodText = !forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && text === originalText ? text : null
+    const namedSwiggyFood = checkedFoodText === null ? null : await readNamedSwiggyFood(checkedFoodText)
+    if (namedSwiggyFood) {
+      await saveConversation(resolvedUser.telegramId, 'user', text)
+      await saveConversation(resolvedUser.telegramId, 'assistant', namedSwiggyFood.text)
+      await sendWhatsAppMessage(from, namedSwiggyFood.text)
+      return new NextResponse(emptyTwiml(), { status: 200, headers: { 'Content-Type': 'text/xml' } })
+    }
     // Context-first brain (lib/agent/brain.ts): reads the conversation and saved context BEFORE any keyword rule.
     // It answers, asks one question, or rewrites the message into an explicit instruction for the handlers below.
     // Canary users only; exact commands (yes/approve/1/2/3) and any failure keep today's pipeline untouched.
@@ -1358,8 +1371,7 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
     }
 
     // 22 Nov: Swiggy Food (read-only search and menu, then the Swiggy app). Returns null while Swiggy access is off.
-    const swiggyFoodChat: any = (/\bswiggy\b/i.test(text) && !/\b(?:instamart|dineout)\b/i.test(text)) ? await import('@/lib/commerce/swiggy-food-chat').catch(() => null) : null
-    const swiggyFood = typeof swiggyFoodChat?.trySwiggyFoodChat === 'function' ? await Promise.resolve().then(() => swiggyFoodChat.trySwiggyFoodChat({ telegramId: resolvedUser.telegramId, text })).catch((err: any) => { console.error('SWIGGY_FOOD_CHAT_FAILED:', String(err?.message || err).slice(0, 160)); return null }) : null
+    const swiggyFood = text === checkedFoodText ? null : await readNamedSwiggyFood(text)
     if (swiggyFood) {
       await saveConversation(resolvedUser.telegramId, 'user', text)
       await saveConversation(resolvedUser.telegramId, 'assistant', swiggyFood.text)
