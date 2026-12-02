@@ -56,6 +56,12 @@ const deps = (calls: string[], over = {}) => ({ enabled: () => true, token: asyn
 const OWNER = -3902574319362690
 {
   assert.equal(await f.trySwiggyFoodChat({ telegramId: OWNER, text: 'order biryani from Meghana Foods on Swiggy' }, { enabled: () => false }), null, 'off: existing food search keeps it')
+  const disabled = await f.trySwiggyFoodChat({ telegramId: OWNER, text: homeFood, explicitProvider: true }, {
+    enabled: () => false,
+    token: async () => assert.fail('Disabled Swiggy must not read the token'),
+  })
+  assert.equal(disabled?.status, 'blocked')
+  assert.match(disabled?.text || '', /Swiggy Food access is disabled/)
   const calls: string[] = []
   const r = await f.trySwiggyFoodChat({ telegramId: OWNER, text: 'order biryani from Meghana Foods on Swiggy' }, deps(calls))
   assert.match(r.text, /^Meghana Foods on Swiggy, delivering to your Home address:\nPowered by Swiggy\n1\. Chicken Biryani \(has choices to pick in the app\)/)

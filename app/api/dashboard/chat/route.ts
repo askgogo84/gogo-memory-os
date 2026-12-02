@@ -468,13 +468,13 @@ async function handleChatPost(req: NextRequest) {
         return NextResponse.json({text:reply,handledBy:'explicit-gmail-search',readOnly:true,mutated:false})
       }
     }
-    const readNamedSwiggyFood = async (request: string) => {
+    const readNamedSwiggyFood = async (request: string, explicitProvider = false) => {
       if (!/\bswiggy\b/i.test(request) || /\b(?:instamart|dineout)\b/i.test(request)) return null
-      return import('@/lib/commerce/swiggy-food-chat').then(m => m.trySwiggyFoodChat({ telegramId: actor.legacyTelegramId, text: request }))
+      return import('@/lib/commerce/swiggy-food-chat').then(m => m.trySwiggyFoodChat({ telegramId: actor.legacyTelegramId, text: request, explicitProvider }))
         .catch((err: any) => { console.error('SWIGGY_FOOD_CHAT_FAILED:', String(err?.message || err).slice(0, 160)); return null })
     }
     const checkedFoodText = text === originalUserText ? text : null
-    const namedSwiggyFood = checkedFoodText === null ? null : await readNamedSwiggyFood(checkedFoodText)
+    const namedSwiggyFood = checkedFoodText === null ? null : await readNamedSwiggyFood(checkedFoodText, true)
     if (namedSwiggyFood) {
       __trace.mark('swiggy-food')
       await saveConversation(user.telegram_id,text,namedSwiggyFood.text)

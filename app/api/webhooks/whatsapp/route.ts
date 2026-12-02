@@ -1199,13 +1199,13 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
         return new NextResponse(emptyTwiml(),{status:200,headers:{'Content-Type':'text/xml'}})
       }
     }
-    const readNamedSwiggyFood = async (request: string) => {
+    const readNamedSwiggyFood = async (request: string, explicitProvider = false) => {
       if (!/\bswiggy\b/i.test(request) || /\b(?:instamart|dineout)\b/i.test(request)) return null
-      return import('@/lib/commerce/swiggy-food-chat').then(m => m.trySwiggyFoodChat({ telegramId: resolvedUser.telegramId, text: request }))
+      return import('@/lib/commerce/swiggy-food-chat').then(m => m.trySwiggyFoodChat({ telegramId: resolvedUser.telegramId, text: request, explicitProvider }))
         .catch((err: any) => { console.error('SWIGGY_FOOD_CHAT_FAILED:', String(err?.message || err).slice(0, 160)); return null })
     }
     const checkedFoodText = !forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && text === originalText ? text : null
-    const namedSwiggyFood = checkedFoodText === null ? null : await readNamedSwiggyFood(checkedFoodText)
+    const namedSwiggyFood = checkedFoodText === null ? null : await readNamedSwiggyFood(checkedFoodText, true)
     if (namedSwiggyFood) {
       await saveConversation(resolvedUser.telegramId, 'user', text)
       await saveConversation(resolvedUser.telegramId, 'assistant', namedSwiggyFood.text)

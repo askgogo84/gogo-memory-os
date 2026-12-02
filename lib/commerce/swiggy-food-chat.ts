@@ -92,12 +92,16 @@ export function foodHandoff(): string {
   return `Prices, delivery fees and the total are shown in the Swiggy app. I can't add food to your cart or order it; open Swiggy to order${url ? ': ' + url : '.'}`
 }
 
-export async function trySwiggyFoodChat(params: {telegramId: number | string; text: string}, deps: {
+export async function trySwiggyFoodChat(params: {telegramId: number | string; text: string; explicitProvider?: boolean}, deps: {
   enabled?: () => boolean; token?: (owner: string) => Promise<{accessToken: string} | null>; client?: (accessToken: string) => Pick<CommerceMcpClient, 'readTool'>
 } = {}): Promise<SwiggyFoodChatResult | null> {
   const ask = parseSwiggyFoodAsk(params.text)
   if (!ask) return null
-  if (!(deps.enabled || (() => commerceEnabled('swiggy', params.telegramId)))()) return null
+  if (!(deps.enabled || (() => commerceEnabled('swiggy', params.telegramId)))()) {
+    return params.explicitProvider
+      ? result('Swiggy Food access is disabled for this AskGogo account. I did not check menus or change your cart.', 'blocked')
+      : null
+  }
   const owner = String(params.telegramId || '')
   if (!/^-?\d{1,16}$/.test(owner)) return null
   const subject = ask.dish || ask.restaurant || 'that'

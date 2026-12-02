@@ -134,6 +134,8 @@ export function isGeneralInboxDigest(text:string){
 }
 
 async function tryWorkspaceRead(actor:AgentActor,text:string,missionText?:string,explicitMail?:{ includeLinks:boolean; retryQuery?:string; limit?:number; attentionOnly?:boolean; countExactSubject?:string }):Promise<string|null> {
+  // A public-only lookup may say "don't contact anyone"; that isn't a request to search Contacts.
+  if (/(?:^|[.!?;]\s+)(?:read|use|search)\s+(?:only\s+public\s+(?:pages|sources)|public\s+(?:pages|sources)\s+only)(?=$|[.!?;])/i.test(text)) return null
   try {
     if(isWorkspaceDisconnect(text)) return await disconnectWorkspace(actor)
     if(explicitMail || isEmailRead(text)) {

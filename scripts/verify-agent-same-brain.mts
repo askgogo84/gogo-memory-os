@@ -72,7 +72,9 @@ console.log('✅ Agent planner dispatch uses bounded Workspace reads + real Gmai
     '@/lib/bot/memory-redaction': { redactSecretShapedText: (value: string) => value },
     '@/lib/email/attention-store': { buildAttentionCard: async () => ({ text: 'Unrelated digest' }) },
     '@/lib/bot/handlers/followup-state': { clearFollowupState: async () => {}, saveFollowupState: async () => {} },
+    '@/lib/feature-intents-legacy': { routeFeatureIntent: async () => 'fixture public lookup' },
     './google-workspace-read': {
+      searchWorkspaceContacts: async () => assert.fail('Public-only research must not search private Contacts'),
       searchWorkspaceEmails: async (receivedActor: typeof actor, query: string, options: { includeMailbox?: boolean; attentionOnly?: boolean }) => {
         assert.equal(receivedActor, actor)
         searches.push(query)
@@ -85,6 +87,10 @@ console.log('✅ Agent planner dispatch uses bounded Workspace reads + real Gmai
   }
   const code = ts.transpileModule(sameBrain, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   runInNewContext(code, { exports, console, require: (name: string) => dependencies[name] || {} })
+  const publicShop = 'Find a 50 ml Chanel Chance Eau Tendre Eau de Toilette in India from the brand or an authorized retailer. Give exact product links, price and delivery charges where stated. Read public pages only. Do not add to a cart, buy, hold, or contact anyone.'
+  const routed = await exports.dispatchThroughSameBrain({ actor, text: publicShop, internalStep: true })
+  assert.equal(routed.text,'fixture public lookup')
+  assert.deepEqual(searches,[])
   const countQuery = 'Search connected Gmail for the exact subject Cobalt Kite QA fixture 1202. Return only the number of exact matches. Do not mark anything read, send mail, or change Gmail.'
   assert.equal(await exports.tryExplicitGmailSearch(actor,countQuery),'Exact matches: 0.')
   assert.equal(await exports.tryExplicitGmailSearch(actor,countQuery.replace('Cobalt Kite QA fixture 1202','Developer onboarding')),'Exact matches: 1.')
