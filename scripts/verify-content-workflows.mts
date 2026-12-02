@@ -17,14 +17,16 @@ import * as accountIntent from '../lib/agent/external-account-intent'
 const request = 'Write a LinkedIn post about what I learned today building AskGogo. Mention tomorrow as a goal.'
 for (const [text, id] of [[request, 'linkedin-post'], ['/linkedin-post My lesson', 'linkedin-post'],
   ['Create a lead magnet about cloud costs for startup founders', 'leadmagnet'],
-  ['Find Reddit trends for AI automation', 'reddit-trends'], ['/last-30-days AI automation', 'reddit-trends']]) {
+  ['Find Reddit trends for AI automation', 'reddit-trends'], ['/last-30-days AI automation', 'reddit-trends'],
+  ['Draft a lost package complaint for order QA-001', 'support-draft'], ['/support-draft My parcel is missing', 'support-draft']]) {
   assert.equal(workflows.selectContentWorkflow(text)?.id, id, text)
 }
 for (const text of ['Remind me tomorrow to write a LinkedIn post', 'Publish this post on LinkedIn',
   'Show my LinkedIn saves', 'Save this LinkedIn post', 'Write a LinkedIn post and send it to Matthew',
   'Write a LinkedIn post. Remind me tomorrow at 11am', 'Write a LinkedIn post\nCheck the live price of Sony on Croma',
   "What's the price of iPhone 17 Pro 256GB on flipkart.com?", 'Check the live price of Sony WH-1000XM5 on croma.com',
-  'remind Matthew to check with Tom tomorrow at 11am']) assert.equal(workflows.selectContentWorkflow(text), null, text)
+  'remind Matthew to check with Tom tomorrow at 11am', 'Draft a refund request and send it',
+  'Draft a refund request. Call the carrier afterward']) assert.equal(workflows.selectContentWorkflow(text), null, text)
 
 function load(file: string, mocks: Record<string, any>, env = {}) {
   const module = {exports: {} as any}
@@ -118,6 +120,11 @@ assert.equal(writes.length, 2)
 assert.match(modelCalls.at(-1).system, /CURRENT CONTENT WORKFLOW: linkedin-post/)
 assert.match(modelCalls.at(-1).system, /Never emit action control lines/)
 assert.doesNotMatch(modelCalls.at(-1).system, /CURRENT CONTENT WORKFLOW: leadmagnet/)
+const support = await entry.tryRunContentWorkflow(actor, 'Draft a lost package complaint for order QA-001')
+assert.equal(support.draftOnly, true)
+assert.match(modelCalls.at(-1).system, /CURRENT CONTENT WORKFLOW: support-draft/)
+assert.doesNotMatch(JSON.stringify(modelCalls.at(-1)), /what I learned today building AskGogo|Style: plain/)
+assert.equal(writes.length, 4, 'both workflows only write their conversation turns')
 const blank = await entry.tryRunContentWorkflow(actor, '/reddit-trends')
 assert.match(blank.text, /Which niche/); assert.equal(draftResearchCalls, 0)
 await entry.tryRunContentWorkflow(actor, 'Find Reddit trends for AI automation')

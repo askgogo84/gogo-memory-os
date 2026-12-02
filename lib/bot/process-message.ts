@@ -741,9 +741,12 @@ export async function processIncomingMessage(params: ProcessIncomingParams): Pro
       evidence = await researchRedditDiscussions(incomingText)
       footer = await recordWebSearch(resolvedUser, params.channel, params.messageId ?? null, guard.usage)
     }
-    const contextSynthesis=isContextSynthesisTurn(incomingText)
+    const supportDraft=contentWorkflow.id==='support-draft'
+    const contextSynthesis=!supportDraft&&isContextSynthesisTurn(incomingText)
     const [history, memories, preferences] = await Promise.all([
-      getConversationHistory(resolvedUser.telegramId), contextSynthesis?Promise.resolve([]):getMemories(resolvedUser.telegramId), getPreferenceBlock(resolvedUser.telegramId),
+      supportDraft ? [] : getConversationHistory(resolvedUser.telegramId),
+      supportDraft || contextSynthesis ? [] : getMemories(resolvedUser.telegramId),
+      supportDraft ? '' : getPreferenceBlock(resolvedUser.telegramId),
     ])
     if(contextSynthesis){
       const savedContext=await selectedSavedContextBlock(resolvedUser,incomingText,history)

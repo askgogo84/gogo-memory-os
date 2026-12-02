@@ -77,6 +77,16 @@ await assert.rejects(() => client.readTool('place_food_order', {}), /tool_not_al
 await assert.rejects(() => client.readTool('update_food_cart', {}), /tool_not_allowed/)
 assert.equal(methods.length, before, 'write tools cannot reach the network through the read client')
 assert.equal(methods.filter(x => x === 'initialize').length, 1)
+const negotiated = new CommerceMcpClient('swiggy', 'food', 'fixture-secret', (async (_url, init) => {
+  const body = JSON.parse(String(init?.body))
+  if (body.method === 'initialize') {
+    return Response.json({jsonrpc: '2.0', id: body.id, result: {protocolVersion: '2025-11-25'}})
+  }
+  assert.equal(new Headers(init?.headers).get('MCP-Protocol-Version'), '2025-11-25')
+  if (body.method === 'notifications/initialized') return new Response(null, {status: 202})
+  return Response.json({jsonrpc: '2.0', id: body.id, result: {tools: []}})
+}) as typeof fetch)
+assert.deepEqual(await negotiated.listTools(), [])
 const expired = new CommerceMcpClient('zepto', 'grocery', 'expired', (async () => new Response(null, {status: 401})) as typeof fetch)
 await assert.rejects(() => expired.listTools(), /reauth_required/)
 

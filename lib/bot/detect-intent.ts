@@ -104,7 +104,7 @@ export function isReminderReadQuestion(lower: string): boolean {
 
 // A weather word is a weather question only when the sentence asks for weather. "Rain or shine, I'll be at the
 // gym at 6am" uses the word as an idiom inside a statement about the user's own plans.
-const WEATHER_WORD_RE = /\b(?:weather|temperature|temp|rain|raining|rainfall|forecast)\b/
+const WEATHER_WORD_RE = /\b(?:weather|temperature|temp|rain|raining|rainfall|forecast|storm\s+(?:alerts?|warnings?))\b/
 const WEATHER_IDIOM_RE = /\b(?:rain or shine|rain check|come rain|rain,? hail|come hell)\b/
 const PLAN_STATEMENT_RE = /\b(?:i'll|i will|i am|i'm|we'll|we will|we're|we are|i have|i've|i plan|i'd)\b/
 const WEATHER_ASK_RE = /\?|^(?:what|how|is|are|will|does|do|should|can|could|check|show|tell|give|get)\b|\b(?:how'?s|what'?s|how is|what is|how are|is it|will it|does it|do i need|should i (?:carry|take|bring))\b/

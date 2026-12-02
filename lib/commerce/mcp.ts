@@ -82,7 +82,7 @@ export class CommerceMcpClient {
   async initialize() {
     if (this.initialized) return
     const result = await this.rpc('initialize', {protocolVersion: PROTOCOL, capabilities: {}, clientInfo: {name: 'AskGogo', version: '1.0.0'}})
-    if (!['2024-11-05', '2025-03-26', PROTOCOL].includes(result.protocolVersion)) throw new CommerceMcpError('invalid_response')
+    if (!['2024-11-05', '2025-03-26', PROTOCOL, '2025-11-25'].includes(result?.protocolVersion)) throw new CommerceMcpError('invalid_response')
     this.version = result.protocolVersion
     await this.rpc('notifications/initialized', {}, true)
     this.initialized = true

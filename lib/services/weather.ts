@@ -31,9 +31,12 @@ type WeatherForecastResponse = {
       day: WeatherDay
     }>
   }
+  alerts?: {
+    alert?: Array<{ headline?: string; event?: string; expires?: string }>
+  }
 }
 
-export async function fetchWeatherForecast(location: string, days = 2): Promise<WeatherForecastResponse | null> {
+export async function fetchWeatherForecast(location: string, days = 2, includeAlerts = false): Promise<WeatherForecastResponse | null> {
   const apiKey = process.env.WEATHERAPI_KEY
   if (!apiKey) {
     console.error('WEATHERAPI_KEY missing')
@@ -44,22 +47,48 @@ export async function fetchWeatherForecast(location: string, days = 2): Promise<
     `https://api.weatherapi.com/v1/forecast.json?key=${apiKey}` +
     `&q=${encodeURIComponent(location)}` +
     `&days=${days}` +
-    `&aqi=no&alerts=no`
+    `&aqi=no&alerts=${includeAlerts ? 'yes' : 'no'}`
 
   try {
-    const res = await fetch(url, { cache: 'no-store' })
-    const data = await res.json()
-
+    const res = await fetch(url, { cache: 'no-store', signal: AbortSignal.timeout(8_000) })
     if (!res.ok) {
-    console.error('Weather API failed:', data)
+      console.error('Weather API failed:', res.status)
+      return null
+    }
+    return await res.json()
+  } catch {
+    console.error('Weather API request failed')
     return null
   }
+}
 
-    return data
-  } catch (err) {
-    console.error('fetchWeatherForecast failed:', err)
-    return null
-  }
+export function formatDatedWeather(data: WeatherForecastResponse, dates: string[], requestedLocation: string) {
+  const location = data.location?.name || requestedLocation
+  const days = new Map(data.forecast?.forecastday?.map(row => [row.date, row.day]))
+  const lines = dates.map(date => {
+    const day = days.get(date)
+    const conditions = [day?.condition?.text]
+    if (Number.isFinite(day?.mintemp_c) && Number.isFinite(day?.maxtemp_c)) {
+      conditions.push(`${day?.mintemp_c}–${day?.maxtemp_c}°C`)
+    }
+    const rain = day?.daily_chance_of_rain
+    if (rain !== undefined && String(rain).trim() && Number(rain) >= 0 && Number(rain) <= 100) {
+      conditions.push(`${rain}% chance of rain`)
+    }
+    return `${date} · ${conditions.filter(Boolean).join(', ') || 'Forecast unavailable for this date'}`
+  })
+  return [`*Forecast for ${location}*`, ...lines, 'Source: WeatherAPI.com'].join('\n')
+}
+
+export function formatWeatherAlerts(data: WeatherForecastResponse, requestedLocation: string, now = Date.now()) {
+  const location = data.location?.name || requestedLocation
+  const alerts = data.alerts?.alert
+  if (!Array.isArray(alerts)) return `WeatherAPI did not return alert coverage for ${location}.`
+  const current = alerts.filter(alert => !alert.expires || !(Date.parse(alert.expires) <= now))
+  if (!current.length) return `WeatherAPI reports no active weather alerts for ${location}.`
+  const headlines = current.map(alert => alert.headline?.trim() || alert.event?.trim()).filter(Boolean)
+  if (!headlines.length) return `WeatherAPI reports active alerts for ${location} but did not provide readable headlines.`
+  return [`*Weather alerts for ${location}*`, ...headlines.slice(0, 5), 'Source: WeatherAPI.com'].join('\n')
 }
 
 export function formatCurrentWeather(data: WeatherForecastResponse) {
