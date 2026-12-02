@@ -152,6 +152,7 @@ addressList = [{id: 'office', addressLine: 'Fixture 1', addressTag: 'Work'}, {id
 const readOnly = await say(readPrompt)
 assert.equal(readOnly.status, 'completed')
 assert.match(readOnly.text, /deliver.*Home[\s\S]*₹54[\s\S]*Nothing was added/)
+assert.match(readOnly.text, /\nPowered by Instamart\n/)
 assert.doesNotMatch(readOnly.text, /Reply \d|Fixture 2/)
 assert.deepEqual(calls.splice(0), ['get_addresses', 'search_products'])
 assert.equal(readOnly.mutated, false)
