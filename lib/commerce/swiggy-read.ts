@@ -129,6 +129,11 @@ export async function readDineoutSlots(client: Reader, restaurantId: string, dat
     console.warn('DINEOUT_NO_SLOTS_MESSAGE:', JSON.stringify({message: String((raw?.message ?? raw?.data?.message) || '').slice(0, 160)}))
     return []
   }
+  // Swiggy can report "Found 301 available slot(s)" while the times themselves arrive only as prose that this reader
+  // cannot yet parse. Say that truthfully instead of failing or claiming there are none.
+  const summary = [raw, raw?.data].find((body: any) => body && !('slots' in body) && typeof body.message === 'string' && String(body.restaurantId ?? '') === restaurantId)
+  const reported = summary ? Number(/\bfound\s+(\d{1,5})\s+available\s+slot/i.exec(summary.message)?.[1]) : NaN
+  if (Number.isInteger(reported) && reported > 0) throw Object.assign(new Error('commerce_slots_unlisted'), {reported})
   const data = Array.isArray(raw?.slots) ? raw : raw?.data
   if (!Array.isArray(data?.slots) || (data.restaurantId !== undefined && data.restaurantId !== null && String(data.restaurantId) !== restaurantId)) {
     console.warn('DINEOUT_SLOTS_SHAPE:', JSON.stringify({top: Object.keys(raw || {}).sort().slice(0, 12), inner: Object.keys(raw?.data || {}).sort().slice(0, 12), idType: typeof (data?.restaurantId ?? raw?.restaurantId)}))
