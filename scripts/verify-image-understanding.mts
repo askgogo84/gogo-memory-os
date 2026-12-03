@@ -1,6 +1,7 @@
 // 5 Nov live (owner, beside Instinct): image and PDF replies say what the thing means, not a transcript.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { mock } from 'node:test'
 process.env.NEXT_PUBLIC_SUPABASE_URL ||= 'https://fixture.supabase.co'
 process.env.SUPABASE_SERVICE_ROLE_KEY ||= 'fixture'
 process.env.OPENAI_API_KEY ||= 'test'
@@ -105,8 +106,14 @@ assert.ok(wa2.indexOf("m.takeImageOffer(String(resolvedUser.telegramId), text)")
 assert.equal((wa2.match(/m\.saveImageOffer\(String\(resolvedUser\.telegramId\), explained\.offer\)/g) || []).length, 2)
 assert.match(wa2, /m\.saveImageOffer\(String\(resolvedUser\.telegramId\), explainedPdf\.offer\)/)
 const rp = await import('../lib/bot/handlers/reminders')
-const parsed = rp.parseReminderIntent(offer.instruction.replace('use the voucher', 'use the ₹1,000 Babyhug voucher before it expires on 6 Dec'))
-assert.equal(parsed.kind, 'one_time'); assert.equal((parsed as any).remindAtIso, '2026-12-03T04:30:00.000Z', 'the reminder parser sets 3 Dec 10:00 IST, not the expiry date')
+mock.timers.enable({ apis: ['Date'], now: new Date(`${today}T04:00:00Z`) })
+try {
+  const parsed = rp.parseReminderIntent(offer.instruction.replace('use the voucher', 'use the ₹1,000 Babyhug voucher before it expires on 6 Dec'))
+  assert.equal(parsed?.kind, 'one_time')
+  assert.equal(parsed?.remindAtIso, '2026-12-03T04:30:00.000Z', 'the reminder parser sets 3 Dec 10:00 IST, not the expiry date')
+} finally {
+  mock.timers.reset()
+}
 console.log('✓ the reply ends with one concrete offer; "yes" runs it as a real reminder or calendar instruction, once, owner-scoped')
 
 // 7. Places: a pincode beside the area (from the brain's rewrite) no longer breaks the search.
@@ -159,7 +166,9 @@ console.log('Image understanding checks passed')
   // Same day: anything time- or schedule-like in the words gives no offer.
   for (const bad of ['the meeting at Bullforce at 6.30pm', 'the meeting at 630pm', 'the 1830pm show', 'the meeting at midday', 'dinner at 8 pm', 'the 6 p.m. call', 'the standup daily', 'the call from yesterday', 'the meeting 10 minutes before lunch', "the 6 o'clock call", 'the 18h30 call', 'half past six tea']) assert.equal(r.buildImageOffer({ kind: 'calendar', date: todayIso, time: '20:00', what: bad }, todayIso, at(9, 0)), null, `same-day: no offer for ${bad}`)
   // The real guard: a reminder offer is kept only if the real parser saves exactly the offered time, once.
-  { const ok1 = r.buildImageOffer({ kind: 'reminder', date: '2026-12-12', what: 'pay the ₹1,499.00 electricity bill' }, todayIso)!
+  mock.timers.enable({ apis: ['Date'], now: new Date(`${todayIso}T04:00:00Z`) })
+  try {
+    const ok1 = r.buildImageOffer({ kind: 'reminder', date: '2026-12-12', what: 'pay the ₹1,499.00 electricity bill' }, todayIso)!
     assert.equal(ok1.at, '2026-12-09T04:30:00.000Z', 'the offered time: 3 days before, 10 am IST')
     assert.equal(await r.reminderOfferParses(ok1), true, 'a plain bill reminder parses to exactly that time')
     const drifted = r.buildImageOffer({ kind: 'reminder', date: '2026-12-12', what: 'pay the standup fees daily' }, todayIso)!
@@ -167,7 +176,10 @@ console.log('Image understanding checks passed')
     assert.equal(await r.reminderOfferParses({ question: 'q', instruction: 'remind me on 9 December 2026 at 10am to go at 630pm', at: '2026-12-09T04:30:00.000Z' }), true, 'the instruction\'s own time wins on a date line (parser order)')
     assert.equal(await r.reminderOfferParses({ question: 'q', instruction: 'nonsense', at: 'x' }), false, 'an unparseable instruction drops the offer')
     const src2 = (await import('node:fs')).readFileSync(new URL('../lib/services/image-note-reader.ts', import.meta.url), 'utf8')
-    assert.ok(/if \(offer\?\.at && !\(await reminderOfferParses\(offer\)\)\) offer = null/.test(src2), 'the parse check runs before an offer is shown') }
+    assert.ok(/if \(offer\?\.at && !\(await reminderOfferParses\(offer\)\)\) offer = null/.test(src2), 'the parse check runs before an offer is shown')
+  } finally {
+    mock.timers.reset()
+  }
   // End to end: the yes text parses to event minus 15 minutes (IST), frozen clock.
   { const rem = await import('../lib/bot/handlers/reminders.ts')
     const o = r.buildImageOffer({ kind: 'calendar', date: todayIso, time: '18:30', what: 'The meeting at Bullforce Private Limited' }, todayIso, at(16, 35))!
