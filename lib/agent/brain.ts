@@ -13,6 +13,7 @@ import { classifyDiagnosticAsk, diagnosticRewriteCore, type DiagnosticCheck } fr
 import { isConnectMailAsk } from '../email/connect-phrases'
 import { tripAsk } from '@/lib/agent/trip-plan'
 import { personAsk } from '@/lib/agent/people'
+import { redactForgottenTurns } from './forgotten-turns'
 import { ORDER_LIST_RE } from './order-tracking'
 import { PAYMENT_GATE } from './payment-confirmation'
 import Anthropic from '@anthropic-ai/sdk'
@@ -257,8 +258,9 @@ export async function loadBrainContext(p: { telegramId: number; text: string; na
     // 29 Oct: connected memory. Flights, stays and cabs that share a city and dates are one trip.
     withTimeout(import('../memory/life-graph').then(m => m.tripContextLines(p.telegramId, now, timezone)), 2000),
   ])
-  const turns = (convo as any[]).filter(r => r.role === 'user' || r.role === 'assistant').reverse()
-    .map(r => ({ role: r.role, content: clean(r.content, 900), createdAt: r.created_at || null })) as BrainTurn[]
+  // A fact the user asked to forget is removed from the turns too, or the model simply reads it back from history.
+  const turns = redactForgottenTurns((convo as any[]).filter(r => r.role === 'user' || r.role === 'assistant').reverse()
+    .map(r => ({ role: r.role, content: clean(r.content, 900), createdAt: r.created_at || null })) as BrainTurn[])
   const line = (i: any) => [clean(i.title, 160), i.detail ? clean(i.detail, 60) : '', i.at ? clean(i.at, 50) : ''].filter(Boolean).join(' · ')
   const sections: Record<string, string[]> = ctx ? {
     'Open tasks': ctx.openTasks.map(line), 'Pending approvals': ctx.pendingApprovals.map(line), 'Active watches': ctx.watches.map(line),
