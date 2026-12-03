@@ -7,7 +7,7 @@ export class CommerceMcpError extends Error {
 
 // Read tools stay separate from the explicit, durable Instamart cart executor.
 // No order, payment or general-purpose write method is exposed.
-export type CommerceServer = 'food' | 'grocery' | 'dineout'
+export type CommerceServer = 'food' | 'grocery' | 'dineout' | 'scenes'
 const READ_TOOLS: Record<CommerceProvider, Partial<Record<CommerceServer, readonly string[]>>> = {
   swiggy: {
     food: ['get_addresses', 'search_restaurants', 'search_menu', 'get_restaurant_menu', 'get_food_cart'],
@@ -15,6 +15,8 @@ const READ_TOOLS: Record<CommerceProvider, Partial<Record<CommerceServer, readon
     // Dineout reads only. book_table, create_cart and payment tools are deliberately absent: a booking needs its own
     // durable, explicitly approved executor (like instamart-cart) before any write exists.
     dineout: ['search_restaurants_dineout', 'get_restaurant_details', 'get_available_slots', 'get_booking_status'],
+    // Scenes (events) reads only. create_event_cart, place_event_order, confirm_order and payment tools are absent.
+    scenes: ['discover_events', 'get_events_collection', 'search_events', 'get_event_details', 'list_event_shows'],
   },
   zepto: {}, // Populate only after the authenticated provider catalogue/schema is verified.
 }

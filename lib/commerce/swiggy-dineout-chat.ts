@@ -26,6 +26,33 @@ function result(text: string, status: DineoutResult['status'] = 'completed'): Di
   return {text, status, handledBy: 'swiggy-dineout-chat', capability: 'commerce', risk: 'low', mutated: false}
 }
 
+// Resolves a named neighbourhood and city to a search centre. Shared by Dineout and Scenes.
+export async function locateSwiggyArea(area: string, lookups: string[], search: typeof searchPlaces) {
+  const areas = area.split(',').map(normalized).filter(Boolean)
+  // A city may be written either way ("Bengaluru" in the ask, "Bangalore" in the place record); the neighbourhood
+  // itself must still appear literally. 3 Dec: the documented example area failed on production.
+  const accepted = areas.map(area => {
+    const place = resolveIndiaPlace(area)
+    // Only a part that is the city itself gains aliases; a neighbourhood's resolver aliases also list its city.
+    return place.city && place.querySuffix === place.city + ' India' ? place.aliases.map(normalized) : [area]
+  })
+  // A bare neighbourhood is not a business listing, so the places provider can return nothing for it
+  // (3 Dec production: zero places for the documented example). A venue inside the named area gives the
+  // same search centre, so fall back to listings there; every candidate must still name each area part.
+  const inArea = (place: {title: string; address: string; lat?: number; lng?: number}) => {
+    const location = ' ' + normalized(place.title + ' ' + place.address) + ' '
+    return place.lat !== undefined && place.lng !== undefined && accepted.every(names => names.some(name => location.includes(' ' + name + ' ')))
+  }
+  let places: Awaited<ReturnType<typeof searchPlaces>> = []
+  let point: (typeof places)[number] | undefined
+  for (const lookup of lookups) {
+    places = await search(lookup)
+    point = places.find(inArea)
+    if (point) break
+  }
+  return {point, places, parts: areas.length}
+}
+
 export async function trySwiggyDineoutChat(input: {telegramId: string | number; text: string}, deps: {
   enabled?: () => boolean
   connection?: (owner: string) => Promise<{accessToken: string} | null>
@@ -43,33 +70,17 @@ export async function trySwiggyDineoutChat(input: {telegramId: string | number; 
   if (!token) return result('Connect Swiggy before searching Dineout: ' + connectLink, 'blocked')
 
   try {
-    const areas = ask.area.split(',').map(normalized).filter(Boolean)
-    // A city may be written either way ("Bengaluru" in the ask, "Bangalore" in the place record); the neighbourhood
-    // itself must still appear literally. 3 Dec: the documented example area failed on production.
-    const accepted = areas.map(area => {
-      const place = resolveIndiaPlace(area)
-      // Only a part that is the city itself gains aliases; a neighbourhood's resolver aliases also list its city.
-      return place.city && place.querySuffix === place.city + ' India' ? place.aliases.map(normalized) : [area]
-    })
-    // A bare neighbourhood is not a business listing, so the places provider can return nothing for it
-    // (3 Dec production: zero places for the documented example). A venue inside the named area gives the
-    // same search centre, so fall back to listings there; every candidate must still name each area part.
-    const inArea = (place: {title: string; address: string; lat?: number; lng?: number}) => {
-      const location = ' ' + normalized(place.title + ' ' + place.address) + ' '
-      return place.lat !== undefined && place.lng !== undefined && accepted.every(names => names.some(name => location.includes(' ' + name + ' ')))
-    }
-    let places: Awaited<ReturnType<typeof searchPlaces>> = []
-    let point: (typeof places)[number] | undefined
-    for (const lookup of [ask.area + ', India', (ask.date ? 'restaurants' : ask.query) + ' in ' + ask.area, 'restaurants in ' + ask.area]) {
-      places = await (deps.places ?? searchPlaces)(lookup)
-      point = places.find(inArea)
-      if (point) break
-    }
+    const {point, places, parts} = await locateSwiggyArea(ask.area, [ask.area + ', India', (ask.date ? 'restaurants' : ask.query) + ' in ' + ask.area, 'restaurants in ' + ask.area], deps.places ?? searchPlaces)
     // Counts only, never place text, so a provider shape change is diagnosable.
-    if (!point) console.warn('DINEOUT_AREA_UNVERIFIED:', JSON.stringify({places: places.length, withPoint: places.filter(place => place.lat !== undefined && place.lng !== undefined).length, parts: areas.length}))
+    if (!point) console.warn('DINEOUT_AREA_UNVERIFIED:', JSON.stringify({places: places.length, withPoint: places.filter(place => place.lat !== undefined && place.lng !== undefined).length, parts}))
     if (!point || point.lat === undefined || point.lng === undefined) return result('I could not verify that Dineout search area. Include the neighborhood and city, such as Indiranagar, Bengaluru.', 'blocked')
     const client = (deps.client ?? (key => new CommerceMcpClient('swiggy', 'dineout', key)))(token.accessToken)
-    const restaurants = await readDineoutRestaurants(client, ask.query, point.lat, point.lng)
+    const found = await readDineoutRestaurants(client, ask.query, point.lat, point.lng)
+    // 3 Dec WhatsApp replay: an Indiranagar search listed Sarjapur Road and Rajajinagar venues. When any result is in
+    // the named neighbourhood, show only those; otherwise keep the provider's list and say so.
+    const neighbourhood = normalized(ask.area.split(',')[0])
+    const local = found.filter(row => (' ' + normalized(row.locality) + ' ').includes(' ' + neighbourhood + ' '))
+    const restaurants = ask.date || !local.length ? found : local
     if (!restaurants.length) return result(withSwiggyAttribution('Dineout returned no matching restaurants near ' + ask.area + '.', 'dineout'))
     if (ask.date) {
       const matches = restaurants.filter(row => normalized(row.name) === normalized(ask.query))
@@ -84,7 +95,7 @@ export async function trySwiggyDineoutChat(input: {telegramId: string | number; 
     }
     const rows = restaurants.map(row => [row.name, row.locality, row.rating && 'Rating ' + row.rating, row.costForTwo].filter(Boolean).join(' · '))
     return result(withSwiggyAttribution(
-      'Dineout restaurants near ' + ask.area + '\n' + rows.join('\n') + '\n\nFor live slots, ask: ' + slotExample.replace('<restaurant>', restaurants[0].name).replace('Indiranagar, Bengaluru', ask.area) + '.\nReserve in Swiggy: ' + dineoutUrl,
+      'Dineout restaurants ' + (local.length ? 'in ' : 'near ') + ask.area + (local.length ? '' : ' (none listed in ' + ask.area.split(',')[0].trim() + ' itself)') + '\n' + rows.join('\n') + '\n\nFor live slots, ask: ' + slotExample.replace('<restaurant>', restaurants[0].name).replace('Indiranagar, Bengaluru', ask.area) + '.\nReserve in Swiggy: ' + dineoutUrl,
       'dineout',
     ))
   } catch (error) {

@@ -480,7 +480,9 @@ async function handleChatPost(req: NextRequest) {
     }
     const dineout = text === originalUserText && /\bdineout\b/i.test(text)
       ? await import('@/lib/commerce/swiggy-dineout-chat').then(module => module.trySwiggyDineoutChat({telegramId: actor.legacyTelegramId, text}))
-      : null
+      : text === originalUserText && /\bscenes\b/i.test(text)
+        ? await import('@/lib/commerce/swiggy-scenes-chat').then(module => module.trySwiggyScenesChat({telegramId: actor.legacyTelegramId, text}))
+        : null
     if (dineout) {
       await saveConversation(user.telegram_id,text,dineout.text)
       return NextResponse.json(dineout)

@@ -50,6 +50,9 @@ export async function readInstamartProducts(client: Reader, addressId: string, q
       if (!id || !skuId || !productId || !name || !variant || row.isInStockAndAvailable !== true || choices.some(choice => choice.id === id && choice.skuId === skuId)) continue
       // Listed price only when the provider states the currency ("₹54"); bare numbers stay unknown.
       const pricePaise = [row.price?.offerPrice, row.offerPrice, row.price?.mrp].map(explicitInrPaise).find(value => value !== null) ?? null
+      // Swiggy documents price.mrp/offerPrice as bare numbers with no unit. Record the shape of the first one so the unit
+      // can be confirmed against a known shelf price before any amount is shown (catalogue prices are not personal data).
+      if (!choices.length && row.price && typeof row.price === 'object') console.warn('INSTAMART_PRICE_SHAPE:', JSON.stringify({offerPrice: typeof row.price.offerPrice === 'number' ? row.price.offerPrice : typeof row.price.offerPrice, mrp: typeof row.price.mrp === 'number' ? row.price.mrp : typeof row.price.mrp, unitLevelPrice: typeof row.price.unitLevelPrice === 'string' ? row.price.unitLevelPrice.slice(0, 30) : null}))
       choices.push({id, skuId, productId, name, variant, maxQuantity: Number.isSafeInteger(row.maxQuantity) && row.maxQuantity > 0 ? row.maxQuantity : null, pricePaise})
     }
   }

@@ -1201,7 +1201,10 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
     }
     const dineout = !forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && text === originalText && /\bdineout\b/i.test(text)
       ? await import('@/lib/commerce/swiggy-dineout-chat').then(module => module.trySwiggyDineoutChat({telegramId: resolvedUser.telegramId, text}))
-      : null
+      // Swiggy Scenes (events) is a read-only lookup with the same shape of reply.
+      : !forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && text === originalText && /\bscenes\b/i.test(text)
+        ? await import('@/lib/commerce/swiggy-scenes-chat').then(module => module.trySwiggyScenesChat({telegramId: resolvedUser.telegramId, text}))
+        : null
     if (dineout) {
       await saveConversation(resolvedUser.telegramId, 'user', text)
       await saveConversation(resolvedUser.telegramId, 'assistant', dineout.text)
