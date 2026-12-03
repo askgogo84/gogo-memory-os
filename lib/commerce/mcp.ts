@@ -131,6 +131,8 @@ export class CommerceMcpClient {
       // The head of a non-JSON text part is recorded so its layout can be parsed: it is the provider's listing for a
       // venue or catalogue read (times, names), fetched by read-only tools only.
       console.warn('MCP_EXPECTED_FIELD_MISSING:', JSON.stringify({tool: name, key: expect.key, textHead: !parsed && typeof text === 'string' ? text.slice(0, 600) : undefined, textChars: typeof text === 'string' ? text.length : 0, textJson: Boolean(parsed), textKeys: parsed && typeof parsed === 'object' ? Object.keys(parsed).sort().slice(0, 12) : [], parts: Array.isArray(result.content) ? result.content.map((part: any) => String(part?.type)).slice(0, 6) : []}))
+      // The provider's own listing is handed to the caller, which knows the tool's layout and reads only what it asked for.
+      if (!parsed && typeof text === 'string' && text.trim()) return {...structured, providerText: text.slice(0, 20_000)}
     }
     const hasStructuredData = structured && typeof structured === 'object' &&
       !Array.isArray(structured) && Object.keys(structured).length > 0

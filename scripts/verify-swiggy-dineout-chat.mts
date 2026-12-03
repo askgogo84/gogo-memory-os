@@ -65,7 +65,27 @@ assert.deepEqual(calls, ['search_restaurants_dineout', 'search_restaurants_dineo
   assert.deepEqual(await readDineoutSlots(reader({restaurantId: 'r1', date: '2026-12-05', latitude: 12.9, longitude: 77.6, message: 'No slots available'}), 'r1', '2026-12-05', 12.9, 77.6), [])
   // Production: a summary that reports slots but carries none must never be shown as an empty day.
   await assert.rejects(readDineoutSlots(reader({restaurantId: 'r1', date: '2026-12-06', message: 'Found 301 available slot(s) for 2026-12-06'}), 'r1', '2026-12-06', 12.9, 77.6), (error: any) => error.message === 'commerce_slots_unlisted' && error.reported === 301)
+  // 4 Dec production: the times arrive as one prose line per day; only the asked day's line is read.
+  const listing = 'Found 252 slot(s) across 7 day(s). Availability per date:\n  2026-12-05: Lunch (12:00 PM–03:45 PM, 16 slots); Dinner (06:00 PM–10:45 PM, 20 slots)\n  2026-12-06: Dinner (06:00 PM–10:45 PM, 1 slot)'
+  const summary = {restaurantId: 'r1', date: '2026-12-05', message: 'Found 252 available slot(s)', providerText: listing}
+  await assert.rejects(readDineoutSlots(reader(summary), 'r1', '2026-12-05', 12.9, 77.6), (error: any) => error.message === 'commerce_slots_unlisted'
+    && JSON.stringify(error.sessions) === JSON.stringify([{name: 'Lunch', from: '12:00 PM', to: '03:45 PM', count: 16}, {name: 'Dinner', from: '06:00 PM', to: '10:45 PM', count: 20}]))
+  await assert.rejects(readDineoutSlots(reader(summary), 'r1', '2026-12-06', 12.9, 77.6), (error: any) => error.sessions.length === 1 && error.sessions[0].count === 1)
+  // A day missing from a listing that names other days has nothing bookable.
+  assert.deepEqual(await readDineoutSlots(reader(summary), 'r1', '2026-12-09', 12.9, 77.6), [])
+  // No listing at all: still the truthful "could not read" path, with no sessions.
+  await assert.rejects(readDineoutSlots(reader({restaurantId: 'r1', message: 'Found 9 available slot(s)'}), 'r1', '2026-12-05', 12.9, 77.6), (error: any) => error.sessions.length === 0 && error.reported === 9)
   { let seen: any; await readDineoutSlots({readTool: async (_t: string, _a: any, expect: any) => { seen = expect; return {restaurantId: 'r1', slots: [slot]} }} as any, 'r1', '2026-12-05', 12.9, 77.6); assert.deepEqual(seen, {key: 'slots'}, 'the reader names the field it needs') }
   await assert.rejects(readDineoutSlots(reader({restaurantId: 'other', date: '2026-12-05', message: 'No slots available'}), 'r1', '2026-12-05', 12.9, 77.6), /commerce_slots_invalid/)
+}
+{ // Ordinary wording for a slot check. Thursday 3 Dec 2026, 23:50 IST: "tomorrow" is the 4th in India.
+  const { parseNaturalDineoutSlots } = await import('../lib/commerce/swiggy-dineout-chat')
+  const late = Date.parse('2026-12-03T18:20:00Z')
+  assert.deepEqual(parseNaturalDineoutSlots('Check Swiggy Dineout slots at Bologna Indiranagar for 2 people tomorrow at 8 pm', late), {query: 'Bologna', area: 'Indiranagar', date: '2026-12-04'})
+  assert.deepEqual(parseNaturalDineoutSlots('Is there a table at Bologna Italian Restaurant in Indiranagar, Bengaluru tonight on Dineout?', late), {query: 'Bologna Italian Restaurant', area: 'Indiranagar, Bengaluru', date: '2026-12-03'})
+  assert.deepEqual(parseNaturalDineoutSlots('book a table for 4 at Toit near Indiranagar on 2026-12-06 via swiggy dineout', late), {query: 'Toit', area: 'Indiranagar', date: '2026-12-06'})
+  assert.equal(parseNaturalDineoutSlots('Find Italian restaurants in Indiranagar, Bengaluru on Swiggy Dineout', late), null)
+  assert.equal(parseNaturalDineoutSlots('dineout slots at Bologna', late), null, 'an area is still required')
+  assert.equal(parseNaturalDineoutSlots('book a table at Toit Indiranagar tomorrow', late), null, 'Dineout must be named')
 }
 console.log('Dineout chat fixtures passed')

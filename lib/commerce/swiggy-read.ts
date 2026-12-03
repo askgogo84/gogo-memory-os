@@ -133,7 +133,18 @@ export async function readDineoutSlots(client: Reader, restaurantId: string, dat
   // cannot yet parse. Say that truthfully instead of failing or claiming there are none.
   const summary = [raw, raw?.data].find((body: any) => body && !('slots' in body) && typeof body.message === 'string' && String(body.restaurantId ?? '') === restaurantId)
   const reported = summary ? Number(/\bfound\s+(\d{1,5})\s+available\s+slot/i.exec(summary.message)?.[1]) : NaN
-  if (Number.isInteger(reported) && reported > 0) throw Object.assign(new Error('commerce_slots_unlisted'), {reported})
+  if (Number.isInteger(reported) && reported > 0) {
+    // 4 Dec production: the times arrive as prose, one line per day for the coming week:
+    //   "2026-12-05: Lunch (12:00 PM–03:45 PM, 16 slots); Dinner (06:00 PM–10:45 PM, 20 slots)"
+    // The count Swiggy reports covers all of those days, so only the asked day's line is used.
+    const listing = [raw?.providerText, raw?.data?.providerText].find((value: unknown): value is string => typeof value === 'string') || ''
+    const days = [...listing.matchAll(/^\s*(\d{4}-\d{2}-\d{2}):\s*(.+)$/gm)]
+    const day = days.find(row => row[1] === dateIso)
+    const sessions = day ? [...day[2].matchAll(/([\p{L}][\p{L} ]{1,24}?)\s*\(\s*(\d{1,2}:\d{2}\s*[AP]M)\s*[–-]\s*(\d{1,2}:\d{2}\s*[AP]M)\s*,\s*(\d{1,4})\s+slots?\s*\)/giu)]
+      .map(row => ({name: row[1].trim(), from: row[2].replace(/\s+/g, ' '), to: row[3].replace(/\s+/g, ' '), count: Number(row[4])})).filter(row => row.count > 0).slice(0, 6) : []
+    if (days.length && !day) return []
+    throw Object.assign(new Error('commerce_slots_unlisted'), {reported, sessions, days: days.length})
+  }
   const data = Array.isArray(raw?.slots) ? raw : raw?.data
   if (!Array.isArray(data?.slots) || (data.restaurantId !== undefined && data.restaurantId !== null && String(data.restaurantId) !== restaurantId)) {
     console.warn('DINEOUT_SLOTS_SHAPE:', JSON.stringify({top: Object.keys(raw || {}).sort().slice(0, 12), inner: Object.keys(raw?.data || {}).sort().slice(0, 12), idType: typeof (data?.restaurantId ?? raw?.restaurantId)}))
