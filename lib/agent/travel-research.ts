@@ -171,6 +171,31 @@ function explicitDateFromText(text:string,now:Date) {
   const numeric = text.match(/\b(\d{1,2})[\/-](\d{1,2})[\/-](20\d{2})\b/)
   return numeric ? valid(Number(numeric[3]),Number(numeric[2])-1,Number(numeric[1])) : null
 }
+export function creditIQHotelQuery(text: string, now = new Date(), timezone = 'Asia/Kolkata') {
+  const today = localTravelDate(now, timezone)
+  const context = buildTravelResearchContext(text, now, timezone)
+  if (context.kind !== 'hotel') return null
+
+  const location = routeText(text).match(/\bhotels?(?:\s+options?)?\s+(?:in|near)\s+([\p{L}][\p{L} .,'-]*?)(?=\s+(?:from|for|on|between|next|this|today|tomorrow|under|below|with)\b|\s+\d|[.!?;]|$)/iu)?.[1].trim().replace(/,$/, '')
+  const destination = placeFrom(location)?.label ?? context.destination?.label
+  if (!destination) return null
+
+  // The last date of an explicit stay is checkout. Relative search windows
+  // (such as "next week") still include their final date.
+  const compact = text.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s*(?:to|[-–—])\s*(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]+(?:\s+20\d{2})?)\b/i)
+  const dated = text.match(/\b(\d{1,2}(?:st|nd|rd|th)?\s+[a-z]+(?:\s+20\d{2})?|20\d{2}-\d{2}-\d{2})\s*(?:to|and|[–—]|\s-\s)\s*(\d{1,2}(?:st|nd|rd|th)?\s+[a-z]+(?:\s+20\d{2})?|20\d{2}-\d{2}-\d{2})\b/i)
+  const range = compact ? [`${compact[1]} ${compact[3]}`, `${compact[2]} ${compact[3]}`] : dated?.slice(1)
+  const year = range?.join(' ').match(/\b20\d{2}\b/)?.[0]
+  const parseRangeDate = (value: string) => explicitDateFromText(year && !/\b20\d{2}\b/.test(value) ? `${value} ${year}` : value, today)
+  const checkin = range ? parseRangeDate(range[0]) : context.startDate
+  if (!checkin || checkin < isoDay(today)) return null
+  const checkout = range
+    ? parseRangeDate(range[1])
+    : isoDay(new Date(Date.parse(`${context.endDate ?? checkin}T00:00:00Z`) + 86400000))
+  if (!checkout || checkout <= checkin) return null
+  return { destination, checkin, checkout, adults: travellersFrom(text).adults ?? 1 }
+}
+
 // "next Friday", "this Friday", "on Friday", "Friday": the next such day after today (same rule as the
 // calendar's weekdayDateParts). 20 Oct live: "flights from Bangalore to Delhi next Friday" asked for the date.
 const WEEKDAY_NAMES=['sunday','monday','tuesday','wednesday','thursday','friday','saturday']

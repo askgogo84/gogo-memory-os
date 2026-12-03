@@ -1,6 +1,6 @@
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { searchCreditIQLiveHotels } from '@/lib/integrations/creditiq-travel'
-import { buildTravelResearchContext, isPublicTravelResearchRequest } from './travel-research'
+import { buildTravelResearchContext, creditIQHotelQuery, isPublicTravelResearchRequest } from './travel-research'
 import type { AgentActor } from './actor'
 import type { AgentSurface } from './orchestrator'
 
@@ -8,17 +8,11 @@ function clean(value: unknown, max = 1200) {
   return String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max)
 }
 
-function addDays(iso: string, days: number) {
-  const d = new Date(`${iso}T00:00:00Z`)
-  d.setUTCDate(d.getUTCDate() + days)
-  return d.toISOString().slice(0, 10)
-}
-
 function priceLabel(hotel: any) {
   const raw = hotel?.cashAmount ?? hotel?.price?.amount ?? hotel?.price ?? hotel?.totalPrice ?? hotel?.amount ?? null
   const n = Number(raw)
   const currency = String(hotel?.price?.currency || hotel?.currency || 'INR').toUpperCase()
-  if (!Number.isFinite(n)) return 'price available on provider'
+  if (!Number.isFinite(n) || n <= 0) return 'rate not verified'
   if (currency === 'INR') return `₹${Math.round(n).toLocaleString('en-IN')}`
   return `${currency} ${Math.round(n).toLocaleString('en-IN')}`
 }
@@ -47,16 +41,16 @@ function redemptionLabel(hotel: any) {
 
 export async function tryRunCreditIQHotelResearch(params: { actor: AgentActor; surface: AgentSurface; text: string }) {
   if (!isPublicTravelResearchRequest(params.text) || !/\bhotels?\b/i.test(params.text)) return null
-  const context = buildTravelResearchContext(params.text)
-  if (context.kind !== 'hotel' || !context.destination || !context.startDate) return null
+  const query = creditIQHotelQuery(params.text)
+  if (!query) return null
 
-  const checkin = context.startDate
-  const checkout = context.endDate && context.endDate > checkin ? addDays(context.endDate, 1) : addDays(checkin, 1)
+  const { destination, checkin, checkout, adults } = query
+  const context = { ...buildTravelResearchContext(params.text), checkin, checkout, adults }
   const live = await searchCreditIQLiveHotels({
-    destination: context.destination.label,
+    destination,
     checkin,
     checkout,
-    adults: 1,
+    adults,
     rooms: 1,
     userLinkId: params.actor.creditiqUserId || null,
   })
@@ -71,7 +65,7 @@ export async function tryRunCreditIQHotelResearch(params: { actor: AgentActor; s
   const pointsAware = live.identity?.pointsAware === true
   const { data: run, error: runError } = await supabaseAdmin.from('agent_runs').insert({
     telegram_id:String(tg), type:'travel_research', capability:'travel', status:'completed',
-    title:`Live hotels · ${context.destination.label}`,
+    title:`Live hotels · ${destination}`,
     summary:`CreditIQ returned ${top.length} live hotel options${pointsAware ? ' with linked rewards context' : ''}.`, progress:100,
     why:'CreditIQ supplied provider-returned live hotel inventory and card-exact redemption context where available.', source:params.surface,
     metadata_json:{ plan_type:'creditiq_hotel_research', input_text:clean(params.text,1800), context, provider:live.source, pointsAware },
@@ -84,7 +78,7 @@ export async function tryRunCreditIQHotelResearch(params: { actor: AgentActor; s
   const { error: stepError } = await supabaseAdmin.from('agent_steps').insert({
     telegram_id:String(tg), run_id:runId, ordinal:1, tool_name:'travel',
     title:'Search CreditIQ live hotel + rewards inventory', status:'completed',
-    input_json:{ destination:context.destination.label, checkin, checkout, linkedCreditIQ:Boolean(params.actor.creditiqUserId) },
+    input_json:{ destination, checkin, checkout, adults, linkedCreditIQ:Boolean(params.actor.creditiqUserId) },
     output_json:output, started_at:now, completed_at:now,
   })
   if (stepError) throw new Error(`creditiq_hotel_step_create_failed:${stepError.message}`)
@@ -95,7 +89,7 @@ export async function tryRunCreditIQHotelResearch(params: { actor: AgentActor; s
       ? 'Rewards: CreditIQ is linked, but wallet balances were unavailable for this search'
       : 'Rewards: CreditIQ account not linked · cash and sourced public redemption paths only'
 
-  const text = `CreditIQ live hotels · ${context.destination.label} · ${checkin} to ${checkout}\nProvider: ${live.source} · fetched ${live.fetchedAt}\n${rewardsLine}\n\n${top.map((hotel:any,index:number) => {
+  const text = `CreditIQ live hotels · ${destination} · ${checkin} to ${checkout}\nProvider: ${live.source} · fetched ${live.fetchedAt}\n${rewardsLine}\n\n${top.map((hotel:any,index:number) => {
     const link = hotelLink(hotel)
     const rating = hotel?.rating ?? hotel?.reviewScore ?? hotel?.score
     const bits = [priceLabel(hotel), rating ? `rating ${rating}` : '', clean(hotel?.area || hotel?.address || hotel?.location || '', 180)].filter(Boolean)
