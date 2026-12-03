@@ -20,7 +20,7 @@ function norm(value:unknown){return clean(value,300).toLowerCase().replace(/[^a-
 // 20 Oct live: "Draft an email to Nithin saying I will be 15 minutes late to the 4pm meeting" reached the meeting
 // slot finder ("no free slot matched"). Writing a NEW email with dictated content is a Gmail draft: it is shown
 // for review, nothing is sent, and "send it" goes through the same approval as a reply.
-const COMPOSE_RE=/^(?:please\s+|pls\s+|can\s+you\s+|could\s+you\s+)?(?:draft|write|compose|prepare)\s+(?:me\s+)?(?:an?\s+)?(?:new\s+|quick\s+|short\s+)?(?:e-?mail|mail)\s+to\s+(.+?)\s+(?:saying|that\s+says|to\s+say|telling\s+(?:him|her|them)|letting\s+(?:him|her|them)\s+know|:)\s*(.+)$/i
+const COMPOSE_RE=/^(?:please\s+|pls\s+|can\s+you\s+|could\s+you\s+)?(?:draft|write|compose|prepare)\s+(?:me\s+)?(?:an?\s+)?(?:new\s+|quick\s+|short\s+|test\s+)?(?:e-?mail|mail)\s+to\s+(.+?)\s+(?:saying|that\s+says|to\s+say|telling\s+(?:him|her|them)|letting\s+(?:him|her|them)\s+know|:)\s*(.+)$/i
 // 23 Oct acceptance run: "Email nithin@… saying …" got "I can't send emails from this chat" although Gmail send is
 // enabled. "Email/mail X saying…", "send (an) email to X saying…" and "send X an email saying…" are the same
 // request: they make the same draft for review; sending still needs the explicit approval.
@@ -35,7 +35,9 @@ export function parseGmailComposeCommand(text:string){
   const m=raw.match(COMPOSE_RE)||SEND_COMPOSE_RE.map(re=>raw.match(re)).find(Boolean)||null
   if(!m)return null
   const target=clean(m[1],120).replace(/[,.]+$/,'')
-  const said=String(m[2]||'').trim().replace(/^that\s+/i,'').replace(/^["“'‘](.*)["”'’]\.?$/s,'$1').trim().slice(0,6000)
+  const said=String(m[2]||'').trim()
+    .replace(/([.!?])\s+(?:please\s+)?(?:do not|don['\u2019]t|never)\s+send(?:\s+(?:it|this|yet|anything))*[.!?]*$/i,'$1')
+    .replace(/^that\s+/i,'').replace(/^["“'‘](.*)["”'’]\.?$/s,'$1').trim().slice(0,6000)
   if(!target||!said||target.split(/\s+/).length>5)return null
   // "Email the report to Divya saying …" is about an attachment, not a recipient called "the report to Divya".
   if(/\b(?:to|the|this|that|my)\b/i.test(target)&&!target.includes('@'))return null

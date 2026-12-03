@@ -144,6 +144,7 @@ for (const text of ['4', '0', '12', '100', '560086', '1234', '482913', '₹1', '
   assert.equal(chat.parseInstamartPick(text), null, text)
 assert.equal(await say('what is on my calendar'), null)
 
+assert.equal(chat.parseInstamartLookup('Find whole milk on Swiggy Instamart. Show three options. Do not add anything to the cart.')?.subject, 'whole milk')
 const readPrompt = 'Find milk on Swiggy Instamart for my Home address. Show me the prices. Do not add anything to my cart.'
 for (const text of ['Find milk on Instamart and add it to my cart', 'Find milk on Instamart. Then pay.', 'Find milk on Instamart or Blinkit']) {
   assert.equal(chat.parseInstamartLookup(text), null, text)

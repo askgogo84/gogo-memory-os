@@ -468,12 +468,29 @@ async function handleChatPost(req: NextRequest) {
         return NextResponse.json({text:reply,handledBy:'explicit-gmail-search',readOnly:true,mutated:false})
       }
     }
+    if (text === originalUserText && /^(?:please\s+|pls\s+|can\s+you\s+|could\s+you\s+)?(?:draft|write|compose|prepare)\b[^\n]*?\b(?:e-?mail|mail)\b/i.test(text)) {
+      const gmail = await import('@/lib/agent/gmail-send').catch(() => null)
+      if (gmail?.parseGmailComposeCommand?.(text)) {
+        const draft = await gmail.tryRunGmailSendCommand({actor,text})
+        if (draft?.text) {
+          await saveConversation(user.telegram_id,text,draft.text)
+          return NextResponse.json(draft)
+        }
+      }
+    }
     const dineout = text === originalUserText && /\bdineout\b/i.test(text)
       ? await import('@/lib/commerce/swiggy-dineout-chat').then(module => module.trySwiggyDineoutChat({telegramId: actor.legacyTelegramId, text}))
       : null
     if (dineout) {
       await saveConversation(user.telegram_id,text,dineout.text)
       return NextResponse.json(dineout)
+    }
+    const instamartLookup = text === originalUserText && /\binstamart\b/i.test(text)
+      ? await import('@/lib/commerce/instamart-chat').then(module => module.tryInstamartLookup?.(actor.legacyTelegramId, text)).catch(() => null)
+      : null
+    if (instamartLookup) {
+      await saveConversation(user.telegram_id,text,instamartLookup.text)
+      return NextResponse.json(instamartLookup)
     }
     const readNamedSwiggyFood = async (request: string, explicitProvider = false) => {
       if (!/\bswiggy\b/i.test(request) || /\b(?:instamart|dineout)\b/i.test(request)) return null

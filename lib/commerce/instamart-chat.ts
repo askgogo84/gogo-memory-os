@@ -44,8 +44,8 @@ export function parseInstamartOrderRequest(text: string): string | null {
 
 export function parseInstamartLookup(text: string): {subject: string; home: boolean} | null {
   const value = text.trim()
-    .replace(/[.!?]\s+(?:do not|don't) (?:order or pay|add anything to (?:my|the) cart)[.!?]*$/i, '')
-    .replace(/[.!?]\s+show(?: me)? (?:the )?(?:options|prices)[.!?]*$/i, '')
+    .replace(/[.!?]\s+(?:do not|don't) (?:order or pay|add anything to (?:my|the|a|any) cart)[.!?]*$/i, '')
+    .replace(/[.!?]\s+show(?: me)? (?:(?:the|up to three|three|3) )?(?:options|prices)[.!?]*$/i, '')
   const match = /^(?:please\s+)?(?:find|show(?: me)?|look for|search for|check (?:the )?prices? (?:of|for))\s+(.{1,120}?)\s+(?:on|in|from)\s+(?:swiggy\s+)?instamart(?:\s+(?:for|at)\s+(?:my\s+)?(home)(?:\s+address)?)?[.!?]*$/i.exec(value)
   if (!match || /\b(?:add|buy|checkout|pay|compare|against)\b/i.test(match[1])) return null
   const subject = cleanSubject(match[1])
@@ -65,6 +65,11 @@ const result = (text: string, status: InstamartChatResult['status'], runId: stri
   ({text, handledBy: 'instamart-chat', status, runId, capability: 'commerce', risk: 'low', mutated})
 const connectLink = () => commerceOrigin() + '/dashboard/commerce'
 const rupees = (paise: number | null) => paise === null ? 'price shown in the Swiggy app' : '₹' + (paise % 100 ? (paise / 100).toFixed(2) : String(paise / 100))
+
+export async function tryInstamartLookup(owner: string | number, text: string): Promise<InstamartChatResult | null> {
+  const lookup = parseInstamartLookup(text)
+  return lookup ? lookupInstamartProducts(String(owner), lookup) : null
+}
 
 export async function tryInstamartChat(params: {telegramId: number | string; text: string; surface?: string}): Promise<InstamartChatResult | null> {
   const order = /^check instamart order ([a-z0-9_-]{1,64})$/i.exec(params.text.trim())
