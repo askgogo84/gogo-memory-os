@@ -121,7 +121,11 @@ export async function readDineoutSlots(client: Reader, restaurantId: string, dat
   // Second production run: Swiggy answers a day with nothing bookable as {restaurantId, date, message} with no
   // slots array at all. That is a valid "no slots" answer for this restaurant, not a malformed reply.
   const noSlots = (body: any) => body && !('slots' in body) && typeof body.message === 'string' && body.restaurantId !== undefined && String(body.restaurantId) === restaurantId
-  if (noSlots(raw) || noSlots(raw?.data)) return []
+  if (noSlots(raw) || noSlots(raw?.data)) {
+    // Swiggy's own wording says why (closed, fully booked, date out of range). It is provider text about a venue, not user data.
+    console.warn('DINEOUT_NO_SLOTS_MESSAGE:', JSON.stringify({message: String((raw?.message ?? raw?.data?.message) || '').slice(0, 160)}))
+    return []
+  }
   const data = Array.isArray(raw?.slots) ? raw : raw?.data
   if (!Array.isArray(data?.slots) || (data.restaurantId !== undefined && data.restaurantId !== null && String(data.restaurantId) !== restaurantId)) {
     console.warn('DINEOUT_SLOTS_SHAPE:', JSON.stringify({top: Object.keys(raw || {}).sort().slice(0, 12), inner: Object.keys(raw?.data || {}).sort().slice(0, 12), idType: typeof (data?.restaurantId ?? raw?.restaurantId)}))

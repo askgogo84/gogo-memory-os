@@ -46,10 +46,11 @@ assert.match(none!.text, /^Events near Indiranagar, Bengaluru[\s\S]*Example Stan
     seen.push(tool)
     if (tool === 'discover_events') return {events: home.events, collectionChips: []}
     assert.deepEqual(args, {query: 'jazz', latitude: 12.97, longitude: 77.64})
-    return {suggestions: [{eventId: 's1', eventName: 'Example Jazz Quartet', location: 'Example Club, Indiranagar'}, {eventName: 'no id'}]}
+    return {suggestions: [{eventId: 's1', eventName: 'Example Jazz Quartet', location: 'Indiranagar, Bangalore'}, {eventId: 's2', eventName: 'Example Jazz Night', location: 'Kodambakkam, Chennai'}, {eventName: 'no id'}]}
   }})})
   assert.deepEqual(seen, ['discover_events', 'search_events'])
-  assert.match(viaSearch!.text, /^Scenes matches for "jazz" near Indiranagar, Bengaluru\nPowered by Swiggy Scenes\nExample Jazz Quartet · Example Club, Indiranagar\n\n[\s\S]*Nothing was booked\.$/)
+  assert.match(viaSearch!.text, /^Scenes matches for "jazz" in Bengaluru\nPowered by Swiggy Scenes\nExample Jazz Quartet · Indiranagar, Bangalore\n\n[\s\S]*Nothing was booked\.$/)
+  assert.doesNotMatch(viaSearch!.text, /Chennai/, 'another city is never listed for a Bengaluru ask')
 }
 const all = await run('Find events in Indiranagar, Bengaluru on Swiggy Scenes')
 assert.doesNotMatch(all!.text, /Nothing matched/)

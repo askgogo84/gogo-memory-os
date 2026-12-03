@@ -41,6 +41,42 @@ type CalendarCreatePayload = {
   accountEmail?: string
 }
 
+// Shows the real length of the event. Inlined (not imported) because this file's test harnesses pin its imports.
+function eventDurationLabel(startIso?: string, endIso?: string): string {
+  const minutes = Math.round((Date.parse(String(endIso)) - Date.parse(String(startIso))) / 60000)
+  if (!Number.isFinite(minutes) || minutes <= 0) return '30 mins'
+  if (minutes < 60) return minutes + ' mins'
+  const hours = Math.floor(minutes / 60), rest = minutes % 60
+  return hours + (hours === 1 ? ' hr' : ' hrs') + (rest ? ' ' + rest + ' mins' : '')
+}
+
+// Minutes for a new event: "6:00 am to 6:15 am", "4 to 5 pm", "for 45 minutes", "for 2 hours". Same-day only,
+// 5 minutes to 12 hours; anything else keeps the 30-minute default. The end time must carry am/pm or a colon
+// so date ranges such as "18 to 20 December" never match.
+export function statedEventMinutes(text: string, start: { hour: number; minute: number }): number {
+  const lower = String(text || '').toLowerCase()
+  const length = lower.match(/\bfor\s+(\d{1,3}|an?|one|two|three|half an)\s*(minutes?|mins?|hours?|hrs?)\b/)
+  if (length) {
+    const count = ({a: 1, an: 1, one: 1, two: 2, three: 3} as Record<string, number>)[length[1]] ?? (length[1] === 'half an' ? 0.5 : Number(length[1]))
+    const minutes = Math.round(count * (/^h/.test(length[2]) ? 60 : 1))
+    if (minutes >= 5 && minutes <= 720) return minutes
+  }
+  const range = lower.match(/\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\s*(?:to|until|till|-|–|—)\s*(\d{1,2})(?::(\d{2}))?\s*(am|pm)?\b/)
+  if (range && (range[6] || range[5])) {
+    const startHour = Number(range[1]) % 12, startMinute = Number(range[2] || 0)
+    if (startHour === start.hour % 12 && startMinute === start.minute) {
+      let endHour = Number(range[4]), endMinute = Number(range[5] || 0)
+      if (endHour >= 1 && endHour <= 12 && endMinute < 60) {
+        endHour = endHour % 12 + (range[6] ? (range[6] === 'pm' ? 12 : 0) : start.hour >= 12 ? 12 : 0)
+        let minutes = endHour * 60 + endMinute - (start.hour * 60 + start.minute)
+        if (minutes <= 0 && !range[6]) minutes += 720
+        if (minutes >= 5 && minutes <= 720) return minutes
+      }
+    }
+  }
+  return 30
+}
+
 function istPartsNow() {
   const parts = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Kolkata',
@@ -460,7 +496,8 @@ export function parseCalendarCreate(text: string) {
 
   const endHourMinute = (() => {
     const endDate = istWallTimeToUtcDate(parts.year, parts.month, parts.day, time.hour, time.minute)
-    endDate.setMinutes(endDate.getMinutes() + 30)
+    // 3 Dec live test: "from 6:00 am to 6:15 am" created a 30-minute event. Honour a stated end time or length.
+    endDate.setMinutes(endDate.getMinutes() + statedEventMinutes(text, time))
 
     const endParts = new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Asia/Kolkata',
@@ -595,7 +632,7 @@ async function createEventFromPayload(
     `✅ *Calendar event added*\n\n` +
     `${payload.title}\n` +
     `${payload.displayTime}\n\n` +
-    `Duration: 30 mins` +
+    `Duration: ${eventDurationLabel(payload.startIso, payload.endIso)}` +
     (payload.accountEmail ? `\nCalendar: ${payload.accountEmail}` : '')
   )
 }

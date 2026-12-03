@@ -171,10 +171,19 @@ function calendarDisplay(iso:string){
   return new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',weekday:'short',day:'numeric',month:'short',hour:'numeric',minute:'2-digit',hour12:true}).format(new Date(iso))
 }
 
+// Shows the real length of the event. Inlined (not imported) because this file's test harnesses pin its imports.
+function eventDurationLabel(startIso?: string, endIso?: string): string {
+  const minutes = Math.round((Date.parse(String(endIso)) - Date.parse(String(startIso))) / 60000)
+  if (!Number.isFinite(minutes) || minutes <= 0) return '30 mins'
+  if (minutes < 60) return minutes + ' mins'
+  const hours = Math.floor(minutes / 60), rest = minutes % 60
+  return hours + (hours === 1 ? ' hr' : ' hrs') + (rest ? ' ' + rest + ' mins' : '')
+}
+
 function approvalReply(payload:CalendarApprovalPayload,conflict?:string){
   return (
     `📅 *Ready to add — approval required*\n\n`+
-    `${payload.title}\n${payload.displayTime}\nDuration: 30 mins\n`+
+    `${payload.title}\n${payload.displayTime}\nDuration: ${eventDurationLabel(payload.startIso,payload.endIso)}\n`+
     (payload.accountEmail?`Calendar: ${payload.accountEmail}\n`:'')+
     (conflict?`\n⚠️ Conflict: ${conflict}\n`:'')+
     `\nNothing has been added yet.\nReply *yes* to add it, or *cancel* to leave your calendar unchanged.`

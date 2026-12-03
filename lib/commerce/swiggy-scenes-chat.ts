@@ -6,6 +6,7 @@ import {CommerceMcpClient, CommerceMcpError} from './mcp'
 import {commerceEnabled, commerceOrigin} from './providers'
 import {withSwiggyAttribution} from './swiggy-attribution'
 import {locateSwiggyArea} from './swiggy-dineout-chat'
+import {resolveIndiaPlace} from '../agent/india-locality'
 
 type ScenesResult = {text: string; handledBy: 'swiggy-scenes-chat'; status: 'completed' | 'blocked'; capability: 'commerce'; risk: 'low'; mutated: false}
 type SceneEvent = {id: string; name: string; venue: string; area: string; date: string; price: string}
@@ -89,11 +90,16 @@ export async function trySwiggyScenesChat(input: {telegramId: string | number; t
         stage = 'search'
         const found = await client.readTool('search_events', {query: words.join(' ').slice(0, 80), latitude: point.lat, longitude: point.lng})
         const suggestions: string[] = []
+        // Live run on cfd1522: this search is nationwide (Chennai, Mumbai and Noida shows came back for a Bengaluru
+        // ask). Keep only suggestions whose location names the city that was asked for.
+        const city = resolveIndiaPlace(ask.area.split(',').pop() || '')
+        const cityNames = (city.city ? city.aliases : [ask.area.split(',').pop() || '']).map(normalized).filter(Boolean)
         for (const row of Array.isArray(found?.suggestions) ? found.suggestions.slice(0, 4) : []) {
-          const name = clean(row?.eventName, 120)
-          if (name && clean(row?.eventId, 80)) suggestions.push([name, clean(row?.location, 80)].filter(Boolean).join(' · '))
+          const name = clean(row?.eventName, 120), location = clean(row?.location, 80)
+          const where = ' ' + normalized(location) + ' '
+          if (name && clean(row?.eventId, 80) && cityNames.some(alias => where.includes(' ' + alias + ' '))) suggestions.push([name, location].filter(Boolean).join(' · '))
         }
-        if (suggestions.length) return result(withSwiggyAttribution('Scenes matches for "' + ask.query + '" near ' + ask.area + '\n' + suggestions.join('\n')
+        if (suggestions.length) return result(withSwiggyAttribution('Scenes matches for "' + ask.query + '" in ' + (city.city || ask.area) + '\n' + suggestions.join('\n')
           + '\n\nDates and prices are shown in the Swiggy app under Scenes. I can look these up but not book tickets. Nothing was booked.', 'scenes'))
       }
     }
