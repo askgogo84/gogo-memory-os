@@ -141,6 +141,11 @@ async function tryWorkspaceRead(actor:AgentActor,text:string,missionText?:string
     if(explicitMail || isEmailRead(text)) {
       // 24 Oct live: "Summarise my unread emails today" listed raw emails with signatures. A general inbox
       // digest (no sender/topic/attachment named) gets the attention card: only what needs the person, and why.
+      // 4 Dec production: "How many unread emails do I have?" got the attention card. A count question gets Gmail's counter.
+      if(!explicitMail && /\b(?:how many|number of|count (?:of )?(?:my |the )?)\b[^?.!]*\b(?:e-?mails?|mails?|inbox)\b/i.test(text) && !/\bfrom\s+[a-z0-9]|\babout\s+\w|\bregarding\b|\bsubject\b/i.test(text)){
+        const gmail:any=await import('@/lib/bot/handlers/gmail-read').catch(()=>null)
+        if(typeof gmail?.buildGmailReadReply==='function')return await gmail.buildGmailReadReply(actor.legacyTelegramId,/\bunread\b/i.test(text)?'unread':'latest',5,undefined,false,false,actor.timezone,true)
+      }
       if(!explicitMail && isGeneralInboxDigest(text)){
         const store:any=await import('@/lib/email/attention-store').catch(()=>null)
         if(store?.buildAttentionCard){

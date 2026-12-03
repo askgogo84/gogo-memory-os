@@ -42,6 +42,7 @@ import { editLatestReminder } from './handlers/edit-reminder'
 import { buildMorningBriefing } from './handlers/morning-briefing'
 import { setBriefingTime } from './handlers/briefing-settings'
 import { locationQuery } from '@/lib/dashboard/approx-location'
+import { redactForgottenTurns } from '@/lib/agent/forgotten-turns'
 import { buildDeterministicWeatherReply, buildDeterministicGoldReply, buildDeterministicIplStandingsReply } from './handlers/deterministic'
 import { buildDirectWebAnswer } from './handlers/web-answer'
 import { isPlainInfoQuestion, isPersonalDataQuestion } from '@/lib/agent/plain-question'
@@ -251,10 +252,14 @@ export async function getConversationHistory(telegramId: number): Promise<Messag
     .order('id', { ascending: false })
     .limit(20)
 
-  return ((data || []) as any[])
+  const history = ((data || []) as any[])
     .filter((x) => x.role === 'user' || x.role === 'assistant')
     .map((x) => ({ role: x.role, content: x.content }))
     .reverse() // restore chronological order for Claude context
+  // 4 Dec production: after "Forgotten", the marker was still read back from these turns. A fact the person
+  // asked to forget is removed here as well, for every reply path that rereads the conversation.
+  // Fail open to the stored turns: redaction must never cost the person their conversation context.
+  try { const kept = redactForgottenTurns(history as any); return Array.isArray(kept) ? kept as Message[] : history } catch { return history }
 }
 
 async function persistConversation(telegramId: number, role: 'user' | 'assistant', content: string) {
