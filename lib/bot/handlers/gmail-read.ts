@@ -108,7 +108,21 @@ export function summariseInbox(rows:any[]){
   return lines.join('\n')
 }
 
-export async function buildGmailReadReply(telegramId:number,mode:'latest'|'unread'='latest',maxResults=5,filter?:GmailReadFilter,summarise=false,attentionOnly=false,timezone?:string){
+/** Gmail's own counters for the inbox label: exact, and no message is opened to get them. */
+export function formatInboxCount(label:any,account:string|null,unreadAsked:boolean){
+  const unread=Number(label?.messagesUnread),total=Number(label?.messagesTotal),threads=Number(label?.threadsUnread)
+  if(!Number.isFinite(unread)||unread<0)return null
+  const where=account?` in the inbox of ${account}`:' in your inbox'
+  const lines=[`📧 *${unread.toLocaleString('en-IN')} unread email${unread===1?'':'s'}*${where}${Number.isFinite(threads)&&threads>0&&threads!==unread?` (${threads.toLocaleString('en-IN')} conversation${threads===1?'':'s'})`:''}.`]
+  if(!unreadAsked&&Number.isFinite(total))lines.push(`${total.toLocaleString('en-IN')} email${total===1?'':'s'} in the inbox in all.`)
+  lines.push('Counted by Gmail just now; other folders and archived mail are not included.',unread?'Say “show my unread emails” to see the latest five.':'')
+  return lines.filter(Boolean).join('\n')
+}
+
+export async function buildGmailReadReply(telegramId:number,mode:'latest'|'unread'='latest',maxResults=5,filter?:GmailReadFilter,summarise=false,attentionOnly=false,timezone?:string,countOnly=false){
+  // 3 Dec production: "how many unread emails do I have" listed five emails instead of giving a number.
+  countOnly=countOnly&&!filter?.sender&&!filter?.topic
+  if(countOnly){summarise=false;attentionOnly=false}
   // "What needs my attention" / "summarise my inbox": only the mail that needs the person, with why, from every
   // connected source (Gmail, forwarded inbox, Composio). Learned rules apply. Lists below stay for explicit asks.
   if((attentionOnly||summarise)&&!filter?.sender&&!filter?.topic){
@@ -125,6 +139,16 @@ export async function buildGmailReadReply(telegramId:number,mode:'latest'|'unrea
     return url
       ? `Your Google Workspace account is not connected yet.\n\nConnect read-only access here:\n${url}`
       : 'Your Google Workspace account is not connected yet.'
+  }
+
+  if(countOnly){
+    try{
+      const response=await fetch('https://gmail.googleapis.com/gmail/v1/users/me/labels/INBOX',{headers:{Authorization:`Bearer ${access.accessToken}`}})
+      const counted=response.ok?formatInboxCount(await response.json(),access.email,mode==='unread'):null
+      if(counted)return counted
+      console.error('GMAIL_COUNT_UNAVAILABLE:',JSON.stringify({status:response.status}))
+    }catch(err:any){console.error('GMAIL_COUNT_UNAVAILABLE:',JSON.stringify({error:String(err?.message||err).slice(0,120)}))}
+    return 'I could not get the count from Gmail just now, so I am not giving a number. Say “show my unread emails” to see the latest ones.'
   }
 
   const filtered=Boolean(filter?.sender||filter?.topic)
