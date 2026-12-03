@@ -478,10 +478,12 @@ async function handleChatPost(req: NextRequest) {
         }
       }
     }
-    const dineout = text === originalUserText && /\bdineout\b/i.test(text)
-      ? await import('@/lib/commerce/swiggy-dineout-chat').then(module => module.trySwiggyDineoutChat({telegramId: actor.legacyTelegramId, text}))
-      : text === originalUserText && /\bscenes\b/i.test(text)
-        ? await import('@/lib/commerce/swiggy-scenes-chat').then(module => module.trySwiggyScenesChat({telegramId: actor.legacyTelegramId, text}))
+    // 4 Dec production: the brain reworded a Dineout slot ask, so it no longer equalled the person's message, skipped
+    // this branch and went to the browser agent. The person's own words decide, and are what the reader is given.
+    const dineout = /\bdineout\b/i.test(originalUserText)
+      ? await import('@/lib/commerce/swiggy-dineout-chat').then(module => module.trySwiggyDineoutChat({telegramId: actor.legacyTelegramId, text: originalUserText}))
+      : /\bscenes\b/i.test(originalUserText)
+        ? await import('@/lib/commerce/swiggy-scenes-chat').then(module => module.trySwiggyScenesChat({telegramId: actor.legacyTelegramId, text: originalUserText}))
         : null
     if (dineout) {
       await saveConversation(user.telegram_id,text,dineout.text)

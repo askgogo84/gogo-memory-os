@@ -1199,11 +1199,11 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
         return new NextResponse(emptyTwiml(),{status:200,headers:{'Content-Type':'text/xml'}})
       }
     }
-    const dineout = !forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && text === originalText && /\bdineout\b/i.test(text)
-      ? await import('@/lib/commerce/swiggy-dineout-chat').then(module => module.trySwiggyDineoutChat({telegramId: resolvedUser.telegramId, text}))
+    const dineout = !forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /\bdineout\b/i.test(originalText)
+      ? await import('@/lib/commerce/swiggy-dineout-chat').then(module => module.trySwiggyDineoutChat({telegramId: resolvedUser.telegramId, text: originalText}))
       // Swiggy Scenes (events) is a read-only lookup with the same shape of reply.
-      : !forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && text === originalText && /\bscenes\b/i.test(text)
-        ? await import('@/lib/commerce/swiggy-scenes-chat').then(module => module.trySwiggyScenesChat({telegramId: resolvedUser.telegramId, text}))
+      : !forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /\bscenes\b/i.test(originalText)
+        ? await import('@/lib/commerce/swiggy-scenes-chat').then(module => module.trySwiggyScenesChat({telegramId: resolvedUser.telegramId, text: originalText}))
         : null
     if (dineout) {
       await saveConversation(resolvedUser.telegramId, 'user', text)
