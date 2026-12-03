@@ -391,6 +391,18 @@ function formatLiveFlight(value:CreditIQFlightResult,index:number){const price=v
 async function tryCreditIQLive(context:TravelContext,actor:AgentActor){if(context.kind!=='flight'||!context.origin?.code||!context.destination?.code||!context.startDate)return null;const live=await searchCreditIQLiveFlights({from:context.origin.code,to:context.destination.code,date:context.startDate,dateTo:context.endDate||context.startDate,cabin:context.cabin||'economy',adults:context.adults||1,userLinkId: actor.creditiqUserId || null});return live ? {...live,flights:verifiedProviderFlights(live.flights,context)} : null}
 
 export async function tryRunTravelResearch(params:{actor:AgentActor;surface:AgentSurface;text:string}) {
+  // 3 Dec production: only /api/agent/run asked CreditIQ for live hotel inventory, so every chat surface went
+  // straight to the web fallback and could never report a verified rate. Ask it here, where all surfaces meet.
+  // Any miss (no service auth, no inventory, error) falls through to the existing queued research.
+  if (/\bhotels?\b/i.test(params.text)) {
+    try {
+      const { tryRunCreditIQHotelResearch } = await import('./creditiq-hotel-research')
+      const live = await tryRunCreditIQHotelResearch(params)
+      if (live) return live as unknown as Awaited<ReturnType<typeof enqueueTravelResearch>>
+    } catch (error) {
+      console.warn('CREDITIQ_HOTELS_UNAVAILABLE:', JSON.stringify({reason: 'threw', name: error instanceof Error ? error.name : 'unknown'}))
+    }
+  }
   return enqueueTravelResearch(params)
 }
 

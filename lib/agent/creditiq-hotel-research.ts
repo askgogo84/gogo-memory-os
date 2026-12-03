@@ -42,7 +42,7 @@ function redemptionLabel(hotel: any) {
 export async function tryRunCreditIQHotelResearch(params: { actor: AgentActor; surface: AgentSurface; text: string }) {
   if (!isPublicTravelResearchRequest(params.text) || !/\bhotels?\b/i.test(params.text)) return null
   const query = creditIQHotelQuery(params.text)
-  if (!query) return null
+  if (!query) { console.warn('CREDITIQ_HOTELS_UNAVAILABLE:', JSON.stringify({reason: 'query_unparsed'})); return null }
 
   const { destination, checkin, checkout, adults } = query
   const context = { ...buildTravelResearchContext(params.text), checkin, checkout, adults }

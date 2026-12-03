@@ -267,6 +267,7 @@ export async function searchCreditIQLiveHotels(params: {
     if (!hotels.length) return miss('no_hotels')
     const source = clean(body?.inventory?.source || body?.coverage?.provider || body?.source || 'creditiq',80)
     const live = body?.inventory?.live === true
+    if (!live) console.warn('CREDITIQ_HOTELS_UNAVAILABLE:', JSON.stringify({reason: 'not_live', hotels: hotels.length}))
     return {
       live,
       source,

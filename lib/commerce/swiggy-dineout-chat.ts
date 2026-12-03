@@ -89,6 +89,8 @@ export async function trySwiggyDineoutChat(input: {telegramId: string | number; 
     ))
   } catch (error) {
     if (error instanceof CommerceMcpError && error.reason === 'reauth_required') return result('Reconnect your Swiggy account to search Dineout: ' + connectLink, 'blocked')
+    // Internal reason codes only (never provider text): the 3 Dec slot failure left no trace at all.
+    console.warn('DINEOUT_READ_FAILED:', JSON.stringify({stage: ask.date ? 'slots' : 'search', reason: error instanceof CommerceMcpError ? error.reason : error instanceof Error && /^commerce_[a-z_]+$/.test(error.message) ? error.message : error instanceof Error ? error.name : 'unknown'}))
     return result('I could not verify a response from Swiggy Dineout. Try again shortly.', 'blocked')
   }
 }
