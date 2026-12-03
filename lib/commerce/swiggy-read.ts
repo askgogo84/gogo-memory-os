@@ -115,12 +115,15 @@ function indiaDay(ms: number) {
 
 export async function readDineoutSlots(client: Reader, restaurantId: string, dateIso: string, latitude: number, longitude: number) {
   if (!identity(restaurantId) || !/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) throw new Error('commerce_slot_request_invalid')
-  const raw = await client.readTool('get_available_slots', {restaurantId, date: dateIso, latitude, longitude})
+  const raw = await client.readTool('get_available_slots', {restaurantId, date: dateIso, latitude, longitude}, {key: 'slots'})
   // 3 Dec production: every slot read failed the old strict check. The documented payload sits under `data`, and the
   // restaurant id may come back as a number or be omitted; a different restaurant's id is still refused.
   // Second production run: Swiggy answers a day with nothing bookable as {restaurantId, date, message} with no
   // slots array at all. That is a valid "no slots" answer for this restaurant, not a malformed reply.
+  // "Found 301 available slot(s)" with no slots array is NOT an empty day: the first fix reported two fully bookable
+  // restaurants as having no slots. Only a message that reports nothing found counts as empty.
   const noSlots = (body: any) => body && !('slots' in body) && typeof body.message === 'string' && body.restaurantId !== undefined && String(body.restaurantId) === restaurantId
+    && /\b(?:no|0|zero)\s+(?:available\s+)?slots?\b|\bnot\s+available\b|\bfully\s+booked\b|\bclosed\b/i.test(body.message) && !/\bfound\s+[1-9]\d*\b/i.test(body.message)
   if (noSlots(raw) || noSlots(raw?.data)) {
     // Swiggy's own wording says why (closed, fully booked, date out of range). It is provider text about a venue, not user data.
     console.warn('DINEOUT_NO_SLOTS_MESSAGE:', JSON.stringify({message: String((raw?.message ?? raw?.data?.message) || '').slice(0, 160)}))

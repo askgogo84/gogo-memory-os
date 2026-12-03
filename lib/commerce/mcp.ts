@@ -113,12 +113,23 @@ export class CommerceMcpClient {
     if (result.isError) throw new CommerceMcpError('provider_unavailable')
     // A transport success is not a verified cart. The executor must read get_cart next.
   }
-  async readTool(name: string, args: Record<string, unknown>) {
+  async readTool(name: string, args: Record<string, unknown>, expect?: {key: string}) {
     if (!(READ_TOOLS[this.provider][this.server] || []).includes(name)) throw new CommerceMcpError('tool_not_allowed')
     await this.initialize()
     const result = await this.rpc('tools/call', {name, arguments: args})
     if (result.isError) throw new CommerceMcpError('provider_unavailable')
     const structured = result.structuredContent
+    // Production, 3 Dec: Dineout's slot tool put only a summary ("Found 301 available slot(s)") in structuredContent
+    // and no slots array. When a caller names the field it needs and the structured part lacks it, read the text
+    // part instead; a text part without the field changes nothing.
+    if (expect && structured && typeof structured === 'object' && !(expect.key in structured) && !(structured.data && typeof structured.data === 'object' && expect.key in structured.data)) {
+      const text = result.content?.find((part: any) => part.type === 'text')?.text
+      let parsed: any = null
+      try { parsed = JSON.parse(text) } catch { /* not JSON */ }
+      const body = parsed && typeof parsed === 'object' ? (expect.key in parsed ? parsed : parsed.data && typeof parsed.data === 'object' && expect.key in parsed.data ? parsed.data : null) : null
+      if (body) return body
+      console.warn('MCP_EXPECTED_FIELD_MISSING:', JSON.stringify({tool: name, key: expect.key, textChars: typeof text === 'string' ? text.length : 0, textJson: Boolean(parsed), textKeys: parsed && typeof parsed === 'object' ? Object.keys(parsed).sort().slice(0, 12) : [], parts: Array.isArray(result.content) ? result.content.map((part: any) => String(part?.type)).slice(0, 6) : []}))
+    }
     const hasStructuredData = structured && typeof structured === 'object' &&
       !Array.isArray(structured) && Object.keys(structured).length > 0
     if (hasStructuredData && !('success' in structured) && !('error' in structured)) {

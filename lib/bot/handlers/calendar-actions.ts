@@ -380,7 +380,10 @@ const QUOTED_AFTER_VERB = /^\s*(?:please\s+)?(?:add|create|schedule|book|put|set
 export function quotedEventTitle(text: string): string | undefined {
   const called = text.match(/(?:called|titled)\s+["\u201c]([^"\u201d]+)["\u201d]/i)?.[1]
   const afterVerb = text.match(QUOTED_AFTER_VERB)?.slice(1).find(Boolean)
-  return (called || afterVerb)?.trim() || undefined
+  // 3 Dec live test: an unquoted "titled Cobalt Kite QA 4DEC tomorrow from ..." was saved with the whole sentence
+  // as its title. The name runs up to the first date, time or calendar word.
+  const named = called || afterVerb ? undefined : text.match(/\b(?:called|titled|named)\s+([^"\u201c\n]{2,120}?)(?=\s+(?:tomorrow|today|tonight|day after|on|at|from|next|this|for|between|in my|to my)\b|\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)\b|\s+\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|[.,;]|$)/i)?.[1]
+  return (called || afterVerb || named)?.trim() || undefined
 }
 
 export function parseCalendarCreate(text: string) {

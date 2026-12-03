@@ -63,6 +63,9 @@ assert.deepEqual(calls, ['search_restaurants_dineout', 'search_restaurants_dineo
   await assert.rejects(readDineoutSlots(reader({data: {}}), 'r1', '2026-12-05', 12.9, 77.6), /commerce_slots_invalid/)
   // A day with nothing bookable: {restaurantId, date, message} and no slots array.
   assert.deepEqual(await readDineoutSlots(reader({restaurantId: 'r1', date: '2026-12-05', latitude: 12.9, longitude: 77.6, message: 'No slots available'}), 'r1', '2026-12-05', 12.9, 77.6), [])
+  // Production: a summary that reports slots but carries none must never be shown as an empty day.
+  await assert.rejects(readDineoutSlots(reader({restaurantId: 'r1', date: '2026-12-06', message: 'Found 301 available slot(s) for 2026-12-06'}), 'r1', '2026-12-06', 12.9, 77.6), /commerce_slots_invalid/)
+  { let seen: any; await readDineoutSlots({readTool: async (_t: string, _a: any, expect: any) => { seen = expect; return {restaurantId: 'r1', slots: [slot]} }} as any, 'r1', '2026-12-05', 12.9, 77.6); assert.deepEqual(seen, {key: 'slots'}, 'the reader names the field it needs') }
   await assert.rejects(readDineoutSlots(reader({restaurantId: 'other', date: '2026-12-05', message: 'No slots available'}), 'r1', '2026-12-05', 12.9, 77.6), /commerce_slots_invalid/)
 }
 console.log('Dineout chat fixtures passed')

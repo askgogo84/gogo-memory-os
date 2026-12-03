@@ -1,6 +1,6 @@
 // A stated end time or length sets the new event's duration; anything unclear keeps the 30-minute default.
 import assert from 'node:assert/strict'
-import { statedEventMinutes } from '../lib/bot/handlers/calendar-actions'
+import { quotedEventTitle, statedEventMinutes } from '../lib/bot/handlers/calendar-actions'
 
 const at = (hour: number, minute = 0) => ({hour, minute})
 // 3 Dec live test: this request created a 30-minute event.
@@ -15,4 +15,9 @@ assert.equal(statedEventMinutes('add trip 18 to 20 December at 9 am', at(9)), 30
 assert.equal(statedEventMinutes('add meeting tomorrow 5 pm to 4 pm', at(17)), 30, 'an end before the start is ignored')
 assert.equal(statedEventMinutes('add meeting tomorrow 3 to 4 pm at 9 am', at(9)), 30, 'a range that does not start at the event time is ignored')
 assert.equal(statedEventMinutes('add meeting tomorrow at 4 pm for 2 minutes', at(16)), 30)
+// 3 Dec live test: without quotes the whole sentence became the event title.
+assert.equal(quotedEventTitle('Create a calendar event titled Cobalt Kite QA 4DEC tomorrow from 6:00 am to 6:15 am on my goverdhan.md@gmail.com calendar. No guests.'), 'Cobalt Kite QA 4DEC')
+assert.equal(quotedEventTitle('add an event called Family dinner on 20 December at 7 pm'), 'Family dinner')
+assert.equal(quotedEventTitle('Create a calendar event titled "Quoted name" tomorrow at 6 am'), 'Quoted name')
+assert.equal(quotedEventTitle('add meeting tomorrow at 4 pm'), undefined)
 console.log('Calendar stated-duration fixtures passed')
