@@ -4,6 +4,7 @@ import {CommerceMcpClient, CommerceMcpError} from './mcp'
 import {commerceEnabled, commerceOrigin} from './providers'
 import {withSwiggyAttribution} from './swiggy-attribution'
 import {readDineoutRestaurants, readDineoutSlots} from './swiggy-read'
+import {resolveIndiaPlace} from '../agent/india-locality'
 
 type DineoutResult = {text: string; handledBy: 'swiggy-dineout-chat'; status: 'completed' | 'blocked'; capability: 'commerce'; risk: 'low'; mutated: false}
 const discoveryExample = 'Find Italian restaurants in Indiranagar, Bengaluru on Swiggy Dineout'
@@ -44,10 +45,19 @@ export async function trySwiggyDineoutChat(input: {telegramId: string | number; 
   try {
     const areas = ask.area.split(',').map(normalized).filter(Boolean)
     const places = await (deps.places ?? searchPlaces)(ask.area + ', India')
+    // A city may be written either way ("Bengaluru" in the ask, "Bangalore" in the place record); the neighbourhood
+    // itself must still appear literally. 3 Dec: the documented example area failed on production.
+    const accepted = areas.map(area => {
+      const place = resolveIndiaPlace(area)
+      // Only a part that is the city itself gains aliases; a neighbourhood's resolver aliases also list its city.
+      return place.city && place.querySuffix === place.city + ' India' ? place.aliases.map(normalized) : [area]
+    })
     const point = places.find(place => {
       const location = ' ' + normalized(place.title + ' ' + place.address) + ' '
-      return place.lat !== undefined && place.lng !== undefined && areas.every(area => location.includes(' ' + area + ' '))
+      return place.lat !== undefined && place.lng !== undefined && accepted.every(names => names.some(name => location.includes(' ' + name + ' ')))
     })
+    // Counts only, never place text, so a provider shape change is diagnosable.
+    if (!point) console.warn('DINEOUT_AREA_UNVERIFIED:', JSON.stringify({places: places.length, withPoint: places.filter(place => place.lat !== undefined && place.lng !== undefined).length, parts: areas.length}))
     if (!point || point.lat === undefined || point.lng === undefined) return result('I could not verify that Dineout search area. Include the neighborhood and city, such as Indiranagar, Bengaluru.', 'blocked')
     const client = (deps.client ?? (key => new CommerceMcpClient('swiggy', 'dineout', key)))(token.accessToken)
     const restaurants = await readDineoutRestaurants(client, ask.query, point.lat, point.lng)

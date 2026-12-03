@@ -127,7 +127,8 @@ function privatePlaceQuery(query: string) {
 export async function searchPlaces(query: string, fetchImpl: typeof fetch = fetch): Promise<Place[]> {
   if (privatePlaceQuery(query)) return []
   const key = process.env.SERPER_API_KEY
-  if (!key) return []
+  // An unset key used to look exactly like "no places found".
+  if (!key) { console.warn('PLACES_KEY_MISSING'); return [] }
   const res = await fetchImpl('https://google.serper.dev/places', {
     method: 'POST', headers: { 'X-API-KEY': key, 'Content-Type': 'application/json' },
     body: JSON.stringify({ q: query, gl: 'in', hl: 'en' }), signal: AbortSignal.timeout(8000),
@@ -135,6 +136,7 @@ export async function searchPlaces(query: string, fetchImpl: typeof fetch = fetc
   if (!res.ok) throw new Error(`serper_places_${res.status}`)
   const data: any = await res.json()
   const raw: any[] = Array.isArray(data?.places) ? data.places : []
+  if (!raw.length) console.warn('PLACES_EMPTY:', JSON.stringify({ queryChars: query.length, fields: Object.keys(data || {}).sort().slice(0, 12) }))
   const unlinked = raw.filter(p => !canonicalPlaceCid(p?.cid) && !canonicalPlaceId(p?.placeId) && !canonicalPoint(p?.latitude, p?.longitude))
   // Field names only (never values) so a provider shape change is diagnosable.
   if (unlinked.length) console.warn('PLACES_UNLINKED:', JSON.stringify({ count: unlinked.length, of: raw.length, fields: [...new Set(unlinked.flatMap(p => Object.keys(p || {})))].sort().slice(0, 30) }))

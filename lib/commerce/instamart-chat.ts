@@ -154,7 +154,15 @@ async function lookupInstamartProducts(owner: string, {subject, home}: {subject:
     const page = await readSwiggyAddressBook(client)
     if (!page.addresses.length) return result('Add a delivery address in the Swiggy app, then ask me to search Instamart again.', 'blocked')
     const address = page.hasMore ? null : home ? chooseSavedAddress(page.addresses, 'Home') : await chooseAddress(owner, page.addresses)
-    if (!address) return result('I could not identify one saved delivery address for this search. You can search for ' + subject + ' with the address selected in the Swiggy app.', 'paused')
+    if (!address) {
+      // Name what was found so the owner is not left guessing; labels and saved lines only, never phone numbers.
+      const listed = page.addresses.slice(0, 6).map(saved => '• ' + saved.label + ': ' + saved.addressLine.replace(/\s+/g, ' ').trim().slice(0, 60)).join('\n')
+      const why = page.hasMore ? 'Your Swiggy account has more saved addresses than I can check (' + page.addresses.length + ' read).'
+        : home ? 'I could not find exactly one saved Swiggy address labelled Home among ' + page.addresses.length + '.'
+        : 'Your Swiggy account has ' + page.addresses.length + ' saved addresses and you have not chosen one for Instamart yet.'
+      return result('I could not identify one saved delivery address for this search. ' + why + '\n' + listed
+        + '\n\nIf one of these is your Home address, ask again ending with "for my Home address". You can search for ' + subject + ' with the address selected in the Swiggy app. Nothing was added to your cart.', 'paused')
+    }
     const options = (await readInstamartProducts(client, address.id, subject)).slice(0, 3)
     const lines = options.map((option, index) => (index + 1) + '. ' + option.name + ' — ' + option.variant + ' — ' + rupees(option.pricePaise))
     const message = lines.length
