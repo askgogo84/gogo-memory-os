@@ -14,13 +14,15 @@ import {withSwiggyAttribution} from './swiggy-attribution'
 // existing food search keeps handling these messages exactly as before.
 
 export type SwiggyFoodChatResult = {text: string; handledBy: 'swiggy-food-chat'; status: 'completed' | 'blocked'; runId: null; capability: 'commerce'; risk: 'low'; mutated: false}
-export type FoodAsk = {dish: string | null; restaurant: string | null; vegetarian: boolean; pin?: string; home?: true}
+export type FoodAsk = {dish: string | null; restaurant: string | null; vegetarian: boolean; pin?: string; home?: true; limit?: number}
 
 const SWIGGY_APP = 'https://www.swiggy.com'
 const NOT_FOOD = /\b(?:instamart|dineout|genie|minis|status|refund|refunds|invoice|bill|receipt|account|offers?|coupons?|track|tracking|delivered|cancel|order\s+history|my\s+orders?|grocer(?:y|ies)|medicines?|pharmacy|cab|ride|taxi)\b/i
 // Review (PR #1567): a price or comparison ask belongs to the comparison flow (which applies the Swiggy policy), and
 // another platform's name never becomes a Swiggy search query.
 const NOT_OURS = /\b(?:compar\w*|vs\.?|versus|cheap(?:er|est)?|prices?|priced|cost|costs|how\s+much|zomato|zepto|blinkit|magicpin|eatsure|bigbasket|dunzo)\b/i
+const DISCOVERY_CLAUSE = /^(?:read[ -]only|show(?:\s+me)?\s+(?:a few |the )?options(?:\s+and what prices and delivery fees you can verify)?|(?:do not|don't)\s+(?:(?:change any cart|add anything to (?:my|the) cart),\s*)?(?:order(?:,?\s+or\s+pay)?|pay))[.!?]*$/i
+const OPTION_COUNTS: Record<string, number> = {one: 1, two: 2, three: 3, four: 4, five: 5}
 const cleanPart = (v: string | undefined) => {
   const s = String(v || '').replace(/^(?:(?:some|a|an|the|me|us)\s+)+/i, '').replace(/\s+(?:please|pls)$/i, '').replace(/\s+/g, ' ').trim()
   return s && s.length <= 80 && /[a-z]/i.test(s) ? s : null
@@ -36,9 +38,8 @@ export function parseSwiggyFoodAsk(text: string): FoodAsk | null {
   // An explicit Swiggy Food discovery can ask which prices are verifiable.
   // Keep standalone price/comparison requests with the existing comparison policy.
   const [request, ...clauses] = normalized.split(/(?<=[.!?;])\s+/)
-  const discovery = clauses.length > 0
-    && /^(?:please\s+)?(?:find|search|look\s+for|show\s+me)\s+/i.test(request)
-    && clauses.every(clause => /^(?:show(?:\s+me)?\s+(?:a few |the )?options(?:\s+and what prices and delivery fees you can verify)?|(?:do not|don't)\s+(?:change any cart,\s*)?(?:order(?:,?\s+or\s+pay)?|pay))[.!?]*$/i.test(clause.trim()))
+  const discovery = /^(?:please\s+)?(?:find|search|look\s+for|show\s+me)\s+/i.test(request)
+    && clauses.every(clause => DISCOVERY_CLAUSE.test(clause.trim()))
   const location = discovery
     ? request.match(/\s+swiggy(?:\s+food)?\s+(?:near|in|for)\s+([a-z][a-z ,'-]{0,75}?)\bpin(?:\s+code)?\s+(\d{6})[.!?]*$/i)
     : null
@@ -58,10 +59,16 @@ export function parseSwiggyFoodAsk(text: string): FoodAsk | null {
     || value.match(new RegExp(lead + String.raw`search\s+swiggy(?:\s+food)?\s+for\s+(.{2,80}?)(?:\s+from\s+(.{2,60}?))?\s*[.!?]*$`, 'i'))
   if (!m) return null
   const vegetarian = /\b(?:veg|vegetarian|pure\s+veg)\b/i.test(value) && !/\bnon[\s-]?veg\b/i.test(value)
-  const dish = cleanPart(vegetarian ? m[1]?.replace(/\b(?:pure\s+)?(?:veg|vegetarian)\b/ig, '').replace(/\s+/g, ' ').trim() : m[1]), restaurant = cleanPart(m[2])
+  const counted = discovery
+    ? m[1]?.match(/^(one|two|three|four|five|[1-5])\s+(.+?)\s+options?$/i)
+    : null
+  const limit = counted ? OPTION_COUNTS[counted[1].toLowerCase()] ?? Number(counted[1]) : undefined
+  const dishText = counted?.[2] ?? m[1]
+  const dish = cleanPart(vegetarian ? dishText?.replace(/\b(?:pure\s+)?(?:veg|vegetarian)\b/ig, '').replace(/\s+/g, ' ').trim() : dishText)
+  const restaurant = cleanPart(m[2])
   if (!dish && !restaurant) return null
   if (dish && /^(?:food|something|anything|dinner|lunch|breakfast)$/i.test(dish)) return restaurant ? {dish: null, restaurant, vegetarian} : null
-  return {dish, restaurant, vegetarian, ...(location ? {pin: location[2]} : {}), ...(home ? {home: true as const} : {})}
+  return {dish, restaurant, vegetarian, ...(location ? {pin: location[2]} : {}), ...(home ? {home: true as const} : {}), ...(limit ? {limit} : {})}
 }
 
 const result = (text: string, status: SwiggyFoodChatResult['status']): SwiggyFoodChatResult =>
@@ -112,7 +119,7 @@ export async function trySwiggyFoodChat(params: {telegramId: number | string; te
     const page = swiggyAddressPage(await client.readTool('get_addresses', {page: 1, pageSize: 10}))
     const matching = ask.pin
       ? page.addresses.filter(address => address.addressLine.match(/\b\d{6}\b/g)?.includes(ask.pin!))
-      : ask.home ? page.addresses.filter(address => /^home$/i.test(address.label.trim())) : page.addresses
+      : ask.home ? page.addresses.filter(address => address.category === 'Home' || /^home$/i.test(address.label.trim())) : page.addresses
     if ((ask.pin || ask.home) && (page.hasMore || matching.length !== 1)) {
       const requestedAddress = ask.pin ? 'for PIN ' + ask.pin : 'labelled Home'
       return result(withSwiggyAttribution(
@@ -123,22 +130,23 @@ export async function trySwiggyFoodChat(params: {telegramId: number | string; te
     }
     const address = pickAddress(matching)
     if (!address) return result('Your Swiggy account has no saved delivery address. Add one in the Swiggy app, then ask me again. Nothing was ordered.', 'blocked')
-    const where = `delivering to your ${address.label} address`
+    const where = `delivering to your ${ask.home ? 'Home' : address.label} address`
+    const limit = ask.limit ?? 5
     if (ask.restaurant) {
       const restaurants = await readFoodRestaurants(client, address.id, ask.restaurant)
       const hits = matchRestaurants(restaurants, ask.restaurant)
-      if (hits.length > 1) return result(withSwiggyAttribution(`More than one open place on Swiggy matches "${ask.restaurant}", ${where}:\n${hits.slice(0, 5).map(restaurantLine).join('\n')}\n\nSay the full name, for example "order ${ask.dish || 'food'} from ${hits[0].name} on Swiggy".`, 'food'), 'completed')
+      if (hits.length > 1) return result(withSwiggyAttribution(`More than one open place on Swiggy matches "${ask.restaurant}", ${where}:\n${hits.slice(0, limit).map(restaurantLine).join('\n')}\n\nSay the full name, for example "order ${ask.dish || 'food'} from ${hits[0].name} on Swiggy".`, 'food'), 'completed')
       const hit = hits[0]
       if (!hit) {
         const near = restaurants.slice(0, 3)
         return result(withSwiggyAttribution(`I couldn't find ${ask.restaurant} open on Swiggy ${where} right now.` + (near.length ? `\nOpen places that matched:\n${near.map(restaurantLine).join('\n')}` : '') + `\n\n${foodHandoff()}`, 'food'), 'completed')
       }
       if (!ask.dish) return result(withSwiggyAttribution(`${hit.name} is open on Swiggy, ${where}.\n\n${foodHandoff()}`, 'food'), 'completed')
-      const items = (await readFoodMenu(client, address.id, ask.dish, hit.id, ask.vegetarian)).slice(0, 5)
+      const items = (await readFoodMenu(client, address.id, ask.dish, hit.id, ask.vegetarian)).slice(0, limit)
       if (!items.length) return result(withSwiggyAttribution(`${hit.name} has no ${ask.vegetarian ? 'vegetarian ' : ''}match for "${ask.dish}" in stock right now (${where}).\n\n${foodHandoff()}`, 'food'), 'completed')
       return result(withSwiggyAttribution(`${hit.name} on Swiggy, ${where}:\n${items.map(itemLine).join('\n')}\n\n${foodHandoff()}`, 'food'), 'completed')
     }
-    const restaurants = (await readFoodRestaurants(client, address.id, subject)).slice(0, 5)
+    const restaurants = (await readFoodRestaurants(client, address.id, subject)).slice(0, limit)
     if (!restaurants.length) return result(withSwiggyAttribution(`No open restaurant on Swiggy has "${subject}" ${where} right now. Try another dish or name.`, 'food'), 'completed')
     return result(withSwiggyAttribution(`Open now on Swiggy for "${subject}", ${where}:\n${restaurants.map(restaurantLine).join('\n')}\n\nSay "order ${subject} from <restaurant> on Swiggy" to see its menu items.\n${foodHandoff()}`, 'food'), 'completed')
   } catch (error) {

@@ -27,6 +27,9 @@ const localFood = 'Find masala dosa on Swiggy near Rajajinagar, Bengaluru, PIN 5
 assert.deepEqual(f.parseSwiggyFoodAsk(localFood), {dish: 'masala dosa', restaurant: null, vegetarian: false, pin: '560086'})
 const homeFood = 'Find masala dosa on Swiggy for my saved Home address. Show options. Do not order or pay.'
 assert.deepEqual(f.parseSwiggyFoodAsk(homeFood), {dish: 'masala dosa', restaurant: null, vegetarian: false, home: true})
+const liveHomeFood = 'Find three masala dosa options on Swiggy Food for my home address. Read only. Do not add anything to my cart, order, or pay.'
+assert.deepEqual(f.parseSwiggyFoodAsk(liveHomeFood), {dish: 'masala dosa', restaurant: null, vegetarian: false, home: true, limit: 3})
+assert.equal(f.parseSwiggyFoodAsk(liveHomeFood + ' Then order it.'), null)
 assert.equal(f.parseSwiggyFoodAsk(localFood + ' Then order it.'), null)
 
 // Matching and address choice.
@@ -54,6 +57,30 @@ function fakeClient(calls: string[], over: Record<string, any> = {}) {
 }
 const deps = (calls: string[], over = {}) => ({ enabled: () => true, token: async () => ({ accessToken: 't' }), client: () => fakeClient(calls, over) })
 const OWNER = -3902574319362690
+{
+  const calls: string[] = []
+  const response = await f.trySwiggyFoodChat({telegramId: OWNER, text: liveHomeFood, explicitProvider: true}, {
+    enabled: () => true,
+    token: async () => ({accessToken: 'fixture'}),
+    client: () => ({
+      readTool: async (tool: string, args: unknown) => {
+        calls.push(tool)
+        if (tool === 'get_addresses') return { addresses: [
+          {id: 'work', addressLine: 'Synthetic office', addressTag: 'Work'},
+          {id: 'home', addressLine: 'Synthetic home', addressTag: 'Residence', addressCategory: 'home'},
+        ], pagination: {hasMore: false} }
+        assert.equal(tool, 'search_restaurants')
+        assert.deepEqual(args, {addressId: 'home', query: 'masala dosa'})
+        return {restaurants: [1, 2, 3, 4].map(id => ({id: String(id), name: `Dosa place ${id}`, availabilityStatus: 'OPEN'}))}
+      },
+    }),
+  })
+  assert.equal(response.status, 'completed')
+  assert.equal(response.mutated, false)
+  assert.match(response.text, /3\. Dosa place 3/)
+  assert.doesNotMatch(response.text, /Dosa place 4/)
+  assert.deepEqual(calls, ['get_addresses', 'search_restaurants'])
+}
 {
   assert.equal(await f.trySwiggyFoodChat({ telegramId: OWNER, text: 'order biryani from Meghana Foods on Swiggy' }, { enabled: () => false }), null, 'off: existing food search keeps it')
   const disabled = await f.trySwiggyFoodChat({ telegramId: OWNER, text: homeFood, explicitProvider: true }, {
