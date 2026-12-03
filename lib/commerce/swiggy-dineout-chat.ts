@@ -48,6 +48,10 @@ export async function locateSwiggyArea(area: string, lookups: string[], search: 
   for (const lookup of lookups) {
     places = await search(lookup)
     point = places.find(inArea)
+    // A venue lookup already names the city in its query, and listings often omit the city from the address
+    // ("80 Feet Rd, Koramangala 4th Block, Karnataka"). There the neighbourhood alone must appear literally.
+    if (!point && lookup !== lookups[0]) point = places.find(place => place.lat !== undefined && place.lng !== undefined
+      && accepted[0].some(name => (' ' + normalized(place.title + ' ' + place.address) + ' ').includes(' ' + name + ' ')))
     if (point) break
   }
   return {point, places, parts: areas.length}

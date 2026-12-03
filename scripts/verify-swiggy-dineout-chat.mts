@@ -51,4 +51,15 @@ const slots = await ask('Check slots at Example Kitchen in Indiranagar, Bengalur
 assert.match(slots!.text, /7:00 PM \(free reservation option\)/)
 assert.equal(slots!.mutated, false)
 assert.deepEqual(calls, ['search_restaurants_dineout', 'search_restaurants_dineout', 'get_available_slots'])
+{ // 3 Dec production: slot reads failed a strict shape check. Documented payload sits under `data`.
+  const { readDineoutSlots } = await import('../lib/commerce/swiggy-read')
+  const slot = {slotId: 7, displayTime: '8:00 PM', reservationTime: Date.parse('2026-12-05T14:30:00Z') / 1000, availableInventory: 4, isFree: true, deals: []}
+  const reader = (payload: any) => ({readTool: async () => payload}) as any
+  assert.equal((await readDineoutSlots(reader({data: {restaurantId: 'r1', slots: [slot]}}), 'r1', '2026-12-05', 12.9, 77.6)).length, 1)
+  assert.equal((await readDineoutSlots(reader({restaurantId: 'r1', slots: [slot]}), 'r1', '2026-12-05', 12.9, 77.6)).length, 1)
+  assert.equal((await readDineoutSlots(reader({data: {restaurantId: 123, slots: [slot]}}), '123', '2026-12-05', 12.9, 77.6)).length, 1)
+  assert.equal((await readDineoutSlots(reader({data: {slots: [slot]}}), 'r1', '2026-12-05', 12.9, 77.6)).length, 1)
+  await assert.rejects(readDineoutSlots(reader({data: {restaurantId: 'other', slots: [slot]}}), 'r1', '2026-12-05', 12.9, 77.6), /commerce_slots_invalid/)
+  await assert.rejects(readDineoutSlots(reader({data: {}}), 'r1', '2026-12-05', 12.9, 77.6), /commerce_slots_invalid/)
+}
 console.log('Dineout chat fixtures passed')

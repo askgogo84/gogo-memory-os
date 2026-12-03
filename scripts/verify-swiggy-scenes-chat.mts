@@ -30,6 +30,9 @@ assert.match(music!.text, /not book tickets;[\s\S]*Nothing was booked\.$/)
 assert.equal(music!.mutated, false)
 
 calls.length = 0
+await run('Find gigs in Indiranagar, Bengaluru on Swiggy Scenes')
+assert.deepEqual(calls.map(c => c[0]), ['discover_events', 'get_events_collection'], '"gigs" reaches the Music collection')
+calls.length = 0
 const named = await run('Find DJ Divya in Indiranagar, Bengaluru on Swiggy Scenes')
 assert.deepEqual(calls.map(c => c[0]), ['discover_events'], 'an artist name is matched in the listing, not sent to a collection')
 assert.match(named!.text, /Events matching "DJ Divya" near Indiranagar, Bengaluru[\s\S]*DJ Divya Live · Example Bar, Indiranagar · Fri, 4 Dec · ₹999/)

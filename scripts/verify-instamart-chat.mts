@@ -185,7 +185,7 @@ assert.ok(reply && !/can't place orders/i.test(reply.text))
 assert.equal(reply.text, 'Instamart options for "milk" delivering to Home:\n'
   + 'Powered by Instamart\n' // Swiggy agreement 3.4 / brand guidelines: attribution with every result
   + '1. Amul Taaza Toned Milk — 1 litre — ₹54\n'
-  + '2. Nandini Toned Milk — 500 ml — price shown in the Swiggy app\n'
+  + '2. Nandini Toned Milk — 500 ml — ₹24\n'
   + '3. Akshayakalpa Organic Milk — 1 litre — ₹92.50\n\n'
   + 'Reply 1, 2 or 3 to add it to your Instamart cart. Nothing is ordered; you pay in the Swiggy app.')
 assert.deepEqual(calls, ['get_addresses', 'search_products'], 'listing options is read-only')

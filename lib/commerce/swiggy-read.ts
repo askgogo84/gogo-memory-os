@@ -49,10 +49,11 @@ export async function readInstamartProducts(client: Reader, addressId: string, q
       const name = text(row?.displayName), variant = text(row?.quantityDescription)
       if (!id || !skuId || !productId || !name || !variant || row.isInStockAndAvailable !== true || choices.some(choice => choice.id === id && choice.skuId === skuId)) continue
       // Listed price only when the provider states the currency ("₹54"); bare numbers stay unknown.
-      const pricePaise = [row.price?.offerPrice, row.offerPrice, row.price?.mrp].map(explicitInrPaise).find(value => value !== null) ?? null
-      // Swiggy documents price.mrp/offerPrice as bare numbers with no unit. Record the shape of the first one so the unit
-      // can be confirmed against a known shelf price before any amount is shown (catalogue prices are not personal data).
-      if (!choices.length && row.price && typeof row.price === 'object') console.warn('INSTAMART_PRICE_SHAPE:', JSON.stringify({offerPrice: typeof row.price.offerPrice === 'number' ? row.price.offerPrice : typeof row.price.offerPrice, mrp: typeof row.price.mrp === 'number' ? row.price.mrp : typeof row.price.mrp, unitLevelPrice: typeof row.price.unitLevelPrice === 'string' ? row.price.unitLevelPrice.slice(0, 30) : null}))
+      // Swiggy documents price.offerPrice/mrp as bare numbers. Confirmed as rupees on production, 3 Dec: a 4 x 500 ml
+      // pack returned offerPrice 140 with unitLevelPrice "7/100 ml" (2,000 ml x ₹7/100 ml = ₹140).
+      const rupees = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0 && value < 1_000_000 ? Math.round(value * 100) : null
+      const pricePaise = [row.price?.offerPrice, row.offerPrice, row.price?.mrp].map(explicitInrPaise).find(value => value !== null)
+        ?? rupees(row.price?.offerPrice) ?? rupees(row.price?.mrp) ?? null
       choices.push({id, skuId, productId, name, variant, maxQuantity: Number.isSafeInteger(row.maxQuantity) && row.maxQuantity > 0 ? row.maxQuantity : null, pricePaise})
     }
   }
@@ -114,8 +115,14 @@ function indiaDay(ms: number) {
 
 export async function readDineoutSlots(client: Reader, restaurantId: string, dateIso: string, latitude: number, longitude: number) {
   if (!identity(restaurantId) || !/^\d{4}-\d{2}-\d{2}$/.test(dateIso)) throw new Error('commerce_slot_request_invalid')
-  const data = await client.readTool('get_available_slots', {restaurantId, date: dateIso, latitude, longitude})
-  if (data?.restaurantId !== restaurantId || !Array.isArray(data?.slots)) throw new Error('commerce_slots_invalid')
+  const raw = await client.readTool('get_available_slots', {restaurantId, date: dateIso, latitude, longitude})
+  // 3 Dec production: every slot read failed the old strict check. The documented payload sits under `data`, and the
+  // restaurant id may come back as a number or be omitted; a different restaurant's id is still refused.
+  const data = Array.isArray(raw?.slots) ? raw : raw?.data
+  if (!Array.isArray(data?.slots) || (data.restaurantId !== undefined && data.restaurantId !== null && String(data.restaurantId) !== restaurantId)) {
+    console.warn('DINEOUT_SLOTS_SHAPE:', JSON.stringify({top: Object.keys(raw || {}).sort().slice(0, 12), inner: Object.keys(raw?.data || {}).sort().slice(0, 12), idType: typeof (data?.restaurantId ?? raw?.restaurantId)}))
+    throw new Error('commerce_slots_invalid')
+  }
   const slots: DineoutSlot[] = []
   for (const row of data.slots.slice(0, 200)) {
     const displayTime = text(row?.displayTime, 20)

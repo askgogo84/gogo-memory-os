@@ -17,6 +17,8 @@ const result = (text: string, status: ScenesResult['status'] = 'completed'): Sce
 // Words that describe the ask rather than a genre or artist.
 const FILLER = new Set(['events', 'event', 'shows', 'show', 'gigs', 'gig', 'nights', 'night', 'things', 'to', 'do', 'happening', 'any', 'some', 'the', 'a', 'and', 'or', 'live', 'this', 'weekend', 'tonight', 'today', 'tomorrow', 'upcoming', 'best', 'good'])
 
+const GENRE_WORDS = [['music', 'gig', 'concert'], ['comedy', 'standup', 'stand', 'comic', 'mic'], ['party', 'partie', 'nightlife', 'club', 'clubbing', 'nye'], ['workshop', 'class'], ['food', 'drink', 'tasting']]
+
 export function parseScenesAsk(text: string): {query: string; area: string} | null {
   const request = text.trim().replace(/\s+/g, ' ').replace(/\s*[.!?]+$/, '').replace(/[.!?]\s+(?:Read only\.\s*)?(?:Do not|Don't)\s+(?:book|buy|pay|order)(?:(?:,|\s+or)\s+(?:book|buy|pay|order))*(?:\s+(?:anything|tickets?))?$/i, '').replace(/[.!?]\s+Read only$/i, '')
   if (request.length > 240) return null
@@ -54,7 +56,8 @@ export async function trySwiggyScenesChat(input: {telegramId: string | number; t
 
   let stage = 'area'
   try {
-    const {point} = await locateSwiggyArea(ask.area, [ask.area + ', India', 'event venues in ' + ask.area, 'restaurants in ' + ask.area], deps.places ?? searchPlaces)
+    const {point, places} = await locateSwiggyArea(ask.area, [ask.area + ', India', 'restaurants in ' + ask.area, 'cafes in ' + ask.area, 'event venues in ' + ask.area], deps.places ?? searchPlaces)
+    if (!point) console.warn('SCENES_AREA_UNVERIFIED:', JSON.stringify({places: places.length, withPoint: places.filter(place => place.lat !== undefined && place.lng !== undefined).length}))
     if (!point || point.lat === undefined || point.lng === undefined) return result('I could not verify that Scenes search area. Include the neighborhood and city, such as Indiranagar, Bengaluru.', 'blocked')
     const client = (deps.client ?? (key => new CommerceMcpClient('swiggy', 'scenes', key)))(token.accessToken)
     stage = 'discover'
@@ -66,7 +69,11 @@ export async function trySwiggyScenesChat(input: {telegramId: string | number; t
     if (words.length) {
       // A genre ask ("comedy", "music") maps to one of Swiggy's own collection chips; anything else is matched by name.
       const chips = Array.isArray(home.collectionChips) ? home.collectionChips.slice(0, 40) : []
-      const chip = chips.find((row: any) => { const label = ' ' + normalized(clean(row?.label, 60)) + ' '; return clean(row?.collectionIdentifier, 120) && words.some(word => label.includes(' ' + word + ' ')) })
+      // Swiggy's genre labels vary ("Music", "Gigs", "Stand-up"); match the ask's words and their everyday equivalents.
+      const wanted = new Set(words.flatMap(word => [word, word.replace(/s$/, ''), ...(GENRE_WORDS.find(group => group.includes(word.replace(/s$/, ''))) ?? [])]))
+      const chip = chips.find((row: any) => { const label = normalized(clean(row?.label, 60)).split(' ').map(part => part.replace(/s$/, '')); return clean(row?.collectionIdentifier, 120) && label.some(part => wanted.has(part)) })
+      // Genre labels are Swiggy catalogue text, not user data; recorded when nothing matched so the list can be tuned.
+      if (!chip) console.warn('SCENES_GENRE_UNMATCHED:', JSON.stringify({chips: chips.map((row: any) => clean(row?.label, 30)).slice(0, 20)}))
       if (chip) {
         stage = 'collection'
         const collection = events(await client.readTool('get_events_collection', {collectionIdentifier: clean(chip.collectionIdentifier, 120), latitude: point.lat, longitude: point.lng}))
