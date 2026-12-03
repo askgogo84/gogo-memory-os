@@ -569,7 +569,7 @@ async function getEventsForTarget(accessToken: string, target: CalendarDateTarge
   return fetchPrimaryCalendarEvents(accessToken, range.timeMin, range.timeMax, 'GCAL_TARGET_EVENTS_FAILED')
 }
 
-function findConflictingEvents(events: any[], startIso: string, endIso: string) {
+export function findConflictingEvents(events: any[], startIso: string, endIso: string) {
   const start = new Date(startIso).getTime()
   const end = new Date(endIso).getTime()
 
@@ -578,6 +578,9 @@ function findConflictingEvents(events: any[], startIso: string, endIso: string) 
     const eventEnd = event?.end?.dateTime
 
     if (!eventStart || !eventEnd) return false
+    // Not a clash: a cancelled occurrence, an event Google marks as "free", or an invitation the person declined.
+    if (event?.status === 'cancelled' || event?.transparency === 'transparent') return false
+    if (Array.isArray(event?.attendees) && event.attendees.some((a: any) => a?.self && a?.responseStatus === 'declined')) return false
 
     const existingStart = new Date(eventStart).getTime()
     const existingEnd = new Date(eventEnd).getTime()

@@ -1,6 +1,6 @@
 // A stated end time or length sets the new event's duration; anything unclear keeps the 30-minute default.
 import assert from 'node:assert/strict'
-import { quotedEventTitle, statedEventMinutes } from '../lib/bot/handlers/calendar-actions'
+import { findConflictingEvents, quotedEventTitle, statedEventMinutes } from '../lib/bot/handlers/calendar-actions'
 
 const at = (hour: number, minute = 0) => ({hour, minute})
 // 3 Dec live test: this request created a 30-minute event.
@@ -20,4 +20,14 @@ assert.equal(quotedEventTitle('Create a calendar event titled Cobalt Kite QA 4DE
 assert.equal(quotedEventTitle('add an event called Family dinner on 20 December at 7 pm'), 'Family dinner')
 assert.equal(quotedEventTitle('Create a calendar event titled "Quoted name" tomorrow at 6 am'), 'Quoted name')
 assert.equal(quotedEventTitle('add meeting tomorrow at 4 pm'), undefined)
+// Conflicts: only events that really occupy the person's time in the window.
+const slot = (start: string, end: string, extra: object = {}) => ({summary: 'Daily Connect-Standup Call', start: {dateTime: start}, end: {dateTime: end}, ...extra})
+const clash = (events: object[]) => findConflictingEvents(events, '2026-12-05T06:00:00+05:30', '2026-12-05T06:15:00+05:30').length
+assert.equal(clash([slot('2026-12-05T06:00:00+05:30', '2026-12-05T06:30:00+05:30')]), 1)
+assert.equal(clash([slot('2026-12-05T06:15:00+05:30', '2026-12-05T06:45:00+05:30')]), 0, 'back-to-back is not a clash')
+assert.equal(clash([slot('2026-12-05T06:00:00+05:30', '2026-12-05T06:30:00+05:30', {status: 'cancelled'})]), 0)
+assert.equal(clash([slot('2026-12-05T06:00:00+05:30', '2026-12-05T06:30:00+05:30', {transparency: 'transparent'})]), 0)
+assert.equal(clash([slot('2026-12-05T06:00:00+05:30', '2026-12-05T06:30:00+05:30', {attendees: [{self: true, responseStatus: 'declined'}]})]), 0)
+assert.equal(clash([slot('2026-12-05T06:00:00+05:30', '2026-12-05T06:30:00+05:30', {attendees: [{email: 'nithin@example.com', responseStatus: 'declined'}, {self: true, responseStatus: 'accepted'}]})]), 1)
+assert.equal(clash([{summary: 'Holiday', start: {date: '2026-12-05'}, end: {date: '2026-12-06'}}]), 0)
 console.log('Calendar stated-duration fixtures passed')
