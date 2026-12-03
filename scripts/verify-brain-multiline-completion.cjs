@@ -31,6 +31,7 @@ const stubs = {
   '../email/connect-phrases': { isConnectMailAsk: () => false },
   '../bot/stop-reminder-phrase': { isStopOneReminder: () => false },
   './system-diagnostic': { classifyDiagnosticAsk: () => null },
+  './forgotten-turns': { redactForgottenTurns: turns => turns },
   './governed-run-context': { currentGovernedRun: () => null, currentGovernedForeground: () => null, requiresGovernedProviderBoundary: () => false },
   '../services/sarvam-gate': { sarvamEnabled: () => false },
   './payment-confirmation': { PAYMENT_GATE: /(?!)/ },
