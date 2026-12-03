@@ -7,6 +7,7 @@ import { searchWebResults, type WebSearchResult } from '@/lib/web-search'
 import { searchCreditIQLiveFlights } from '@/lib/integrations/creditiq-travel'
 import { redactSecretShapedText } from '@/lib/bot/memory-redaction'
 import { formatBrowserFlightResult, formatRoundTripResult, roundTripSearchLink, runLiveFlightBrowserTask } from './travel-browser-task'
+import { limitFlightResultRows } from './flight-pick'
 import { sanitizeBrowserReadDiagnostics, type BrowserReadDiagnostic } from './browser-read-diagnostics'
 import {enqueueTravelResearch} from './travel-research-queue'
 import type { CreditIQFlightResult } from '@/lib/integrations/creditiq-travel'
@@ -40,6 +41,7 @@ type TravelContext = {
   nonStop?: boolean
   timeOfDay?: TimeOfDay
   departureCutoff?: DeparturePreference
+  flightOptionLimit?: number
 }
 type DateRelevance = 'matched' | 'unknown' | 'mismatched'
 
@@ -233,11 +235,19 @@ export function flightSearchPreferences(text: string) {
   const adultText = text.match(/\b(\d+|one|two|three|four|five|six|seven|eight|nine)\s+adults?\b/i)?.[1]?.toLowerCase()
   const adults = adultText ? words[adultText] ?? Number(adultText) : 1
   const departureCutoff = departureCutoffFrom(text)
+  const flightOptionLimit = flightOptionLimitFrom(text)
   const timeOfDay = timeOfDayFrom(text, !departureCutoff)
   const dates = text.match(/\bround trip\b.*?\bdeparting (\d{4}-\d{2}-\d{2}) returning (\d{4}-\d{2}-\d{2})\b/i)
   return {cabin, adults, nonStop: /\b(?:non[- ]?stop|direct flights?)\b/i.test(text), ...(timeOfDay ? { timeOfDay } : {}),
     ...(departureCutoff ? { departureCutoff } : {}),
+    ...(flightOptionLimit ? { flightOptionLimit } : {}),
     ...(dates ? { roundTrip: true, startDate: dates[1], returnDate: dates[2] } : {})}
+}
+
+function flightOptionLimitFrom(text: string): number | undefined {
+  const count = text.match(/\b(?:show|list|give|find|compare|return)\s+(?:me\s+)?(?:(?:up to|only|the|top|best|cheapest)\s+)*(\d{1,2}|one|two|three|four|five|six|seven|eight|nine)\s+(?:(?:non[- ]?stop|direct|cheapest|verified|flight)\s+)*(?:flights?|departures?|options?|fares?)\b/i)?.[1]
+  const limit = countOf(count)
+  return limit && Math.min(limit, 5) || undefined
 }
 
 export function timeOfDayFrom(text: string, inferLateCutoff = true): TimeOfDay | undefined {
@@ -420,7 +430,7 @@ export async function executeTravelResearch(params:{actor:AgentActor;surface:Age
       if(browserTask?.options?.length){
         const completedAt = new Date().toISOString()
         const timedBrowser = filterFlightDepartureTimes(browserTask.options, flight => flight.departure, context)
-        const top = timedBrowser.rows.slice(0,8)
+        const top = limitFlightResultRows(timedBrowser.rows, context.flightOptionLimit, Boolean(context.roundTrip && context.returnDate))
         const sourceUrl = browserTask.browser?.sourceUrl || browserTask.browser?.url || ''
         const results = top.length === 0 ? '' : context.roundTrip && context.returnDate
           ? formatRoundTripResult(context,top,sourceUrl)
@@ -458,6 +468,7 @@ export type FlightBrief = {
   nonStop?: boolean
   timeOfDay?: TimeOfDay | 'any'
   departureCutoff?: DeparturePreference
+  flightOptionLimit?: number
   useDefaults?: boolean
   /** The person asked to watch or be alerted about fares; Gogo can't watch fares yet, so it says so. */
   watchAsked?: boolean
@@ -565,6 +576,8 @@ export function parseFlightBriefText(raw: string, now = new Date(), timezone = '
   if (cabin) brief.cabin = cabin
   if (/\b(?:non[\s-]*stop|direct\s+flights?)\b/i.test(text)) brief.nonStop = true
   const cutoff = departureCutoffFrom(text)
+  const optionLimit = flightOptionLimitFrom(text)
+  if (optionLimit) brief.flightOptionLimit = optionLimit
   if (cutoff) brief.departureCutoff = cutoff
   const tod = timeOfDayFrom(text, !cutoff)
   if (tod) brief.timeOfDay = tod
@@ -691,15 +704,16 @@ export function flightLegs(brief: FlightBrief): FlightLeg[] {
   const partOfDay = b.timeOfDay && b.timeOfDay !== 'any' ? `, departing in the ${b.timeOfDay}` : ''
   const cutoff = b.departureCutoff && b.departureCutoff !== 'invalid' ? `, departing ${cutoffLabel(b.departureCutoff)}` : ''
   const timing = partOfDay + cutoff
+  const shortlist = b.flightOptionLimit ? ` Show up to ${b.flightOptionLimit} flight options.` : ''
   const make = (from: string, to: string, date: string): FlightLeg => ({
     from, to, date, label: `${from} to ${to}, ${dayLabel(date)}`,
-    text: `Compare ${b.nonStop ? 'non-stop ' : ''}flights from ${from} to ${to} on ${date} for ${adults} adult${adults === 1 ? '' : 's'} in ${CABIN_TEXT[b.cabin!]}${timing}. Research only; do not book or pay.`,
+    text: `Compare ${b.nonStop ? 'non-stop ' : ''}flights from ${from} to ${to} on ${date} for ${adults} adult${adults === 1 ? '' : 's'} in ${CABIN_TEXT[b.cabin!]}${timing}.${shortlist} Research only; do not book or pay.`,
   })
   const origin = b.originCode || b.originLabel || ''
   const destination = b.destinationCode || b.destinationLabel || ''
   // 17 Oct: a round trip is ONE search for the exact dates (Google returns the round-trip total).
   if (b.tripType === 'round_trip' && b.returnDate) return [{ from: origin, to: destination, date: b.departDate!, label: `${origin} to ${destination}, ${dayLabel(b.departDate!)} and back ${dayLabel(b.returnDate)}`,
-    text: `Compare ${b.nonStop ? 'non-stop ' : ''}round trip flights from ${origin} to ${destination} departing ${b.departDate} returning ${b.returnDate} for ${adults} adult${adults === 1 ? '' : 's'} in ${CABIN_TEXT[b.cabin!]}${timing}. Research only; do not book or pay.` }]
+    text: `Compare ${b.nonStop ? 'non-stop ' : ''}round trip flights from ${origin} to ${destination} departing ${b.departDate} returning ${b.returnDate} for ${adults} adult${adults === 1 ? '' : 's'} in ${CABIN_TEXT[b.cabin!]}${timing}.${shortlist} Research only; do not book or pay.` }]
   return [make(origin, destination, b.departDate!)]
 }
 
