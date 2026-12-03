@@ -44,7 +44,6 @@ export async function trySwiggyDineoutChat(input: {telegramId: string | number; 
 
   try {
     const areas = ask.area.split(',').map(normalized).filter(Boolean)
-    const places = await (deps.places ?? searchPlaces)(ask.area + ', India')
     // A city may be written either way ("Bengaluru" in the ask, "Bangalore" in the place record); the neighbourhood
     // itself must still appear literally. 3 Dec: the documented example area failed on production.
     const accepted = areas.map(area => {
@@ -52,10 +51,20 @@ export async function trySwiggyDineoutChat(input: {telegramId: string | number; 
       // Only a part that is the city itself gains aliases; a neighbourhood's resolver aliases also list its city.
       return place.city && place.querySuffix === place.city + ' India' ? place.aliases.map(normalized) : [area]
     })
-    const point = places.find(place => {
+    // A bare neighbourhood is not a business listing, so the places provider can return nothing for it
+    // (3 Dec production: zero places for the documented example). A venue inside the named area gives the
+    // same search centre, so fall back to listings there; every candidate must still name each area part.
+    const inArea = (place: {title: string; address: string; lat?: number; lng?: number}) => {
       const location = ' ' + normalized(place.title + ' ' + place.address) + ' '
       return place.lat !== undefined && place.lng !== undefined && accepted.every(names => names.some(name => location.includes(' ' + name + ' ')))
-    })
+    }
+    let places: Awaited<ReturnType<typeof searchPlaces>> = []
+    let point: (typeof places)[number] | undefined
+    for (const lookup of [ask.area + ', India', (ask.date ? 'restaurants' : ask.query) + ' in ' + ask.area, 'restaurants in ' + ask.area]) {
+      places = await (deps.places ?? searchPlaces)(lookup)
+      point = places.find(inArea)
+      if (point) break
+    }
     // Counts only, never place text, so a provider shape change is diagnosable.
     if (!point) console.warn('DINEOUT_AREA_UNVERIFIED:', JSON.stringify({places: places.length, withPoint: places.filter(place => place.lat !== undefined && place.lng !== undefined).length, parts: areas.length}))
     if (!point || point.lat === undefined || point.lng === undefined) return result('I could not verify that Dineout search area. Include the neighborhood and city, such as Indiranagar, Bengaluru.', 'blocked')

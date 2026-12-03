@@ -14,7 +14,7 @@ import {withSwiggyAttribution} from './swiggy-attribution'
 // existing food search keeps handling these messages exactly as before.
 
 export type SwiggyFoodChatResult = {text: string; handledBy: 'swiggy-food-chat'; status: 'completed' | 'blocked'; runId: null; capability: 'commerce'; risk: 'low'; mutated: false}
-export type FoodAsk = {dish: string | null; restaurant: string | null; vegetarian: boolean; pin?: string; home?: true; limit?: number}
+export type FoodAsk = {dish: string | null; restaurant: string | null; vegetarian: boolean; pin?: string; home?: true; label?: string; limit?: number}
 
 const SWIGGY_APP = 'https://www.swiggy.com'
 const NOT_FOOD = /\b(?:instamart|dineout|genie|minis|status|refund|refunds|invoice|bill|receipt|account|offers?|coupons?|track|tracking|delivered|cancel|order\s+history|my\s+orders?|grocer(?:y|ies)|medicines?|pharmacy|cab|ride|taxi)\b/i
@@ -46,7 +46,11 @@ export function parseSwiggyFoodAsk(text: string): FoodAsk | null {
   const home = discovery
     ? request.match(/\s+swiggy(?:\s+food)?\s+(?:for|at|to)\s+my\s+(?:saved\s+)?home(?:\s+address)?[.!?]*$/i)
     : null
-  const address = location || home
+  // Any other saved address can be named by its own Swiggy label: "... on Swiggy for my Mom Home New address".
+  const labelled = discovery && !home
+    ? request.match(/\s+swiggy(?:\s+food)?\s+(?:for|at|to)\s+my\s+(?:saved\s+)?([\p{L}\p{N}][\p{L}\p{N} '’-]{0,38}?)\s+address[.!?]*$/iu)
+    : null
+  const address = location || home || labelled
   const value = address ? request.slice(0, address.index) + ' Swiggy'
     : discovery ? request : original
   if (value.length < 8 || value.length > 200 || NOT_FOOD.test(value) || NOT_OURS.test(value)) return null
@@ -68,7 +72,7 @@ export function parseSwiggyFoodAsk(text: string): FoodAsk | null {
   const restaurant = cleanPart(m[2])
   if (!dish && !restaurant) return null
   if (dish && /^(?:food|something|anything|dinner|lunch|breakfast)$/i.test(dish)) return restaurant ? {dish: null, restaurant, vegetarian} : null
-  return {dish, restaurant, vegetarian, ...(location ? {pin: location[2]} : {}), ...(home ? {home: true as const} : {}), ...(limit ? {limit} : {})}
+  return {dish, restaurant, vegetarian, ...(location ? {pin: location[2]} : {}), ...(home ? {home: true as const} : {}), ...(labelled ? {label: labelled[1].trim()} : {}), ...(limit ? {limit} : {})}
 }
 
 const result = (text: string, status: SwiggyFoodChatResult['status']): SwiggyFoodChatResult =>
@@ -119,9 +123,10 @@ export async function trySwiggyFoodChat(params: {telegramId: number | string; te
     const page = await readSwiggyAddressBook(client)
     const matching = ask.pin
       ? page.addresses.filter(address => address.addressLine.match(/\b\d{6}\b/g)?.includes(ask.pin!))
-      : ask.home ? page.addresses.filter(address => address.category === 'Home' || /^home$/i.test(address.label.trim())) : page.addresses
-    if ((ask.pin || ask.home) && (page.hasMore || matching.length !== 1)) {
-      const requestedAddress = ask.pin ? 'for PIN ' + ask.pin : 'labelled Home'
+      : ask.home ? page.addresses.filter(address => address.category === 'Home' || /^home$/i.test(address.label.trim()))
+      : ask.label ? page.addresses.filter(address => address.label.trim().toLowerCase() === ask.label!.toLowerCase()) : page.addresses
+    if ((ask.pin || ask.home || ask.label) && (page.hasMore || matching.length !== 1)) {
+      const requestedAddress = ask.pin ? 'for PIN ' + ask.pin : 'labelled ' + (ask.label || 'Home')
       // Say which check failed so the owner can fix it or ask by PIN; show only labels and saved lines they already own.
       const brief = (address: CommerceAddress) => `• ${address.label}: ${address.addressLine.replace(/\s+/g, ' ').trim().slice(0, 70)}`
       const reason = page.hasMore
@@ -129,8 +134,11 @@ export async function trySwiggyFoodChat(params: {telegramId: number | string; te
         : matching.length > 1
           ? `${matching.length} saved Swiggy addresses are ${requestedAddress}:\n${matching.slice(0, 5).map(brief).join('\n')}`
           : `None of your ${page.addresses.length} saved Swiggy addresses is ${requestedAddress}.` + (page.addresses.length ? `\nSaved: ${[...new Set(page.addresses.map(address => address.label))].slice(0, 8).join(', ')}` : '')
-      const next = ask.home
-        ? 'Ask again with the PIN, for example "Find ' + subject + ' on Swiggy near <area>, <city>, PIN <6-digit PIN>", or tag one address Home in Swiggy.'
+      const next = matching.length > 1
+        ? 'Ask again with the PIN, for example "Find ' + subject + ' on Swiggy near <area>, <city>, PIN <6-digit PIN>".'
+        : (ask.home || ask.label) && page.addresses.length
+        ? 'Ask again naming a saved address, for example "Find ' + subject + ' on Swiggy for my ' + page.addresses[0].label + ' address", or tag one address Home in Swiggy.'
+        : ask.home ? 'Add a Home address in Swiggy, then ask again.'
         : 'Choose the delivery address in Swiggy before checking its listings or fees.'
       return result(withSwiggyAttribution(
         'I could not verify one saved Swiggy address ' + requestedAddress + '. ' + reason + '\n' + next + ' Nothing was added or ordered.\n\n' + foodHandoff(),

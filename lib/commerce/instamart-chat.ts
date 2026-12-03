@@ -42,14 +42,15 @@ export function parseInstamartOrderRequest(text: string): string | null {
   return raw ? cleanSubject(raw) : null
 }
 
-export function parseInstamartLookup(text: string): {subject: string; home: boolean} | null {
+export function parseInstamartLookup(text: string): {subject: string; home: boolean; label?: string} | null {
   const value = text.trim()
     .replace(/[.!?]\s+(?:do not|don't) (?:order or pay|add anything to (?:my|the|a|any) cart)[.!?]*$/i, '')
     .replace(/[.!?]\s+show(?: me)? (?:(?:the|up to three|three|3) )?(?:options|prices)[.!?]*$/i, '')
-  const match = /^(?:please\s+)?(?:find|show(?: me)?|look for|search for|check (?:the )?prices? (?:of|for))\s+(.{1,120}?)\s+(?:on|in|from)\s+(?:swiggy\s+)?instamart(?:\s+(?:for|at)\s+(?:my\s+)?(home)(?:\s+address)?)?[.!?]*$/i.exec(value)
+  const match = /^(?:please\s+)?(?:find|show(?: me)?|look for|search for|check (?:the )?prices? (?:of|for))\s+(.{1,120}?)\s+(?:on|in|from)\s+(?:swiggy\s+)?instamart(?:\s+(?:for|at)\s+(?:my\s+)?(home)(?:\s+address)?|\s+(?:for|at)\s+my\s+(?:saved\s+)?([\p{L}\p{N}][\p{L}\p{N} '’-]{0,38}?)\s+address)?[.!?]*$/iu.exec(value)
   if (!match || /\b(?:add|buy|checkout|pay|compare|against)\b/i.test(match[1])) return null
   const subject = cleanSubject(match[1])
-  return subject ? {subject, home: Boolean(match[2])} : null
+  // A saved address can be named by its own Swiggy label ("for my Mom Home New address"); it must match exactly one.
+  return subject ? {subject, home: Boolean(match[2]), ...(match[3] ? {label: match[3].trim()} : {})} : null
 }
 
 // Single digit 1-3 or an ordinal only. PIN codes, amounts, sign-in codes and longer numbers never match.
@@ -145,7 +146,7 @@ async function chooseAddress(owner: string, addresses: CommerceAddress[]): Promi
   return addresses.length === 1 ? addresses[0] : null
 }
 
-async function lookupInstamartProducts(owner: string, {subject, home}: {subject: string; home: boolean}): Promise<InstamartChatResult> {
+async function lookupInstamartProducts(owner: string, {subject, home, label}: {subject: string; home: boolean; label?: string}): Promise<InstamartChatResult> {
   if (!commerceEnabled('swiggy', owner)) return result('Instamart search is unavailable for this AskGogo account. Check prices in the Swiggy app.', 'blocked')
   const token = await readCommerceConnection(owner, 'swiggy').catch(() => null)
   if (!token) return result('Connect your Swiggy account first, then ask me again: ' + connectLink(), 'blocked')
@@ -153,15 +154,16 @@ async function lookupInstamartProducts(owner: string, {subject, home}: {subject:
     const client = new CommerceMcpClient('swiggy', 'grocery', token.accessToken)
     const page = await readSwiggyAddressBook(client)
     if (!page.addresses.length) return result('Add a delivery address in the Swiggy app, then ask me to search Instamart again.', 'blocked')
-    const address = page.hasMore ? null : home ? chooseSavedAddress(page.addresses, 'Home') : await chooseAddress(owner, page.addresses)
+    const address = page.hasMore ? null : label ? chooseSavedAddress(page.addresses, label) : home ? chooseSavedAddress(page.addresses, 'Home') : await chooseAddress(owner, page.addresses)
     if (!address) {
       // Name what was found so the owner is not left guessing; labels and saved lines only, never phone numbers.
       const listed = page.addresses.slice(0, 6).map(saved => '• ' + saved.label + ': ' + saved.addressLine.replace(/\s+/g, ' ').trim().slice(0, 60)).join('\n')
       const why = page.hasMore ? 'Your Swiggy account has more saved addresses than I can check (' + page.addresses.length + ' read).'
+        : label ? 'I could not find exactly one saved Swiggy address labelled "' + label + '" among ' + page.addresses.length + '.'
         : home ? 'I could not find exactly one saved Swiggy address labelled Home among ' + page.addresses.length + '.'
         : 'Your Swiggy account has ' + page.addresses.length + ' saved addresses and you have not chosen one for Instamart yet.'
       return result('I could not identify one saved delivery address for this search. ' + why + '\n' + listed
-        + '\n\nIf one of these is your Home address, ask again ending with "for my Home address". You can search for ' + subject + ' with the address selected in the Swiggy app. Nothing was added to your cart.', 'paused')
+        + '\n\nAsk again naming one, for example "Find ' + subject + ' on Swiggy Instamart for my ' + (page.addresses[0]?.label || 'Home') + ' address". Nothing was added to your cart.', 'paused')
     }
     const options = (await readInstamartProducts(client, address.id, subject)).slice(0, 3)
     const lines = options.map((option, index) => (index + 1) + '. ' + option.name + ' — ' + option.variant + ' — ' + rupees(option.pricePaise))

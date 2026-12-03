@@ -243,7 +243,10 @@ export async function searchCreditIQLiveHotels(params: {
     preferences: null,
   })
   const headers = signedServiceHeaders(rawBody)
+  // Reasons only, never request or response content: every miss used to be silent.
+  const miss = (reason: string) => { console.warn('CREDITIQ_HOTELS_UNAVAILABLE:', JSON.stringify({reason})); return null }
   if (!headers) {
+    miss('no_service_auth')
     return { live:false, source:'creditiq', coverage:null, hotels:[], fetchedAt:new Date().toISOString(), requiresServiceAuth:true }
   }
 
@@ -257,11 +260,11 @@ export async function searchCreditIQLiveHotels(params: {
       signal: controller.signal,
       cache: 'no-store',
     })
-    if (!response.ok) return null
+    if (!response.ok) return miss('http_' + response.status)
     const body: any = await response.json().catch(() => null)
-    if (!body || body?.contract !== 'gogo-creditiq-travel-v1') return null
+    if (!body || body?.contract !== 'gogo-creditiq-travel-v1') return miss('contract')
     const hotels = Array.isArray(body?.hotels) ? body.hotels : Array.isArray(body?.offers) ? body.offers : []
-    if (!hotels.length) return null
+    if (!hotels.length) return miss('no_hotels')
     const source = clean(body?.inventory?.source || body?.coverage?.provider || body?.source || 'creditiq',80)
     const live = body?.inventory?.live === true
     return {

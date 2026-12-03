@@ -37,6 +37,14 @@ assert.deepEqual(calls, [])
 // 3 Dec live replay: the place record spells the city "Bangalore"; the neighbourhood must still match literally.
 assert.equal((await ask(query, {places: async () => [{title: 'Indiranagar', address: 'Bangalore, Karnataka', lat: 12.97, lng: 77.64}]}))?.status, 'completed')
 assert.equal((await ask(query, {places: async () => [{title: 'Koramangala', address: 'Bangalore, Karnataka', lat: 12.97, lng: 77.64}]}))?.status, 'blocked')
+{ // The provider has no listing for the bare area; a venue inside it supplies the search centre.
+  const asked: string[] = []
+  const viaVenue = await ask(query, {places: async (q: string) => { asked.push(q); return asked.length === 1 ? [] : [{title: 'Example Trattoria', address: '12th Main Rd, Indiranagar, Bengaluru, Karnataka 560038', lat: 12.97, lng: 77.64}] }})
+  assert.equal(viaVenue?.status, 'completed')
+  assert.deepEqual(asked, ['Indiranagar, Bengaluru, India', 'Italian restaurants in Indiranagar, Bengaluru'])
+  const elsewhere = await ask(query, {places: async () => [{title: 'Example Trattoria', address: 'Koramangala, Bengaluru', lat: 12.93, lng: 77.62}]})
+  assert.equal(elsewhere?.status, 'blocked')
+}
 calls.length = 0
 assert.match((await ask(query))!.text, /Powered by Dineout[\s\S]*Example Kitchen/)
 const slots = await ask('Check slots at Example Kitchen in Indiranagar, Bengaluru on 2026-12-04 on Swiggy Dineout')

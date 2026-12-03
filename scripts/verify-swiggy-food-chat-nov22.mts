@@ -30,6 +30,23 @@ assert.deepEqual(f.parseSwiggyFoodAsk(homeFood), {dish: 'masala dosa', restauran
 const liveHomeFood = 'Find three masala dosa options on Swiggy Food for my home address. Read only. Do not add anything to my cart, order, or pay.'
 assert.deepEqual(f.parseSwiggyFoodAsk(liveHomeFood), {dish: 'masala dosa', restaurant: null, vegetarian: false, home: true, limit: 3})
 assert.equal(f.parseSwiggyFoodAsk(liveHomeFood + ' Then order it.'), null)
+// 3 Dec: the owner's account had no Home tag, so a saved address can be named by its own label.
+const labelFood = 'Find three masala dosa options on Swiggy Food for my Mom Home New address. Read only. Do not add anything to my cart, order, or pay.'
+assert.deepEqual(f.parseSwiggyFoodAsk(labelFood), {dish: 'masala dosa', restaurant: null, vegetarian: false, label: 'Mom Home New', limit: 3})
+{
+  const picked: unknown[] = []
+  const reply = await f.trySwiggyFoodChat({telegramId: -3902574319362690, text: labelFood, explicitProvider: true}, {
+    enabled: () => true, token: async () => ({accessToken: 'fixture'}),
+    client: () => ({readTool: async (tool: string, args: any) => {
+      if (tool === 'get_addresses') return {addresses: [{id: 'w', addressLine: 'Synthetic office', addressTag: 'Work'}, {id: 'm', addressLine: 'Synthetic house', addressTag: 'Mom Home New', addressCategory: 'other'}], pagination: {hasMore: false}}
+      picked.push(args.addressId)
+      return {restaurants: [{id: '1', name: 'Dosa place 1', availabilityStatus: 'OPEN'}]}
+    }}),
+  })
+  assert.equal(reply.status, 'completed')
+  assert.deepEqual(picked, ['m'])
+  assert.match(reply.text, /delivering to your Mom Home New address/)
+}
 assert.equal(f.parseSwiggyFoodAsk(localFood + ' Then order it.'), null)
 
 // Matching and address choice.
