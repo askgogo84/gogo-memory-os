@@ -40,6 +40,17 @@ assert.doesNotMatch(named!.text, /Standup/)
 
 const none = await run('Find jazz in Indiranagar, Bengaluru on Swiggy Scenes')
 assert.match(none!.text, /^Events near Indiranagar, Bengaluru[\s\S]*Example Standup Night[\s\S]*Nothing matched "jazz" exactly/)
+{ // No chips and no name match: Swiggy's own event search supplies up to four suggestions.
+  const seen: string[] = []
+  const viaSearch = await run('Find jazz in Indiranagar, Bengaluru on Swiggy Scenes', {...deps(), client: () => ({readTool: async (tool: string, args: any) => {
+    seen.push(tool)
+    if (tool === 'discover_events') return {events: home.events, collectionChips: []}
+    assert.deepEqual(args, {query: 'jazz', latitude: 12.97, longitude: 77.64})
+    return {suggestions: [{eventId: 's1', eventName: 'Example Jazz Quartet', location: 'Example Club, Indiranagar'}, {eventName: 'no id'}]}
+  }})})
+  assert.deepEqual(seen, ['discover_events', 'search_events'])
+  assert.match(viaSearch!.text, /^Scenes matches for "jazz" near Indiranagar, Bengaluru\nPowered by Swiggy Scenes\nExample Jazz Quartet · Example Club, Indiranagar\n\n[\s\S]*Nothing was booked\.$/)
+}
 const all = await run('Find events in Indiranagar, Bengaluru on Swiggy Scenes')
 assert.doesNotMatch(all!.text, /Nothing matched/)
 assert.equal((all!.text.match(/duplicate|no id/g) || []).length, 0)

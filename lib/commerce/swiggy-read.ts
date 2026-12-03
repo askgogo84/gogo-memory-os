@@ -118,6 +118,10 @@ export async function readDineoutSlots(client: Reader, restaurantId: string, dat
   const raw = await client.readTool('get_available_slots', {restaurantId, date: dateIso, latitude, longitude})
   // 3 Dec production: every slot read failed the old strict check. The documented payload sits under `data`, and the
   // restaurant id may come back as a number or be omitted; a different restaurant's id is still refused.
+  // Second production run: Swiggy answers a day with nothing bookable as {restaurantId, date, message} with no
+  // slots array at all. That is a valid "no slots" answer for this restaurant, not a malformed reply.
+  const noSlots = (body: any) => body && !('slots' in body) && typeof body.message === 'string' && body.restaurantId !== undefined && String(body.restaurantId) === restaurantId
+  if (noSlots(raw) || noSlots(raw?.data)) return []
   const data = Array.isArray(raw?.slots) ? raw : raw?.data
   if (!Array.isArray(data?.slots) || (data.restaurantId !== undefined && data.restaurantId !== null && String(data.restaurantId) !== restaurantId)) {
     console.warn('DINEOUT_SLOTS_SHAPE:', JSON.stringify({top: Object.keys(raw || {}).sort().slice(0, 12), inner: Object.keys(raw?.data || {}).sort().slice(0, 12), idType: typeof (data?.restaurantId ?? raw?.restaurantId)}))

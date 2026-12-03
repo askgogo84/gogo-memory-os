@@ -73,7 +73,7 @@ export async function trySwiggyScenesChat(input: {telegramId: string | number; t
       const wanted = new Set(words.flatMap(word => [word, word.replace(/s$/, ''), ...(GENRE_WORDS.find(group => group.includes(word.replace(/s$/, ''))) ?? [])]))
       const chip = chips.find((row: any) => { const label = normalized(clean(row?.label, 60)).split(' ').map(part => part.replace(/s$/, '')); return clean(row?.collectionIdentifier, 120) && label.some(part => wanted.has(part)) })
       // Genre labels are Swiggy catalogue text, not user data; recorded when nothing matched so the list can be tuned.
-      if (!chip) console.warn('SCENES_GENRE_UNMATCHED:', JSON.stringify({chips: chips.map((row: any) => clean(row?.label, 30)).slice(0, 20)}))
+      if (!chip) console.warn('SCENES_GENRE_UNMATCHED:', JSON.stringify({chips: chips.map((row: any) => clean(row?.label, 30)).slice(0, 20), keys: Object.keys(home).sort().slice(0, 12)}))
       if (chip) {
         stage = 'collection'
         const collection = events(await client.readTool('get_events_collection', {collectionIdentifier: clean(chip.collectionIdentifier, 120), latitude: point.lat, longitude: point.lng}))
@@ -82,6 +82,19 @@ export async function trySwiggyScenesChat(input: {telegramId: string | number; t
       if (!matched) {
         const byName = listed.filter(event => { const hay = ' ' + normalized(event.name + ' ' + event.venue) + ' '; return words.some(word => hay.includes(' ' + word + ' ')) })
         if (byName.length) { listed = byName; heading = 'Events matching "' + ask.query + '" near ' + ask.area; matched = true }
+      }
+      if (!matched) {
+        // Production returned no genre chips, so a genre or artist ask falls back to Swiggy's own event search
+        // (at most four suggestions, matched by show or artist name).
+        stage = 'search'
+        const found = await client.readTool('search_events', {query: words.join(' ').slice(0, 80), latitude: point.lat, longitude: point.lng})
+        const suggestions: string[] = []
+        for (const row of Array.isArray(found?.suggestions) ? found.suggestions.slice(0, 4) : []) {
+          const name = clean(row?.eventName, 120)
+          if (name && clean(row?.eventId, 80)) suggestions.push([name, clean(row?.location, 80)].filter(Boolean).join(' · '))
+        }
+        if (suggestions.length) return result(withSwiggyAttribution('Scenes matches for "' + ask.query + '" near ' + ask.area + '\n' + suggestions.join('\n')
+          + '\n\nDates and prices are shown in the Swiggy app under Scenes. I can look these up but not book tickets. Nothing was booked.', 'scenes'))
       }
     }
     if (!listed.length) return result(withSwiggyAttribution('Scenes returned no events near ' + ask.area + '.', 'scenes'))

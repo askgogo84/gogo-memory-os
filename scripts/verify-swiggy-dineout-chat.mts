@@ -61,5 +61,8 @@ assert.deepEqual(calls, ['search_restaurants_dineout', 'search_restaurants_dineo
   assert.equal((await readDineoutSlots(reader({data: {slots: [slot]}}), 'r1', '2026-12-05', 12.9, 77.6)).length, 1)
   await assert.rejects(readDineoutSlots(reader({data: {restaurantId: 'other', slots: [slot]}}), 'r1', '2026-12-05', 12.9, 77.6), /commerce_slots_invalid/)
   await assert.rejects(readDineoutSlots(reader({data: {}}), 'r1', '2026-12-05', 12.9, 77.6), /commerce_slots_invalid/)
+  // A day with nothing bookable: {restaurantId, date, message} and no slots array.
+  assert.deepEqual(await readDineoutSlots(reader({restaurantId: 'r1', date: '2026-12-05', latitude: 12.9, longitude: 77.6, message: 'No slots available'}), 'r1', '2026-12-05', 12.9, 77.6), [])
+  await assert.rejects(readDineoutSlots(reader({restaurantId: 'other', date: '2026-12-05', message: 'No slots available'}), 'r1', '2026-12-05', 12.9, 77.6), /commerce_slots_invalid/)
 }
 console.log('Dineout chat fixtures passed')
