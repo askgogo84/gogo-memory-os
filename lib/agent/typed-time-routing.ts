@@ -129,7 +129,15 @@ export async function tryTypedTimeRouting(p:{actor:AgentActor;text:string;surfac
     try{
       const {stageCalendarCreation}=await import('./calendar-update')
       return await stageCalendarCreation(p.actor,request,original,p.surface)
-    }catch{return response('I could not prepare an exact Calendar approval. Check the Calendar connection and write permission.','paused','calendar')}
+    }catch(error){
+      const reason = error instanceof Error ? error.message : ''
+      if (reason === 'permission_insufficient') return response('Set Google Calendar to Ask me in Settings → Permissions to prepare this approval.','paused','calendar')
+      if (reason === 'calendar_not_connected' || reason === 'calendar_token_unavailable') return response('Reconnect the requested Google Calendar in Settings → Connections, then ask again.','paused','calendar')
+      if (reason === 'calendar_approval_source_unverified') return response('I could not verify which Google Calendar would receive the event. Check the Calendar account in Settings → Connections.','paused','calendar')
+      const internalReason = ['calendar_owner_unverified','calendar_account_read_failed','calendar_create_payload_invalid','calendar_update_history_unavailable','calendar_update_stage_failed','calendar_update_approval_stage_failed'].includes(reason) ? reason : 'unknown'
+      console.warn('CALENDAR_CREATE_APPROVAL_UNAVAILABLE', internalReason)
+      return response('I could not stage the Calendar approval. No event was created. Try again shortly.','paused','calendar')
+    }
   }
   if(text.includes('|')&&/^(?:move|reschedule|delete calendar event)\b/i.test(text)){
     return stageSecondaryCalendarChange(p,text)
