@@ -42,8 +42,19 @@ function titleCase(input: string) {
     .join(' ')
 }
 
+const NOT_A_PLACE = /^(?:(?:the|this|next|coming|a|an)\s+)*(?:(?:the|this|next|coming|a|an)$|me|us|it|today|tonight|tomorrow|tmrw|now|weekend|week|month|day|days|morning|evening|afternoon|night|rest of .*|few days|(?:mon|tues|wednes|thurs|fri|satur|sun)day|my\b.*|our\b.*|home|office|work|outside|here|there|trip|meeting|event|match|wedding|party|flight|commute|run|walk|drive|picnic)\b/i
+
 function extractWeatherLocation(userText: string): string | null {
   const raw = (userText || '').trim()
+
+  // 3 Dec production: "forecast for Goa this weekend" answered for Bengaluru and "severe weather alerts for
+  // Bengaluru" asked which city, because only "in <place>" was read. A place after for/in/at/near is read up to
+  // the first time word; a time phrase in that position ("forecast for tomorrow") is not a place.
+  const named = raw.match(/\b(?:weather|forecast|temperature|rain(?:fall|ing)?|alerts?|warnings?|storms?|umbrella)\b[^.?!]*?\b(?:for|in|at|near)\s+([\p{L}][\p{L}\s,'’.-]*?)(?=\s+(?:today|tonight|tomorrow|tmrw|this|next|on|from|for|over|during|between|until|till|right now|now|in the|the day|and)\b|\s+\d|\s*[?!]|\.(?=\s|$)|$)/iu)?.[1]?.trim()
+  if (named && !NOT_A_PLACE.test(named)) return titleCase(named.replace(/\s+/g, ' '))
+  // "Goa forecast", "Panaji weather": only when typed as a name, so "the weather" and "today's forecast" stay out.
+  const leading = userText.match(/\b((?:[A-Z][\p{L}'’-]+)(?:\s+[A-Z][\p{L}'’-]+)?)\s+(?:weather|forecast)\b/u)?.[1]?.trim()
+  if (leading && !NOT_A_PLACE.test(leading) && !/^(?:what|whats|show|check|get|give|tell|is|any|severe|current|live|local|daily|hourly|weekly|the|my|a|please|will|how|and)\b/i.test(leading)) return titleCase(leading)
 
   const patterns = [
     /\bin\s+([\p{L}][\p{L}\s,'’.-]*?)(?=\s+(?:(?:on|from|for)\s+\d{4}-\d{2}-\d{2}|right now|now)\b)/iu,
@@ -63,7 +74,7 @@ function extractWeatherLocation(userText: string): string | null {
         .replace(/\s+/g, ' ')
         .trim()
 
-      if (cleaned) return titleCase(cleaned)
+      if (cleaned && !NOT_A_PLACE.test(cleaned)) return titleCase(cleaned)
     }
   }
 
@@ -71,6 +82,48 @@ function extractWeatherLocation(userText: string): string | null {
 }
 
 const forecastDayMs = 86_400_000
+
+const WEEKDAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday']
+const MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec']
+
+/**
+ * Days named in ordinary words — "this weekend", "next 3 days", "on Saturday", "5 Dec" — as calendar dates.
+ * "Today" is the date in India, where AskGogo's users are. Plain "tomorrow" keeps its own shorter reply.
+ */
+export function naturalWeatherDates(text: string, now = Date.now()): string[] | null {
+  const t = text.toLowerCase()
+  const today = Math.floor((now + 19_800_000) / forecastDayMs)
+  const iso = (day: number) => new Date(day * forecastDayMs).toISOString().slice(0, 10)
+  const span = (first: number, count: number) => Array.from({length: count}, (_, i) => iso(first + i))
+  const weekday = new Date(today * forecastDayMs).getUTCDay()
+  if (/\bday after (?:tomorrow|tmrw)\b/.test(t)) return [iso(today + 2)]
+  if (/\bweekend\b/.test(t)) {
+    const saturday = today + ((6 - weekday + 7) % 7) + (/\bnext weekend\b/.test(t) && weekday !== 0 ? 7 : 0)
+    return weekday === 0 && !/\bnext weekend\b/.test(t) ? [iso(today)] : span(saturday, 2)
+  }
+  const count = /\b(?:next|coming|for(?: the next)?)\s+(\d{1,2}|two|three|four|five|six|seven)\s+days\b/.exec(t)?.[1] || /\b(\d{1,2})[- ]day\b/.exec(t)?.[1]
+  if (count) {
+    const n = Number(count) || ['two', 'three', 'four', 'five', 'six', 'seven'].indexOf(count) + 2
+    return n >= 1 && n <= 14 ? span(today, n) : []
+  }
+  if (/\b(?:this|the|rest of the|coming) week\b|\bweekly\b/.test(t)) return span(today, 7)
+  const dated = /\b(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b/.exec(t) || /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2})(?:st|nd|rd|th)?\b/.exec(t)
+  if (dated) {
+    const dayFirst = /^\d/.test(dated[1])
+    const month = MONTHS.indexOf(dayFirst ? dated[2] : dated[1]), date = Number(dayFirst ? dated[1] : dated[2])
+    const year = new Date(today * forecastDayMs).getUTCFullYear()
+    let at = Date.UTC(year, month, date)
+    if (new Date(at).getUTCDate() !== date) return []
+    if (at / forecastDayMs < today) at = Date.UTC(year + 1, month, date)
+    return [iso(at / forecastDayMs)]
+  }
+  const named = new RegExp(`\\b(?:(next)\\s+)?(${WEEKDAYS.join('|')})\\b`).exec(t)
+  if (named) {
+    const ahead = (WEEKDAYS.indexOf(named[2]) - weekday + 7) % 7
+    return [iso(today + (named[1] && ahead === 0 ? 7 : ahead))]
+  }
+  return null
+}
 
 function requestedWeatherDates(text: string): string[] | null {
   const matches = text.match(/\b\d{4}-\d{2}-\d{2}\b/g)
@@ -92,10 +145,13 @@ function requestedWeatherDates(text: string): string[] | null {
  */
 export async function buildDeterministicWeatherReply(userText: string, fallbackLocation?: string | null) {
   const explicitLocation = extractWeatherLocation(userText)
-  const dates = requestedWeatherDates(userText)
+  const exactDates = requestedWeatherDates(userText)
   const alertRequest = /\b(?:weather|storm)\s+(?:alerts?|warnings?)\b/i.test(userText)
-  if (dates && !dates.length) return 'Use a valid date or a range of up to 14 days in YYYY-MM-DD format.'
-  if ((dates || alertRequest) && !explicitLocation && !fallbackLocation) return 'Which city should I check?'
+  if (exactDates && !exactDates.length) return 'Use a valid date or a range of up to 14 days in YYYY-MM-DD format.'
+  if ((exactDates || alertRequest) && !explicitLocation && !fallbackLocation) return 'Which city should I check?'
+  const spoken = exactDates || alertRequest ? null : naturalWeatherDates(userText)
+  if (spoken && !spoken.length) return 'I can show a forecast for up to 14 days ahead. Which days should I check?'
+  const dates = exactDates || spoken
   const location = explicitLocation || fallbackLocation || 'Bangalore'
   if (dates) {
     // Ask for one extra day to cover destinations already on their next local date.
