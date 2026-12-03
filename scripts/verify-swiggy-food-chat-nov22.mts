@@ -82,6 +82,35 @@ const OWNER = -3902574319362690
   assert.deepEqual(calls, ['get_addresses', 'search_restaurants'])
 }
 {
+  // 3 Dec live replay: an address book longer than one page, or with no single Home, must be read fully and explained.
+  const book = (pages: any[][]) => (calls: string[]) => ({
+    enabled: () => true, token: async () => ({accessToken: 'fixture'}),
+    client: () => ({readTool: async (tool: string, args: any) => {
+      calls.push(tool + (tool === 'get_addresses' ? ':' + args.page : ''))
+      if (tool === 'get_addresses') return {addresses: pages[args.page - 1] ?? [], pagination: {hasMore: args.page < pages.length}}
+      assert.deepEqual(args, {addressId: 'home', query: 'masala dosa'})
+      return {restaurants: [{id: '1', name: 'Dosa place 1', availabilityStatus: 'OPEN'}]}
+    }}),
+  })
+  const other = (n: number) => Array.from({length: n}, (_, i) => ({id: 'o' + i, addressLine: 'Synthetic other ' + i, addressCategory: 'other'}))
+  let calls: string[] = []
+  const paged = await f.trySwiggyFoodChat({telegramId: OWNER, text: liveHomeFood, explicitProvider: true}, book([other(10), [{id: 'home', addressLine: 'Synthetic home', addressCategory: 'home'}]])(calls))
+  assert.equal(paged.status, 'completed')
+  assert.deepEqual(calls, ['get_addresses:1', 'get_addresses:2', 'search_restaurants'])
+  calls = []
+  const twoHomes = await f.trySwiggyFoodChat({telegramId: OWNER, text: liveHomeFood, explicitProvider: true}, book([[{id: 'h1', addressLine: 'Synthetic home one', addressCategory: 'home'}, {id: 'h2', addressLine: 'Synthetic home two', addressCategory: 'home'}]])(calls))
+  assert.equal(twoHomes.status, 'blocked')
+  assert.match(twoHomes.text, /2 saved Swiggy addresses are labelled Home:[\s\S]*Synthetic home one[\s\S]*Synthetic home two[\s\S]*PIN/)
+  assert.deepEqual(calls, ['get_addresses:1'])
+  calls = []
+  const noHome = await f.trySwiggyFoodChat({telegramId: OWNER, text: liveHomeFood, explicitProvider: true}, book([other(2)])(calls))
+  assert.match(noHome.text, /None of your 2 saved Swiggy addresses is labelled Home\.[\s\S]*Nothing was added or ordered/)
+  calls = []
+  const endless = await f.trySwiggyFoodChat({telegramId: OWNER, text: liveHomeFood, explicitProvider: true}, book(Array.from({length: 9}, (_, p) => other(10).map(a => ({...a, id: p + a.id}))))(calls))
+  assert.match(endless.text, /more saved addresses than I can check \(50 read\)/)
+  assert.equal(calls.length, 5)
+}
+{
   assert.equal(await f.trySwiggyFoodChat({ telegramId: OWNER, text: 'order biryani from Meghana Foods on Swiggy' }, { enabled: () => false }), null, 'off: existing food search keeps it')
   const disabled = await f.trySwiggyFoodChat({ telegramId: OWNER, text: homeFood, explicitProvider: true }, {
     enabled: () => false,

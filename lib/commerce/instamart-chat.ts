@@ -3,7 +3,7 @@ import {acquireBrainUserLease, releaseBrainUserLease} from '@/lib/agent/brain-ru
 import {commerceEnabled, commerceOrigin} from './providers'
 import {readCommerceConnection, readStoredCommerceConnection} from './connection-store'
 import {CommerceMcpClient, CommerceMcpError} from './mcp'
-import {chooseSavedAddress, swiggyAddressPage, type CommerceAddress} from './addresses'
+import {chooseSavedAddress, readSwiggyAddressBook, swiggyAddressPage, type CommerceAddress} from './addresses'
 import {readInstamartProducts, type GroceryChoice} from './swiggy-read'
 import {commerceHandoffUrl} from './evidence'
 import {readCommerceTask, selectCommerceTaskAddress, saveCommerceCatalogue, saveCommerceReadBlocker, commerceTaskLink, type CommerceTask} from './task'
@@ -151,7 +151,7 @@ async function lookupInstamartProducts(owner: string, {subject, home}: {subject:
   if (!token) return result('Connect your Swiggy account first, then ask me again: ' + connectLink(), 'blocked')
   try {
     const client = new CommerceMcpClient('swiggy', 'grocery', token.accessToken)
-    const page = swiggyAddressPage(await client.readTool('get_addresses', {page: 1, pageSize: 10}))
+    const page = await readSwiggyAddressBook(client)
     if (!page.addresses.length) return result('Add a delivery address in the Swiggy app, then ask me to search Instamart again.', 'blocked')
     const address = page.hasMore ? null : home ? chooseSavedAddress(page.addresses, 'Home') : await chooseAddress(owner, page.addresses)
     if (!address) return result('I could not identify one saved delivery address for this search. You can search for ' + subject + ' with the address selected in the Swiggy app.', 'paused')

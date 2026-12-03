@@ -18,6 +18,22 @@ export function swiggyAddressPage(payload: unknown) {
   return {addresses, hasMore: data.pagination.hasMore}
 }
 
+// A saved-address choice must see the whole address book: an account with more than one page of
+// addresses previously failed every Home or PIN lookup. Reads are bounded; hasMore stays true past the bound.
+export async function readSwiggyAddressBook(client: {readTool: (tool: string, args: Record<string, unknown>) => Promise<unknown>}, maxPages = 5) {
+  const addresses: CommerceAddress[] = []
+  const seen = new Set<string>()
+  for (let page = 1; page <= maxPages; page++) {
+    const result = swiggyAddressPage(await client.readTool('get_addresses', {page, pageSize: 10}))
+    const fresh = result.addresses.filter(address => !seen.has(address.id))
+    for (const address of fresh) { seen.add(address.id); addresses.push(address) }
+    // A page that adds nothing means the provider ignored paging; stop rather than loop.
+    if (!result.hasMore) return {addresses, hasMore: false}
+    if (!fresh.length) return {addresses, hasMore: true}
+  }
+  return {addresses, hasMore: true}
+}
+
 export function chooseSavedAddress(addresses: CommerceAddress[], selection: string): CommerceAddress | null {
   const exact = addresses.filter(address => address.id === selection)
   if (exact.length === 1) return exact[0]

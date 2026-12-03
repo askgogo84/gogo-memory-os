@@ -1,7 +1,7 @@
 import {commerceEnabled, commerceOrigin} from './providers'
 import {readCommerceConnection} from './connection-store'
 import {CommerceMcpClient, CommerceMcpError} from './mcp'
-import {swiggyAddressPage, type CommerceAddress} from './addresses'
+import {readSwiggyAddressBook, type CommerceAddress} from './addresses'
 import {readFoodMenu, readFoodRestaurants, type FoodChoice, type RestaurantChoice} from './swiggy-read'
 import {commerceHandoffUrl} from './evidence'
 import {withSwiggyAttribution} from './swiggy-attribution'
@@ -116,15 +116,24 @@ export async function trySwiggyFoodChat(params: {telegramId: number | string; te
   if (!token) return result('Connect your Swiggy account first, then ask me again: ' + connectLink(), 'blocked')
   try {
     const client = (deps.client || ((t: string) => new CommerceMcpClient('swiggy', 'food', t)))(token.accessToken)
-    const page = swiggyAddressPage(await client.readTool('get_addresses', {page: 1, pageSize: 10}))
+    const page = await readSwiggyAddressBook(client)
     const matching = ask.pin
       ? page.addresses.filter(address => address.addressLine.match(/\b\d{6}\b/g)?.includes(ask.pin!))
       : ask.home ? page.addresses.filter(address => address.category === 'Home' || /^home$/i.test(address.label.trim())) : page.addresses
     if ((ask.pin || ask.home) && (page.hasMore || matching.length !== 1)) {
       const requestedAddress = ask.pin ? 'for PIN ' + ask.pin : 'labelled Home'
+      // Say which check failed so the owner can fix it or ask by PIN; show only labels and saved lines they already own.
+      const brief = (address: CommerceAddress) => `• ${address.label}: ${address.addressLine.replace(/\s+/g, ' ').trim().slice(0, 70)}`
+      const reason = page.hasMore
+        ? `Your Swiggy account has more saved addresses than I can check (${page.addresses.length} read), so I could not confirm a single address ${requestedAddress}.`
+        : matching.length > 1
+          ? `${matching.length} saved Swiggy addresses are ${requestedAddress}:\n${matching.slice(0, 5).map(brief).join('\n')}`
+          : `None of your ${page.addresses.length} saved Swiggy addresses is ${requestedAddress}.` + (page.addresses.length ? `\nSaved: ${[...new Set(page.addresses.map(address => address.label))].slice(0, 8).join(', ')}` : '')
+      const next = ask.home
+        ? 'Ask again with the PIN, for example "Find ' + subject + ' on Swiggy near <area>, <city>, PIN <6-digit PIN>", or tag one address Home in Swiggy.'
+        : 'Choose the delivery address in Swiggy before checking its listings or fees.'
       return result(withSwiggyAttribution(
-        'I could not verify one saved Swiggy address ' + requestedAddress
-          + '. Choose the delivery address in Swiggy before checking its listings or fees.\n\n' + foodHandoff(),
+        'I could not verify one saved Swiggy address ' + requestedAddress + '. ' + reason + '\n' + next + ' Nothing was added or ordered.\n\n' + foodHandoff(),
         'food',
       ), 'blocked')
     }
