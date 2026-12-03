@@ -1,0 +1,42 @@
+import assert from 'node:assert/strict'
+import type {CommerceMcpClient} from '../lib/commerce/mcp'
+
+process.env.NEXT_PUBLIC_SUPABASE_URL ||= 'https://fixture.supabase.co'
+process.env.SUPABASE_SERVICE_ROLE_KEY ||= 'fixture'
+const {trySwiggyDineoutChat} = await import('../lib/commerce/swiggy-dineout-chat')
+
+const query = 'Find Italian restaurants in Indiranagar, Bengaluru on Swiggy Dineout'
+const calls: string[] = []
+const deps = {
+  enabled: () => true,
+  connection: async () => ({accessToken: 'fixture'}),
+  places: async () => [
+    {title: 'Indiranagar, Bengaluru', address: 'Bengaluru, India', lat: 12.97, lng: 77.64},
+  ],
+  client: () => ({
+    readTool: (async (name: string, args: Record<string, unknown>) => {
+      calls.push(name)
+      assert.equal(args.latitude, 12.97)
+      assert.equal(args.longitude, 77.64)
+      if (name === 'search_restaurants_dineout') return {
+        restaurants: [{id: 'fixture-1', name: 'Example Kitchen', locality: 'Indiranagar'}],
+      }
+      assert.equal(name, 'get_available_slots')
+      assert.equal(args.restaurantId, 'fixture-1')
+      const time = Date.parse('2026-12-04T13:30:00Z')
+      return {restaurantId: 'fixture-1', slots: [{slotId: 1, reservationTime: time, availableInventory: 1, isFree: true, displayTime: '7:00 PM'}]}
+    }) as CommerceMcpClient['readTool'],
+  }),
+}
+const ask = (text: string, overrides = {}) => trySwiggyDineoutChat({telegramId: '-42', text}, {...deps, ...overrides})
+assert.equal(await ask('Find pizza on Swiggy'), null)
+assert.equal((await ask(query, {enabled: () => false}))?.status, 'blocked')
+assert.equal((await ask('Find Italian restaurants near my home on Swiggy Dineout'))?.status, 'blocked')
+assert.equal((await ask(query, {places: async () => [{title: 'Delhi', address: 'India', lat: 28, lng: 77}]}))?.status, 'blocked')
+assert.deepEqual(calls, [])
+assert.match((await ask(query))!.text, /Powered by Dineout[\s\S]*Example Kitchen/)
+const slots = await ask('Check slots at Example Kitchen in Indiranagar, Bengaluru on 2026-12-04 on Swiggy Dineout')
+assert.match(slots!.text, /7:00 PM \(free reservation option\)/)
+assert.equal(slots!.mutated, false)
+assert.deepEqual(calls, ['search_restaurants_dineout', 'search_restaurants_dineout', 'get_available_slots'])
+console.log('Dineout chat fixtures passed')

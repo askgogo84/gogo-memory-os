@@ -468,6 +468,13 @@ async function handleChatPost(req: NextRequest) {
         return NextResponse.json({text:reply,handledBy:'explicit-gmail-search',readOnly:true,mutated:false})
       }
     }
+    const dineout = text === originalUserText && /\bdineout\b/i.test(text)
+      ? await import('@/lib/commerce/swiggy-dineout-chat').then(module => module.trySwiggyDineoutChat({telegramId: actor.legacyTelegramId, text}))
+      : null
+    if (dineout) {
+      await saveConversation(user.telegram_id,text,dineout.text)
+      return NextResponse.json(dineout)
+    }
     const readNamedSwiggyFood = async (request: string, explicitProvider = false) => {
       if (!/\bswiggy\b/i.test(request) || /\b(?:instamart|dineout)\b/i.test(request)) return null
       return import('@/lib/commerce/swiggy-food-chat').then(m => m.trySwiggyFoodChat({ telegramId: actor.legacyTelegramId, text: request, explicitProvider }))

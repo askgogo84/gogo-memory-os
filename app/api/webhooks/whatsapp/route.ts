@@ -1199,6 +1199,15 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
         return new NextResponse(emptyTwiml(),{status:200,headers:{'Content-Type':'text/xml'}})
       }
     }
+    const dineout = !forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && text === originalText && /\bdineout\b/i.test(text)
+      ? await import('@/lib/commerce/swiggy-dineout-chat').then(module => module.trySwiggyDineoutChat({telegramId: resolvedUser.telegramId, text}))
+      : null
+    if (dineout) {
+      await saveConversation(resolvedUser.telegramId, 'user', text)
+      await saveConversation(resolvedUser.telegramId, 'assistant', dineout.text)
+      await sendWhatsAppMessage(from, dineout.text)
+      return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
+    }
     const readNamedSwiggyFood = async (request: string, explicitProvider = false) => {
       if (!/\bswiggy\b/i.test(request) || /\b(?:instamart|dineout)\b/i.test(request)) return null
       return import('@/lib/commerce/swiggy-food-chat').then(m => m.trySwiggyFoodChat({ telegramId: resolvedUser.telegramId, text: request, explicitProvider }))

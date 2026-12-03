@@ -1,0 +1,75 @@
+import {searchPlaces} from '../agent/places-search'
+import {readCommerceConnection} from './connection-store'
+import {CommerceMcpClient, CommerceMcpError} from './mcp'
+import {commerceEnabled, commerceOrigin} from './providers'
+import {withSwiggyAttribution} from './swiggy-attribution'
+import {readDineoutRestaurants, readDineoutSlots} from './swiggy-read'
+
+type DineoutResult = {text: string; handledBy: 'swiggy-dineout-chat'; status: 'completed' | 'blocked'; capability: 'commerce'; risk: 'low'; mutated: false}
+const discoveryExample = 'Find Italian restaurants in Indiranagar, Bengaluru on Swiggy Dineout'
+const slotExample = 'Check slots at <restaurant> in Indiranagar, Bengaluru on YYYY-MM-DD on Swiggy Dineout'
+const dineoutUrl = 'https://www.swiggy.com/dineout'
+const normalized = (value: string) => value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+
+function parseDineout(text: string) {
+  const request = text.trim().replace(/\s+/g, ' ').replace(/\s*[.!?]+$/, '').replace(/[.!?]\s+(?:Do not|Don't)\s+(?:book|reserve|pay)(?:\s+or\s+(?:book|reserve|pay))?$/i, '')
+  if (request.length > 240 || !/\b(?:on|using|via)\s+(?:swiggy\s+)?dineout$/i.test(request)) return null
+  const discovery = request.match(/^(?:please\s+)?(?:find|search for|show me|list)\s+(.{2,80}?)\s+(?:in|near|around)\s+(.{2,80}?)\s+(?:on|using|via)\s+(?:swiggy\s+)?dineout$/i)
+  const slots = request.match(/^(?:please\s+)?(?:check|find|show me)\s+(?:available\s+)?(?:slots|availability)\s+(?:at|for)\s+(.{2,80}?)\s+(?:in|near)\s+(.{2,80}?)\s+on\s+(\d{4}-\d{2}-\d{2})\s+(?:on|using|via)\s+(?:swiggy\s+)?dineout$/i)
+  const match = slots || discovery
+  if (!match || !/^[\p{L}][\p{L}\p{M} ,.'’()-]+$/u.test(match[2]) || /\b(?:my|home|address)\b/i.test(match[2])) return null
+  return {query: match[1], area: match[2], date: slots?.[3]}
+}
+
+function result(text: string, status: DineoutResult['status'] = 'completed'): DineoutResult {
+  return {text, status, handledBy: 'swiggy-dineout-chat', capability: 'commerce', risk: 'low', mutated: false}
+}
+
+export async function trySwiggyDineoutChat(input: {telegramId: string | number; text: string}, deps: {
+  enabled?: () => boolean
+  connection?: (owner: string) => Promise<{accessToken: string} | null>
+  places?: typeof searchPlaces
+  client?: (token: string) => Pick<CommerceMcpClient, 'readTool'>
+} = {}): Promise<DineoutResult | null> {
+  if (!/^(?:please\s+)?(?:find|search for|show me|list|check)\b/i.test(input.text.trim()) || !/\b(?:on|using|via)\s+(?:swiggy\s+)?dineout\b/i.test(input.text)) return null
+  const ask = parseDineout(input.text)
+  if (!ask) return result('For Dineout, name the restaurant or cuisine and the city or area. Try: ' + discoveryExample + '. For availability, use: ' + slotExample + '.', 'blocked')
+  if (!(deps.enabled ?? (() => commerceEnabled('swiggy', input.telegramId)))()) return result('Swiggy Dineout access is disabled for this AskGogo account.', 'blocked')
+  const owner = String(input.telegramId)
+  if (!/^-?\d{1,16}$/.test(owner)) return null
+  const connectLink = commerceOrigin() + '/dashboard/commerce'
+  const token = await (deps.connection ?? (id => readCommerceConnection(id, 'swiggy')))(owner).catch(() => null)
+  if (!token) return result('Connect Swiggy before searching Dineout: ' + connectLink, 'blocked')
+
+  try {
+    const areas = ask.area.split(',').map(normalized).filter(Boolean)
+    const places = await (deps.places ?? searchPlaces)(ask.area + ', India')
+    const point = places.find(place => {
+      const location = ' ' + normalized(place.title + ' ' + place.address) + ' '
+      return place.lat !== undefined && place.lng !== undefined && areas.every(area => location.includes(' ' + area + ' '))
+    })
+    if (!point || point.lat === undefined || point.lng === undefined) return result('I could not verify that Dineout search area. Include the neighborhood and city, such as Indiranagar, Bengaluru.', 'blocked')
+    const client = (deps.client ?? (key => new CommerceMcpClient('swiggy', 'dineout', key)))(token.accessToken)
+    const restaurants = await readDineoutRestaurants(client, ask.query, point.lat, point.lng)
+    if (!restaurants.length) return result(withSwiggyAttribution('Dineout returned no matching restaurants near ' + ask.area + '.', 'dineout'))
+    if (ask.date) {
+      const matches = restaurants.filter(row => normalized(row.name) === normalized(ask.query))
+      if (matches.length !== 1) return result(withSwiggyAttribution('I could not identify one exact Dineout restaurant. Try its full name and locality.', 'dineout'), 'blocked')
+      const restaurant = matches[0]
+      const slots = await readDineoutSlots(client, restaurant.id, ask.date, point.lat, point.lng)
+      const times = slots.slice(0, 8).map(slot => slot.displayTime + (slot.free ? ' (free reservation option)' : slot.paidFee ? ' (' + slot.paidFee + ')' : ''))
+      return result(withSwiggyAttribution(
+        restaurant.name + ' on ' + ask.date + ' (India time)\n' + (times.length ? times.join('\n') : 'Dineout returned no available slots for that date.') + '\n\nConfirm party size and reserve in Swiggy: ' + dineoutUrl,
+        'dineout',
+      ))
+    }
+    const rows = restaurants.map(row => [row.name, row.locality, row.rating && 'Rating ' + row.rating, row.costForTwo].filter(Boolean).join(' · '))
+    return result(withSwiggyAttribution(
+      'Dineout restaurants near ' + ask.area + '\n' + rows.join('\n') + '\n\nFor live slots, ask: ' + slotExample.replace('<restaurant>', restaurants[0].name).replace('Indiranagar, Bengaluru', ask.area) + '.\nReserve in Swiggy: ' + dineoutUrl,
+      'dineout',
+    ))
+  } catch (error) {
+    if (error instanceof CommerceMcpError && error.reason === 'reauth_required') return result('Reconnect your Swiggy account to search Dineout: ' + connectLink, 'blocked')
+    return result('I could not verify a response from Swiggy Dineout. Try again shortly.', 'blocked')
+  }
+}
