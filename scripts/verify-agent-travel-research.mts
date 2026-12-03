@@ -28,7 +28,7 @@ for (const [text, expected] of cases) {
 const fixedNow = new Date('2026-09-10T04:00:00Z')
 const hotelRequest = 'Find two hotel options in Indiranagar, Bengaluru, for 18 to 20 December 2026 for 2 adults, up to ₹6000 per night. Report only verified rates. Do not book.'
 assert.equal(isPublicTravelResearchRequest(hotelRequest), true)
-{ const t = await import('../lib/agent/travel-research')
+{ const t = await import('../lib/agent/dated-stay')
   assert.equal(t.isDatedStayResearch(hotelRequest), true)
   assert.equal(t.isDatedStayResearch('hotels in Indiranagar'), false)
   assert.equal(t.isDatedStayResearch('Suggest 3 South Indian restaurants in Rajajinagar'), false) }

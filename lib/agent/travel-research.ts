@@ -235,15 +235,6 @@ export function flightRouteEvidence(lower: string): boolean {
   if (/\b(?:status|delayed|delay|on\s+time|cancell?ed|gate|terminal|pnr|boarding|check[- ]?in|baggage)\b/.test(lower)) return false
   return /\b(?:from|to|between|via)\s+[a-z]{3,}/.test(lower) || /\b[a-z]{3,}\s*(?:→|->)\s*[a-z]{3,}/.test(lower)
 }
-// A stay request that carries dates, occupancy or a nightly budget needs live rates, which only the travel
-// research path can verify. 3 Dec production replay: the local-places shortcut took the dated Indiranagar request
-// first and could only answer with unpriced listings (or nothing).
-export function isDatedStayResearch(text: string): boolean {
-  return /\b(?:hotels?|stays?|resorts?|homestays?|hostels?)\b/i.test(text)
-    && /\b\d{1,2}(?:st|nd|rd|th)?\s*(?:to|-|–|until|till)\s*\d{1,2}(?:st|nd|rd|th)?\s+[a-z]{3,9}\b|\b\d{4}-\d{2}-\d{2}\b|\b\d+\s+adults?\b|\bper\s+night\b|\bcheck[\s-]?(?:in|out)\b/i.test(text)
-    && isPublicTravelResearchRequest(text)
-}
-
 export function isPublicTravelResearchRequest(rawText:string){const t=String(rawText||'').trim().toLowerCase();if(!/\b(flight|flights|airfare|fare|fares|hotel|hotels|travel|trip)\b/.test(t))return false;if(/\b(my\s+(flight|ticket|booking|reservation|pnr|boarding pass|itinerary)|saved\s+(flight|ticket|booking)|show\s+my\s+(flight|ticket)|find\s+my\s+(flight|ticket))\b/.test(t))return false;return flightRouteEvidence(t)||/\b(cheap|cheapest|best\s+(fare|price|deal)|compare|comparison|price|prices|fare|fares|deal|deals|available|availability|options|search|research|look\s+for|find\s+(a|me\s+a)|next\s+week|this\s+week|next\s+month)\b/.test(t)}
 function placeIndex(text:string,place:Place){const lower=text.toLowerCase();const indexes=place.aliases.map(a=>lower.search(new RegExp(`\\b${esc(a)}\\b`,'i'))).filter(i=>i>=0);return indexes.length?Math.min(...indexes):-1}
 function directionScore(result:WebSearchResult,context:TravelContext){if(!context.origin||!context.destination||context.kind!=='flight')return 1;const title=String(result.title||'');const oi=placeIndex(title,context.origin);const di=placeIndex(title,context.destination);if(oi>=0&&di>=0)return oi<di?4:-5;const combined=`${result.title} ${result.snippet}`;const co=placeIndex(combined,context.origin);const cd=placeIndex(combined,context.destination);if(co>=0&&cd>=0)return co<cd?2:-2;return 0}
