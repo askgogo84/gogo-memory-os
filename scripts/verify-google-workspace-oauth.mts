@@ -58,20 +58,9 @@ const calendarToken = new URL(calendarLink!).searchParams.get('token') || ''
 assert.equal(calendar.verifyCalendarConnectToken(calendarToken), telegramId)
 assert.equal(calendar.verifyCalendarConnectToken(`${calendarToken}tampered`), null)
 const calendarAuth = new URL(calendar.getAuthUrl(telegramId))
-assert.match(String(calendarAuth.searchParams.get('scope') || ''), /calendar\.events/)
-const oldCanary=process.env.GOGO_HACHI_ENFORCEMENT,oldOwners=process.env.GOGO_HACHI_PERSONAL_OWNERS
-try {
-  process.env.GOGO_HACHI_ENFORCEMENT = '1'
-  process.env.GOGO_HACHI_PERSONAL_OWNERS = String(telegramId)
-  const selectedScopes = new URL(calendar.getAuthUrl(telegramId)).searchParams.get('scope')?.split(' ')
-  assert.deepEqual(selectedScopes, ['https://www.googleapis.com/auth/calendar.events','https://www.googleapis.com/auth/calendar.calendars.readonly'])
-  assert.equal(new URL(calendar.getAuthUrl(-telegramId)).searchParams.get('scope'), 'https://www.googleapis.com/auth/calendar.events')
-} finally {
-  if(oldCanary===undefined)delete process.env.GOGO_HACHI_ENFORCEMENT
-  else process.env.GOGO_HACHI_ENFORCEMENT=oldCanary
-  if(oldOwners===undefined)delete process.env.GOGO_HACHI_PERSONAL_OWNERS
-  else process.env.GOGO_HACHI_PERSONAL_OWNERS=oldOwners
-}
+const calendarScopes = ['https://www.googleapis.com/auth/calendar.events', 'https://www.googleapis.com/auth/calendar.calendars.readonly']
+assert.deepEqual(calendarAuth.searchParams.get('scope')?.split(' '), calendarScopes)
+assert.deepEqual(new URL(calendar.getAuthUrl(-telegramId)).searchParams.get('scope')?.split(' '), calendarScopes)
 const calendarState = calendarAuth.searchParams.get('state') || ''
 assert.equal(calendar.consumeCalendarOauthState(calendarState), telegramId)
 assert.equal(calendar.consumeCalendarOauthState(`${calendarState}tampered`), null)

@@ -492,6 +492,13 @@ async function handleChatPost(req: NextRequest) {
       await saveConversation(user.telegram_id,text,instamartLookup.text)
       return NextResponse.json(instamartLookup)
     }
+    if (text===originalUserText && /^what (?:heading|title) did you find\b/i.test(text)) {
+      const recalled = await import('@/lib/agent/browser-result-recall').then(module => module.tryRecallBrowserMetadata(actor.legacyTelegramId, text))
+      if (recalled) {
+        await saveConversation(user.telegram_id,text,recalled)
+        return NextResponse.json({text:recalled,handledBy:'browser-result-recall',readOnly:true,mutated:false})
+      }
+    }
     const readNamedSwiggyFood = async (request: string, explicitProvider = false) => {
       if (!/\bswiggy\b/i.test(request) || /\b(?:instamart|dineout)\b/i.test(request)) return null
       return import('@/lib/commerce/swiggy-food-chat').then(m => m.trySwiggyFoodChat({ telegramId: actor.legacyTelegramId, text: request, explicitProvider }))

@@ -1217,6 +1217,15 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
       await sendWhatsAppMessage(from, instamartLookup.text)
       return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
     }
+    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && text === originalText && /^what (?:heading|title) did you find\b/i.test(text)) {
+      const recalled = await import('@/lib/agent/browser-result-recall').then(module => module.tryRecallBrowserMetadata(resolvedUser.telegramId, text))
+      if (recalled) {
+        await saveConversation(resolvedUser.telegramId,'user',text)
+        await saveConversation(resolvedUser.telegramId,'assistant',recalled)
+        await sendWhatsAppMessage(from,recalled)
+        return new NextResponse(emptyTwiml(),{status:200,headers:{'Content-Type':'text/xml'}})
+      }
+    }
     const readNamedSwiggyFood = async (request: string, explicitProvider = false) => {
       if (!/\bswiggy\b/i.test(request) || /\b(?:instamart|dineout)\b/i.test(request)) return null
       return import('@/lib/commerce/swiggy-food-chat').then(m => m.trySwiggyFoodChat({ telegramId: resolvedUser.telegramId, text: request, explicitProvider }))
