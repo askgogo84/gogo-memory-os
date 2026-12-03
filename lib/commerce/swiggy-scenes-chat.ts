@@ -15,7 +15,7 @@ const clean = (value: unknown, max = 100) => typeof value === 'string' ? value.r
 const result = (text: string, status: ScenesResult['status'] = 'completed'): ScenesResult =>
   ({text, status, handledBy: 'swiggy-scenes-chat', capability: 'commerce', risk: 'low', mutated: false})
 // Words that describe the ask rather than a genre or artist.
-const FILLER = new Set(['events', 'event', 'shows', 'show', 'gigs', 'gig', 'nights', 'night', 'things', 'to', 'do', 'happening', 'any', 'some', 'the', 'a', 'and', 'or', 'live', 'this', 'weekend', 'tonight', 'today', 'tomorrow', 'upcoming', 'best', 'good'])
+const FILLER = new Set(['events', 'event', 'shows', 'show', 'nights', 'night', 'things', 'to', 'do', 'happening', 'any', 'some', 'the', 'a', 'and', 'or', 'live', 'this', 'weekend', 'tonight', 'today', 'tomorrow', 'upcoming', 'best', 'good'])
 
 const GENRE_WORDS = [['music', 'gig', 'concert'], ['comedy', 'standup', 'stand', 'comic', 'mic'], ['party', 'partie', 'nightlife', 'club', 'clubbing', 'nye'], ['workshop', 'class'], ['food', 'drink', 'tasting']]
 
