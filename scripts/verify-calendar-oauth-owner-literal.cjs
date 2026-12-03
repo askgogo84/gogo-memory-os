@@ -51,6 +51,9 @@ function connect(id) {
 }
 function oauth(id) {
   const link = calendar.getAuthUrl(id)
+  const scopes = new URL(link).searchParams.get('scope').split(' ')
+  assert.ok(scopes.includes('https://www.googleapis.com/auth/calendar.events'))
+  assert.ok(scopes.includes('https://www.googleapis.com/auth/calendar.calendars.readonly'))
   const url = new URL(link)
   assert.equal(url.host, 'accounts.google.com')
   return url.searchParams.get('state') || ''

@@ -91,13 +91,11 @@ export function getAuthUrl(telegramId: number): string {
   const state=encodeCalendarState({tg:telegramId,purpose:'calendar_oauth',exp:Date.now()+CALENDAR_STATE_TTL_MS,nonce:randomBytes(16).toString('base64url')})
   const origin=googleOAuthOrigin()
   if(!state||!origin)throw new Error('calendar_oauth_state_secret_missing')
-  const scopes = ['https://www.googleapis.com/auth/calendar.events']
-  // Governed mutations check the provider calendar ID with calendars.get.
-  const env = process.env
-  if (env.GOGO_HACHI_ENFORCEMENT === '1' &&
-    (env.GOGO_HACHI_PERSONAL_OWNERS || '').split(',').some(id => id.trim() === String(telegramId))) {
-    scopes.push('https://www.googleapis.com/auth/calendar.calendars.readonly')
-  }
+  // Exact Calendar writes verify the provider calendar ID before approval.
+  const scopes = [
+    'https://www.googleapis.com/auth/calendar.events',
+    'https://www.googleapis.com/auth/calendar.calendars.readonly',
+  ]
   const params = new URLSearchParams({
     client_id: process.env.GOOGLE_CLIENT_ID!,
     redirect_uri: origin + '/api/calendar/callback',
