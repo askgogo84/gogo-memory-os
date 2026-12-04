@@ -81,6 +81,11 @@ assert.deepEqual(calls, ['search_restaurants_dineout', 'search_restaurants_dineo
   await assert.rejects(readDineoutSlots(reader(summary), 'r1', '2026-12-06', 12.9, 77.6), (error: any) => error.sessions.length === 1 && error.sessions[0].count === 1)
   // A day missing from a listing that names other days has nothing bookable.
   assert.deepEqual(await readDineoutSlots(reader(summary), 'r1', '2026-12-09', 12.9, 77.6), [])
+  // Toit, same evening: nothing structured, and prose that says the day has no bookable slots.
+  assert.deepEqual(await readDineoutSlots(reader({providerText: 'No bookable slots for 2026-12-04. Do not retry this tool for the same date.'}), 'r1', '2026-12-04', 12.9, 77.6), [])
+  await assert.rejects(readDineoutSlots(reader({providerText: 'No bookable slots for 2026-12-04.'}), 'r1', '2026-12-05', 12.9, 77.6), /commerce_slots_invalid/)
+  // The listing alone, with no structured summary, is still read.
+  await assert.rejects(readDineoutSlots(reader({providerText: listing}), 'r1', '2026-12-05', 12.9, 77.6), (error: any) => error.sessions.length === 2 && error.reported === 252)
   // No listing at all: still the truthful "could not read" path, with no sessions.
   await assert.rejects(readDineoutSlots(reader({restaurantId: 'r1', message: 'Found 9 available slot(s)'}), 'r1', '2026-12-05', 12.9, 77.6), (error: any) => error.sessions.length === 0 && error.reported === 9)
   { let seen: any; await readDineoutSlots({readTool: async (_t: string, _a: any, expect: any) => { seen = expect; return {restaurantId: 'r1', slots: [slot]} }} as any, 'r1', '2026-12-05', 12.9, 77.6); assert.deepEqual(seen, {key: 'slots'}, 'the reader names the field it needs') }
