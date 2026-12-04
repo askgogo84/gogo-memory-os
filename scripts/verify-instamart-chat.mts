@@ -213,10 +213,12 @@ assert.deepEqual(writes[0], {addressId: 'home', items: [{spinId: 'bread', skuId:
 assert.equal(calls.filter(c => c === 'update_cart').length, 1)
 assert.equal(calls.at(-1), 'get_cart', 'outcome comes from provider readback')
 assert.equal(reply.status, 'completed'); assert.equal(reply.mutated, true)
-assert.match(reply.text, /^Instamart cart contents verified: Nandini Toned Milk — 500 ml, added quantity 1\./)
-assert.match(reply.text, /Provider payable total for the whole cart: ₹239\.00/)
-assert.match(reply.text, /No order was placed/)
-assert.match(reply.text, /Review and pay in the Swiggy app: https:\/\/www\.swiggy\.com\/instamart/)
+assert.match(reply.text, /^Added to your Instamart cart: Nandini Toned Milk — 500 ml\n/)
+assert.match(reply.text, /Cart total, as Swiggy shows it now: ₹239\n/)
+assert.match(reply.text, /No order has been placed/)
+// 4 Dec, owner's phone: the link is the last line, alone, so it is easy to tap; no internal ids or log wording.
+assert.match(reply.text, /\n\nOpen your Instamart cart:\nhttps:\/\/www\.swiggy\.com\/instamart$/)
+assert.doesNotMatch(reply.text, /verified|Provider|[0-9a-f]{8}-[0-9a-f]{4}-/)
 assert.match(reply.text, /^Powered by Instamart$/m, 'cart confirmation carries the attribution')
 assert.ok(leases.includes('commerce:swiggy:42'), 'same per-owner cart lease as the dashboard cart route')
 task = tables.agent_runs.at(-1)!

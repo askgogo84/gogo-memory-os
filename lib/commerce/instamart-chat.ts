@@ -274,8 +274,16 @@ async function bindInstamartPick(owner: string, pick: 1 | 2 | 3): Promise<Instam
       return result(PICK_FAILURES[reason] || 'Swiggy Instamart did not return a result I could verify, so I did not add anything. Try again in a minute.', 'blocked', task.id)
     }
     if (saved.metadata_json.state === 'cart_contents_verified') {
+      // 4 Dec, owner's phone: the confirmation read like a system log and the link sat in the middle. Now: what was
+      // added, the cart total as Swiggy reports it, and the link alone on the last line so it is the easy thing to tap.
+      // The cart matched the Swiggy app on his phone (3 items, ₹546), and this link opened it.
       const url = commerceHandoffUrl('swiggy', CHECKOUT_URL)
-      return result(withSwiggyAttribution(saved.summary + '\n\nReview and pay in the Swiggy app' + (url ? ': ' + url : '.') + '\nTo check the total and available payment methods here, send: review instamart checkout ' + saved.id + '\nYou pay in the Swiggy app; Gogo does not place orders.', 'instamart'), 'completed', saved.id, true)
+      const operation = saved.metadata_json.commerce?.cartOperation
+      const payable = saved.metadata_json.commerce?.cartReceipt?.payablePaise
+      const added = operation?.name ? operation.name + (operation.variant ? ' — ' + operation.variant : '') + (operation.quantity > 1 ? ' × ' + operation.quantity : '') : 'your item'
+      const total = typeof payable === 'number' && payable > 0 ? '\nCart total, as Swiggy shows it now: ₹' + (payable % 100 === 0 ? String(payable / 100) : (payable / 100).toFixed(2)) : ''
+      return result(withSwiggyAttribution('Added to your Instamart cart: ' + added + total + '\nNo order has been placed. You review and pay in the Swiggy app.'
+        + (url ? '\n\nOpen your Instamart cart:\n' + url : ''), 'instamart'), 'completed', saved.id, true)
     }
     return result(withSwiggyAttribution('I asked Instamart to add it but could not confirm your cart afterwards. I will not try again automatically. Check the cart here (reading only): ' + commerceTaskLink(saved.id) + '\nNo order was placed.', 'instamart'), 'outcome_unknown', saved.id, true)
   } finally {
