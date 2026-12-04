@@ -92,7 +92,9 @@ export async function trySwiggyDineoutChat(input: {telegramId: string | number; 
   places?: typeof searchPlaces
   client?: (token: string) => Pick<CommerceMcpClient, 'readTool'>
 } = {}): Promise<DineoutResult | null> {
-  if (!/^(?:please\s+)?(?:find|search for|show me|list|check)\b/i.test(input.text.trim()) || !/\b(?:on|using|via)\s+(?:swiggy\s+)?dineout\b/i.test(input.text)) return null
+  // 4 Dec production: this gate turned away a slot check in ordinary words before the parser saw it.
+  const fixedShape = /^(?:please\s+)?(?:find|search for|show me|list|check)\b/i.test(input.text.trim()) && /\b(?:on|using|via)\s+(?:swiggy\s+)?dineout\b/i.test(input.text)
+  if (!fixedShape && !parseNaturalDineoutSlots(input.text)) return null
   const ask = parseDineout(input.text)
   if (!ask) return result('For Dineout, name the restaurant or cuisine and the city or area. Try: ' + discoveryExample + '. For availability, use: ' + slotExample + '.', 'blocked')
   if (!(deps.enabled ?? (() => commerceEnabled('swiggy', input.telegramId)))()) return result('Swiggy Dineout access is disabled for this AskGogo account.', 'blocked')

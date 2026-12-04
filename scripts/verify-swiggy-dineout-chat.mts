@@ -51,6 +51,14 @@ const slots = await ask('Check slots at Example Kitchen in Indiranagar, Bengalur
 assert.match(slots!.text, /7:00 PM \(free reservation option\)/)
 assert.equal(slots!.mutated, false)
 assert.deepEqual(calls, ['search_restaurants_dineout', 'search_restaurants_dineout', 'get_available_slots'])
+{ // 4 Dec production: the same check in ordinary words must get through the entry gate, not only the parser.
+  calls.length = 0
+  const plain = await ask('Check Swiggy Dineout slots at Example Indiranagar for 2 people on 2026-12-04 at 8 pm')
+  assert.match(plain!.text, /Example Kitchen on 2026-12-04[\s\S]*7:00 PM/)
+  assert.ok(calls.includes('get_available_slots'))
+  assert.equal(await ask('what is swiggy dineout?'), null)
+  calls.length = 0
+}
 { // 3 Dec production: slot reads failed a strict shape check. Documented payload sits under `data`.
   const { readDineoutSlots } = await import('../lib/commerce/swiggy-read')
   const slot = {slotId: 7, displayTime: '8:00 PM', reservationTime: Date.parse('2026-12-05T14:30:00Z') / 1000, availableInventory: 4, isFree: true, deals: []}
