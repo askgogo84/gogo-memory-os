@@ -44,3 +44,44 @@ export function groceryOrderSentence(text: string): string | null {
   const subject = value.replace(GROCERY_VERB, '').replace(/\s+(?:to|in|into)\s+(?:my\s+|the\s+)?(?:cart|basket)$/i, '').replace(/^(?:some|a|an|the|me)\s+/i, '').trim()
   return subject && subject.length <= 120 ? 'order ' + subject + ' on Instamart' : null
 }
+
+// 4 Dec (owner: "it's approved, I want all use cases live"): the same default for tables and events. Each returns the
+// sentence the existing Dineout / Scenes reader already understands, or null when the message is not clearly that ask.
+// Calendar events, reminders and anything already naming a provider are left alone.
+const OTHER_OWNER = /\b(?:remind|reminder|calendar|meeting|schedule|invite|rsvp|my\s+events?|add\s+(?:an?\s+)?event|create\s+(?:an?\s+)?event|flight|hotel|train|cab|zomato|swiggy|dineout|scenes|bookmyshow|district)\b/i
+
+/** Pure. "book a table for 2 at Bologna Indiranagar tomorrow at 8 pm" → the same words ending "on Dineout". */
+export function tableSentence(text: string): string | null {
+  const value = String(text || '').replace(/\s+/g, ' ').trim().replace(/\s*[.!?]+$/, '')
+  if (value.length < 12 || value.length > 200 || OTHER_OWNER.test(value)) return null
+  if (!/^(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+|pls\s+)?(?:(?:can|could|will)\s+you\s+)?(?:book|reserve|get|find|check|is\s+there|are\s+there|any)\b.{0,40}\btables?\b/i.test(value)) return null
+  // A venue has to be named ("at X"); "book a table for dinner" alone is a recommendation ask, not a slot check.
+  return /\btables?\b.*\b(?:at|in)\s+[\p{L}\p{N}]/iu.test(value) ? value + ' on Dineout' : null
+}
+
+const EVENT_KINDS = String.raw`(?:live\s+music|music\s+(?:events?|shows?|nights?)|stand-?up(?:\s+comedy)?(?:\s+shows?)?|comedy\s+(?:shows?|nights?)|concerts?|gigs?|dj\s+nights?|parties|party|karaoke(?:\s+nights?)?|open\s+mics?|workshops?|festivals?|events?|shows?)`
+/** Pure. "any concerts in Bengaluru this weekend?" → "find concerts in Bengaluru on Swiggy Scenes". */
+export function eventsSentence(text: string): string | null {
+  const value = String(text || '').replace(/\s+/g, ' ').trim().replace(/\s*[.!?]+$/, '')
+  if (value.length < 10 || value.length > 200 || OTHER_OWNER.test(value) || /\b(?:book|buy|tickets?|pay)\b/i.test(value)) return null
+  const match = new RegExp(String.raw`^(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+)?(?:(?:can|could)\s+you\s+)?(?:find|show(?:\s+me)?|list|any|are\s+there(?:\s+any)?|what(?:'s|\s+is|\s+are)(?:\s+the)?|search\s+for)\s+(?:some\s+|good\s+|fun\s+|upcoming\s+)*(` + EVENT_KINDS + String.raw`)(?:\s+(?:happening|on|coming\s+up))?\s+(?:in|near|around)\s+(.{2,60})$`, 'i').exec(value)
+  if (!match) return null
+  const area = match[2].replace(/\s+(?:this|next|coming)\s+(?:weekend|week|month|friday|saturday|sunday)\b.*$/i, '').replace(/\s+(?:today|tonight|tomorrow|this\s+evening|on\s+(?:friday|saturday|sunday)|now)\b.*$/i, '').trim()
+  return /^[\p{L}][\p{L}\p{M} ,.'-]{1,58}$/u.test(area) && !/\b(?:my|home|area|me)\b/i.test(area) ? 'find ' + match[1].toLowerCase() + ' in ' + area + ' on Swiggy Scenes' : null
+}
+
+/**
+ * A request that names no provider is sent to Swiggy only for an account that has Swiggy switched on and connected.
+ * Everyone else keeps the reply they got before (search, suggestions, a call plan): "order milk" must never turn into
+ * "Swiggy access is disabled" for someone who never asked for Swiggy.
+ */
+export async function defaultProviderReady(owner: string | number): Promise<boolean> {
+  const id = String(owner ?? '')
+  if (!/^-?\d{1,16}$/.test(id)) return false
+  try {
+    const {commerceEnabled} = await import('./providers')
+    if (!commerceEnabled('swiggy', id)) return false
+    const {readCommerceConnection} = await import('./connection-store')
+    return Boolean((await readCommerceConnection(id, 'swiggy'))?.accessToken)
+  } catch { return false }
+}

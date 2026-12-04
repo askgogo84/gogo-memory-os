@@ -490,7 +490,8 @@ async function handleChatPost(req: NextRequest) {
     }
     if (/^(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+|pls\s+)?(?:(?:can|could|will)\s+you\s+)?(?:please\s+)?(?:order|buy|get|add|find|i\s|i')/i.test(originalUserText) && !/\b(?:swiggy|instamart|dineout|scenes|zomato|zepto|blinkit)\b/i.test(originalUserText)) {
       const chooser: any = await import('@/lib/commerce/provider-choice').catch(() => null)
-      const kind = typeof chooser?.classifyCommerceAsk === 'function' ? chooser.classifyCommerceAsk(originalUserText) : null
+      const ready = typeof chooser?.defaultProviderReady === 'function' ? await chooser.defaultProviderReady(actor.legacyTelegramId) : false
+      const kind = ready && typeof chooser?.classifyCommerceAsk === 'function' ? chooser.classifyCommerceAsk(originalUserText) : null
       const sentence = kind === 'grocery' ? chooser.groceryOrderSentence(originalUserText) : null
       const defaulted: any = kind === 'food'
         ? await import('@/lib/commerce/swiggy-food-chat').then((m: any) => m.trySwiggyFoodChat({telegramId: actor.legacyTelegramId, text: originalUserText, defaultProvider: true, surface: 'web'})).catch((err: any) => { console.error('SWIGGY_FOOD_CHAT_FAILED:', String(err?.message || err).slice(0, 160)); return null })
@@ -500,6 +501,21 @@ async function handleChatPost(req: NextRequest) {
       if (defaulted?.text) {
         await saveConversation(user.telegram_id,text,defaulted.text)
         return NextResponse.json(defaulted)
+      }
+    }
+    // 4 Dec: tables and events with no provider named, for accounts with Swiggy connected (see provider-choice.ts).
+    if (/\btables?\b.{0,80}\b(?:at|in)\s+\S|\b(?:concerts?|gigs?|live\s+music|comedy|stand-?up|part(?:y|ies)|karaoke|open\s+mics?|workshops?|festivals?|events?)\b.{0,60}\b(?:in|near|around)\s+\S/i.test(originalUserText) && !/\b(?:remind|reminder|calendar|meetings?|schedule|invite|rsvp|my|add|create|flight|hotel|train|cab|mail|inbox|connected|accounts?|watch|monitor|saved?)\b/i.test(originalUserText) && !/\b(?:swiggy|instamart|dineout|scenes|zomato|zepto|blinkit)\b/i.test(originalUserText)) {
+      const chooser: any = await import('@/lib/commerce/provider-choice').catch(() => null)
+      const table = typeof chooser?.tableSentence === 'function' ? chooser.tableSentence(originalUserText) : null
+      const scene = !table && typeof chooser?.eventsSentence === 'function' ? chooser.eventsSentence(originalUserText) : null
+      const outing: any = (table || scene) && typeof chooser?.defaultProviderReady === 'function' && await chooser.defaultProviderReady(actor.legacyTelegramId)
+        ? await (table
+          ? import('@/lib/commerce/swiggy-dineout-chat').then((m: any) => m.trySwiggyDineoutChat({telegramId: actor.legacyTelegramId, text: table}))
+          : import('@/lib/commerce/swiggy-scenes-chat').then((m: any) => m.trySwiggyScenesChat({telegramId: actor.legacyTelegramId, text: scene}))).catch((err: any) => { console.error('SWIGGY_OUTING_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+        : null
+      if (outing?.text) {
+        await saveConversation(user.telegram_id,text,outing.text)
+        return NextResponse.json(outing)
       }
     }
     // 4 Dec production: the brain reworded a Dineout slot ask, so it no longer equalled the person's message, skipped

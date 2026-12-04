@@ -1,6 +1,6 @@
 // A food or grocery order with no provider named is recognised narrowly, and everything else is left alone.
 import assert from 'node:assert/strict'
-import { chooseProvider, classifyCommerceAsk, groceryOrderSentence } from '../lib/commerce/provider-choice'
+import { chooseProvider, classifyCommerceAsk, eventsSentence, groceryOrderSentence, tableSentence } from '../lib/commerce/provider-choice'
 
 for (const text of ['order chicken biryani', 'Order a masala dosa from MTR', 'get me a pizza', 'I want to order butter chicken', "I'm craving momos", 'order something from Meghana Foods', 'please order veg biryani from Nagarjuna.'])
   assert.equal(classifyCommerceAsk(text), 'food', text)
@@ -16,4 +16,15 @@ assert.equal(chooseProvider('grocery'), 'swiggy')
 assert.equal(groceryOrderSentence('order milk and eggs'), 'order milk and eggs on Instamart')
 assert.equal(groceryOrderSentence('add bread to my cart.'), 'order bread on Instamart')
 assert.equal(groceryOrderSentence('get me some onions'), 'order onions on Instamart')
+// Tables and events with no provider named.
+assert.equal(tableSentence('book a table for 2 at Bologna Indiranagar tomorrow at 8 pm'), 'book a table for 2 at Bologna Indiranagar tomorrow at 8 pm on Dineout')
+assert.equal(tableSentence('Is there a table at Toit in Indiranagar tonight?'), 'Is there a table at Toit in Indiranagar tonight on Dineout')
+for (const text of ['book a table for dinner', 'remind me to book a table at Toit', 'book a table at Toit on Zomato', 'add table tennis to my calendar', 'table of contents', 'book a hotel in Goa'])
+  assert.equal(tableSentence(text), null, text)
+assert.equal(eventsSentence('any concerts in Bengaluru this weekend?'), 'find concerts in Bengaluru on Swiggy Scenes')
+assert.equal(eventsSentence('Find live music near Indiranagar tonight'), 'find live music in Indiranagar on Swiggy Scenes')
+assert.equal(eventsSentence('what are the stand-up comedy shows in Koramangala'), 'find stand-up comedy shows in Koramangala on Swiggy Scenes')
+assert.equal(eventsSentence('show me parties in Bengaluru'), 'find parties in Bengaluru on Swiggy Scenes')
+for (const text of ['what are my events tomorrow', 'add an event in Bengaluru on Friday', 'any meetings in the calendar today', 'buy tickets for concerts in Bengaluru', 'find events in my area', 'any concerts on Swiggy Scenes in Bengaluru', 'find hotels in Goa', 'what is the weather in Bengaluru'])
+  assert.equal(eventsSentence(text), null, text)
 console.log('Provider choice fixtures passed')

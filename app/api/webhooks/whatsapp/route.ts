@@ -1212,7 +1212,8 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
     }
     if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /^(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+|pls\s+)?(?:(?:can|could|will)\s+you\s+)?(?:please\s+)?(?:order|buy|get|add|find|i\s|i')/i.test(originalText) && !/\b(?:swiggy|instamart|dineout|scenes|zomato|zepto|blinkit)\b/i.test(originalText)) {
       const chooser: any = await import('@/lib/commerce/provider-choice').catch(() => null)
-      const kind = typeof chooser?.classifyCommerceAsk === 'function' ? chooser.classifyCommerceAsk(originalText) : null
+      const ready = typeof chooser?.defaultProviderReady === 'function' ? await chooser.defaultProviderReady(resolvedUser.telegramId) : false
+      const kind = ready && typeof chooser?.classifyCommerceAsk === 'function' ? chooser.classifyCommerceAsk(originalText) : null
       const sentence = kind === 'grocery' ? chooser.groceryOrderSentence(originalText) : null
       const defaulted: any = kind === 'food'
         ? await import('@/lib/commerce/swiggy-food-chat').then((m: any) => m.trySwiggyFoodChat({telegramId: resolvedUser.telegramId, text: originalText, defaultProvider: true, surface: 'whatsapp'})).catch((err: any) => { console.error('SWIGGY_FOOD_CHAT_FAILED:', String(err?.message || err).slice(0, 160)); return null })
@@ -1223,6 +1224,23 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
         await saveConversation(resolvedUser.telegramId, 'user', text)
         await saveConversation(resolvedUser.telegramId, 'assistant', defaulted.text)
         await sendWhatsAppMessage(from, defaulted.text)
+        return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
+      }
+    }
+    // 4 Dec: tables and events with no provider named, for accounts with Swiggy connected (see provider-choice.ts).
+    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /\btables?\b.{0,80}\b(?:at|in)\s+\S|\b(?:concerts?|gigs?|live\s+music|comedy|stand-?up|part(?:y|ies)|karaoke|open\s+mics?|workshops?|festivals?|events?)\b.{0,60}\b(?:in|near|around)\s+\S/i.test(originalText) && !/\b(?:remind|reminder|calendar|meetings?|schedule|invite|rsvp|my|add|create|flight|hotel|train|cab|mail|inbox|connected|accounts?|watch|monitor|saved?)\b/i.test(originalText) && !/\b(?:swiggy|instamart|dineout|scenes|zomato|zepto|blinkit)\b/i.test(originalText)) {
+      const chooser: any = await import('@/lib/commerce/provider-choice').catch(() => null)
+      const table = typeof chooser?.tableSentence === 'function' ? chooser.tableSentence(originalText) : null
+      const scene = !table && typeof chooser?.eventsSentence === 'function' ? chooser.eventsSentence(originalText) : null
+      const outing: any = (table || scene) && typeof chooser?.defaultProviderReady === 'function' && await chooser.defaultProviderReady(resolvedUser.telegramId)
+        ? await (table
+          ? import('@/lib/commerce/swiggy-dineout-chat').then((m: any) => m.trySwiggyDineoutChat({telegramId: resolvedUser.telegramId, text: table}))
+          : import('@/lib/commerce/swiggy-scenes-chat').then((m: any) => m.trySwiggyScenesChat({telegramId: resolvedUser.telegramId, text: scene}))).catch((err: any) => { console.error('SWIGGY_OUTING_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+        : null
+      if (outing?.text) {
+        await saveConversation(resolvedUser.telegramId, 'user', text)
+        await saveConversation(resolvedUser.telegramId, 'assistant', outing.text)
+        await sendWhatsAppMessage(from, outing.text)
         return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
       }
     }
