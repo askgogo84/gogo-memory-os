@@ -38,8 +38,21 @@ export async function reconcileInstamartCart(owner: string, task: CommerceTask, 
   const operation = task.metadata_json.commerce?.cartOperation
   if (task.type !== 'grocery_comparison' || task.metadata_json.state !== 'cart_outcome_unknown' || task.status !== 'outcome_unknown' || !operation || operation.tokenBinding !== tokenBinding(token)) throw Error('cart_account_or_operation_changed')
   const data = await client.readTool('get_cart', {})
-  const items = cartItems(data, operation.addressId, false)
-  if (canonical(items) !== canonical(operation.expected)) throw Error('cart_outcome_unverified')
+  let items: Item[]
+  try {
+    items = cartItems(data, operation.addressId, false)
+    if (canonical(items) !== canonical(operation.expected)) throw Error('cart_outcome_unverified')
+  } catch (error) {
+    // Field names, counts and flags only, never cart contents: enough to see which check the reply failed.
+    const seen: any = data
+    console.warn('INSTAMART_CART_READBACK:', JSON.stringify({reason: error instanceof Error ? error.message.slice(0, 40) : 'unknown', expected: operation.expected?.length ?? null,
+      keys: seen && typeof seen === 'object' ? Object.keys(seen).sort().slice(0, 16) : null, items: Array.isArray(seen?.items) ? seen.items.length : null,
+      itemKeys: seen?.items?.[0] && typeof seen.items[0] === 'object' ? Object.keys(seen.items[0]).sort().slice(0, 16) : null, cartAbsent: seen?.cartAbsent ?? null, cartIdType: typeof seen?.cartId,
+      addressMatches: seen?.selectedAddressDetails?.id === operation.addressId, addressKeys: seen?.selectedAddressDetails && typeof seen.selectedAddressDetails === 'object' ? Object.keys(seen.selectedAddressDetails).sort().slice(0, 8) : null,
+      warnings: [Boolean(seen?.addressWarning), Boolean(seen?.cartWarning), Boolean(seen?.unserviceableItems?.length)], stock: Array.isArray(seen?.items) ? seen.items.slice(0, 3).map((row: any) => row?.isInStockAndAvailable ?? null) : null,
+      quantities: Array.isArray(seen?.items) ? seen.items.slice(0, 5).map((row: any) => typeof row?.quantity === 'number' ? row.quantity : typeof row?.quantity) : null}))
+    throw error
+  }
   const payable = explicitInrPaise(data.billBreakdown?.toPay?.value)
   const total = payable !== null && explicitInrPaise(data.cartTotalAmount) === payable ? payable : null
   const checkedAt = new Date().toISOString()
@@ -77,8 +90,12 @@ export async function prepareInstamartCart(owner: string, task: CommerceTask, to
   // Persist BEFORE the outbound write. If this fails, no provider mutation is attempted.
   const claimed = await transition(owner, task, {...task.metadata_json, state: 'cart_outcome_unknown', commerce: {...commerce, cartOperation: operation}},
     'An Instamart cart change was requested. Its outcome is unverified. Check the cart before trying another addition; no order was placed.', 'outcome_unknown')
-  try { await client.updateInstamartCart(address.id, expected) } catch { /* It may have applied: only read back, never retry the write. */ }
-  try { return await reconcileInstamartCart(owner, claimed, token, client) } catch { return claimed }
+  // 4 Dec production: "order milk" then "1" ended at "could not confirm your cart" with no trace of why. Internal
+  // reason codes and field names only are recorded (never cart contents), so the unread shape can be handled.
+  const reason = (error: unknown) => error instanceof Error ? ((error as any).reason || error.message || error.name).toString().slice(0, 60) : 'unknown'
+  let writeFailure: string | null = null
+  try { await client.updateInstamartCart(address.id, expected) } catch (error) { writeFailure = reason(error) /* It may have applied: only read back, never retry the write. */ }
+  try { return await reconcileInstamartCart(owner, claimed, token, client) } catch (error) { console.warn('INSTAMART_CART_UNCONFIRMED:', JSON.stringify({write: writeFailure, read: reason(error)})); return claimed }
 }
 
 type CheckoutChoice = 'Cash on delivery' | 'Swiggy Money' | 'UPI app' | 'UPI QR'
