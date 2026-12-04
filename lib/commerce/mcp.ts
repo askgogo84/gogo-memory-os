@@ -113,6 +113,19 @@ export class CommerceMcpClient {
     if (result.isError) throw new CommerceMcpError('provider_unavailable')
     // A transport success is not a verified cart. The executor must read get_cart next.
   }
+  // Only lib/commerce/swiggy-food-cart.ts calls this, after the person picked an item from a list it offered.
+  // update_food_cart sets the whole food cart (Swiggy docs: absolute state, safe to repeat with the same arguments);
+  // the caller supplies any items it is keeping and must read get_food_cart afterwards. No order tool is reachable.
+  async updateFoodCart(addressId: string, restaurant: {id: string; name: string}, cartItems: Array<{menu_item_id: string; quantity: number}>) {
+    if (this.provider !== 'swiggy' || this.server !== 'food') throw new CommerceMcpError('tool_not_allowed')
+    if (!addressId || addressId.length > 512 || !restaurant.id || restaurant.id.length > 512 || !restaurant.name || restaurant.name.length > 180
+      || !cartItems.length || cartItems.length > 30 || cartItems.some(item => !item.menu_item_id || item.menu_item_id.length > 512
+        || !Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > 20)) throw new CommerceMcpError('invalid_response')
+    await this.initialize()
+    const result = await this.rpc('tools/call', {name: 'update_food_cart', arguments: {addressId, restaurantId: restaurant.id, restaurantName: restaurant.name, cartItems}})
+    if (result.isError) throw new CommerceMcpError('provider_unavailable')
+    // A transport success is not a verified cart: the caller reads get_food_cart next.
+  }
   async readTool(name: string, args: Record<string, unknown>, expect?: {key: string}) {
     if (!(READ_TOOLS[this.provider][this.server] || []).includes(name)) throw new CommerceMcpError('tool_not_allowed')
     await this.initialize()

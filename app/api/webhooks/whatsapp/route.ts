@@ -1199,6 +1199,33 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
         return new NextResponse(emptyTwiml(),{status:200,headers:{'Content-Type':'text/xml'}})
       }
     }
+    // 4 Dec (owner: cart from chat, and no need to say "Swiggy"). Same two checks as the Dashboard route.
+    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /^\s*(?:(?:add|pick|choose|select|take|order)\s+)?(?:the\s+)?(?:(?:option|number|no\.?|item)\s*)?#?\s*(?:[1-5](?:st|nd|rd|th)?|first|second|third|fourth|fifth)(?:\s+(?:one|option|item))?(?:\s+please)?\s*[.!]?\s*$|^\s*replace(?:\s+(?:it|cart|my cart|the cart))?[.!]?\s*$/i.test(originalText)) {
+      const foodPick: any = await import('@/lib/commerce/swiggy-food-cart').then((m: any) => typeof m?.tryFoodCartPick === 'function' ? m.tryFoodCartPick({telegramId: resolvedUser.telegramId, text: originalText, surface: 'whatsapp'}) : null)
+        .catch((err: any) => { console.error('SWIGGY_FOOD_CART_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+      if (foodPick?.text) {
+        await saveConversation(resolvedUser.telegramId, 'user', text)
+        await saveConversation(resolvedUser.telegramId, 'assistant', foodPick.text)
+        await sendWhatsAppMessage(from, foodPick.text)
+        return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
+      }
+    }
+    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /^(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+|pls\s+)?(?:(?:can|could|will)\s+you\s+)?(?:please\s+)?(?:order|buy|get|add|find|i\s|i')/i.test(originalText) && !/\b(?:swiggy|instamart|dineout|scenes|zomato|zepto|blinkit)\b/i.test(originalText)) {
+      const chooser: any = await import('@/lib/commerce/provider-choice').catch(() => null)
+      const kind = typeof chooser?.classifyCommerceAsk === 'function' ? chooser.classifyCommerceAsk(originalText) : null
+      const sentence = kind === 'grocery' ? chooser.groceryOrderSentence(originalText) : null
+      const defaulted: any = kind === 'food'
+        ? await import('@/lib/commerce/swiggy-food-chat').then((m: any) => m.trySwiggyFoodChat({telegramId: resolvedUser.telegramId, text: originalText, defaultProvider: true, surface: 'whatsapp'})).catch((err: any) => { console.error('SWIGGY_FOOD_CHAT_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+        : sentence
+          ? await import('@/lib/commerce/instamart-chat').then((m: any) => m.tryInstamartChat({telegramId: resolvedUser.telegramId, text: sentence, surface: 'whatsapp'})).catch((err: any) => { console.error('INSTAMART_CHAT_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+          : null
+      if (defaulted?.text) {
+        await saveConversation(resolvedUser.telegramId, 'user', text)
+        await saveConversation(resolvedUser.telegramId, 'assistant', defaulted.text)
+        await sendWhatsAppMessage(from, defaulted.text)
+        return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
+      }
+    }
     const dineout = !forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /\bdineout\b/i.test(originalText)
       ? await import('@/lib/commerce/swiggy-dineout-chat').then(module => module.trySwiggyDineoutChat({telegramId: resolvedUser.telegramId, text: originalText}))
       // Swiggy Scenes (events) is a read-only lookup with the same shape of reply.

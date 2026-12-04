@@ -5,6 +5,7 @@ import {readSwiggyAddressBook, type CommerceAddress} from './addresses'
 import {readFoodMenu, readFoodRestaurants, type FoodChoice, type RestaurantChoice} from './swiggy-read'
 import {commerceHandoffUrl} from './evidence'
 import {withSwiggyAttribution} from './swiggy-attribution'
+import {itemOfferText, restaurantOfferText, saveFoodOffer, type FoodOffer} from './swiggy-food-cart'
 
 // 22 Nov (owner: "continue with Swiggy MCP"): Swiggy Food in chat through the user's own Swiggy MCP connection,
 // from the approved mock. Read-only: restaurant search and menu items, then a hand-off to the Swiggy app. The MCP
@@ -103,10 +104,16 @@ export function foodHandoff(): string {
   return `Prices, delivery fees and the total are shown in the Swiggy app. I can't add food to your cart or order it; open Swiggy to order${url ? ': ' + url : '.'}`
 }
 
-export async function trySwiggyFoodChat(params: {telegramId: number | string; text: string; explicitProvider?: boolean}, deps: {
+export async function trySwiggyFoodChat(params: {telegramId: number | string; text: string; explicitProvider?: boolean; defaultProvider?: boolean; surface?: string}, deps: {
   enabled?: () => boolean; token?: (owner: string) => Promise<{accessToken: string} | null>; client?: (accessToken: string) => Pick<CommerceMcpClient, 'readTool'>
+  /** Keeps the list just shown so a bare "2" can add from it. Not used when a test injects its own client. */
+  saveOffer?: (owner: string, offer: FoodOffer, summary: string, surface: string) => Promise<string | null>
 } = {}): Promise<SwiggyFoodChatResult | null> {
-  const ask = parseSwiggyFoodAsk(params.text)
+  // 4 Dec (owner: "I should not be mentioning Swiggy every time"): when the provider chooser sends a food order here,
+  // the request is read exactly as if it had ended "on Swiggy".
+  const asked = params.defaultProvider && !/\bswiggy\b/i.test(params.text) ? params.text.trim().replace(/\s*[.!?]+$/, '') + ' on Swiggy' : params.text
+  const ask = parseSwiggyFoodAsk(asked)
+  const saveOffer = deps.saveOffer || (deps.client ? null : (owner: string, offer: FoodOffer, summary: string, surface: string) => saveFoodOffer(owner, null, offer, summary, surface))
   if (!ask) return null
   if (!(deps.enabled || (() => commerceEnabled('swiggy', params.telegramId)))()) {
     return params.explicitProvider
@@ -161,10 +168,22 @@ export async function trySwiggyFoodChat(params: {telegramId: number | string; te
       if (!ask.dish) return result(withSwiggyAttribution(`${hit.name} is open on Swiggy, ${where}.\n\n${foodHandoff()}`, 'food'), 'completed')
       const items = (await readFoodMenu(client, address.id, ask.dish, hit.id, ask.vegetarian)).slice(0, limit)
       if (!items.length) return result(withSwiggyAttribution(`${hit.name} has no ${ask.vegetarian ? 'vegetarian ' : ''}match for "${ask.dish}" in stock right now (${where}).\n\n${foodHandoff()}`, 'food'), 'completed')
+      if (saveOffer) {
+        const offer: FoodOffer = {stage: 'items', offeredAt: new Date().toISOString(), address: {id: address.id, label: ask.home ? 'Home' : address.label}, dish: ask.dish, vegetarian: ask.vegetarian,
+          restaurant: {id: hit.id, name: hit.name}, items: items.slice(0, 5).map(item => ({id: item.id, name: item.name, needsCustomization: item.needsCustomization}))}
+        if (await saveOffer(owner, offer, 'Pick an item from ' + hit.name + '. Nothing has been added.', params.surface || 'chat'))
+          return result(withSwiggyAttribution(itemOfferText(hit.name, where, offer.items!), 'food'), 'completed')
+      }
       return result(withSwiggyAttribution(`${hit.name} on Swiggy, ${where}:\n${items.map(itemLine).join('\n')}\n\n${foodHandoff()}`, 'food'), 'completed')
     }
     const restaurants = (await readFoodRestaurants(client, address.id, subject)).slice(0, limit)
     if (!restaurants.length) return result(withSwiggyAttribution(`No open restaurant on Swiggy has "${subject}" ${where} right now. Try another dish or name.`, 'food'), 'completed')
+    if (saveOffer && ask.dish) {
+      const offer: FoodOffer = {stage: 'restaurants', offeredAt: new Date().toISOString(), address: {id: address.id, label: ask.home ? 'Home' : address.label}, dish: ask.dish, vegetarian: ask.vegetarian,
+        restaurants: restaurants.slice(0, 5).map(row => ({id: row.id, name: row.name}))}
+      if (await saveOffer(owner, offer, 'Pick a restaurant for ' + ask.dish + '. Nothing has been added.', params.surface || 'chat'))
+        return result(withSwiggyAttribution(restaurantOfferText(subject, where, restaurants.slice(0, 5)), 'food'), 'completed')
+    }
     return result(withSwiggyAttribution(`Open now on Swiggy for "${subject}", ${where}:\n${restaurants.map(restaurantLine).join('\n')}\n\nSay "order ${subject} from <restaurant> on Swiggy" to see its menu items.\n${foodHandoff()}`, 'food'), 'completed')
   } catch (error) {
     if (error instanceof CommerceMcpError && error.reason === 'reauth_required') return result('Your Swiggy sign-in has expired. Reconnect here, then ask me again: ' + connectLink(), 'blocked')

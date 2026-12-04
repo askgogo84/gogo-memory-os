@@ -478,6 +478,30 @@ async function handleChatPost(req: NextRequest) {
         }
       }
     }
+    // 4 Dec (owner: cart from chat, and no need to say "Swiggy"). Both checks use the person's own words and load
+    // their module only when a cheap test passes, so strict route harnesses keep their import maps.
+    if (/^\s*(?:(?:add|pick|choose|select|take|order)\s+)?(?:the\s+)?(?:(?:option|number|no\.?|item)\s*)?#?\s*(?:[1-5](?:st|nd|rd|th)?|first|second|third|fourth|fifth)(?:\s+(?:one|option|item))?(?:\s+please)?\s*[.!]?\s*$|^\s*replace(?:\s+(?:it|cart|my cart|the cart))?[.!]?\s*$/i.test(originalUserText)) {
+      const foodPick: any = await import('@/lib/commerce/swiggy-food-cart').then((m: any) => typeof m?.tryFoodCartPick === 'function' ? m.tryFoodCartPick({telegramId: actor.legacyTelegramId, text: originalUserText, surface: 'web'}) : null)
+        .catch((err: any) => { console.error('SWIGGY_FOOD_CART_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+      if (foodPick?.text) {
+        await saveConversation(user.telegram_id,text,foodPick.text)
+        return NextResponse.json(foodPick)
+      }
+    }
+    if (/^(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+|pls\s+)?(?:(?:can|could|will)\s+you\s+)?(?:please\s+)?(?:order|buy|get|add|find|i\s|i')/i.test(originalUserText) && !/\b(?:swiggy|instamart|dineout|scenes|zomato|zepto|blinkit)\b/i.test(originalUserText)) {
+      const chooser: any = await import('@/lib/commerce/provider-choice').catch(() => null)
+      const kind = typeof chooser?.classifyCommerceAsk === 'function' ? chooser.classifyCommerceAsk(originalUserText) : null
+      const sentence = kind === 'grocery' ? chooser.groceryOrderSentence(originalUserText) : null
+      const defaulted: any = kind === 'food'
+        ? await import('@/lib/commerce/swiggy-food-chat').then((m: any) => m.trySwiggyFoodChat({telegramId: actor.legacyTelegramId, text: originalUserText, defaultProvider: true, surface: 'web'})).catch((err: any) => { console.error('SWIGGY_FOOD_CHAT_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+        : sentence
+          ? await import('@/lib/commerce/instamart-chat').then((m: any) => m.tryInstamartChat({telegramId: actor.legacyTelegramId, text: sentence, surface: 'web'})).catch((err: any) => { console.error('INSTAMART_CHAT_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+          : null
+      if (defaulted?.text) {
+        await saveConversation(user.telegram_id,text,defaulted.text)
+        return NextResponse.json(defaulted)
+      }
+    }
     // 4 Dec production: the brain reworded a Dineout slot ask, so it no longer equalled the person's message, skipped
     // this branch and went to the browser agent. The person's own words decide, and are what the reader is given.
     const dineout = /\bdineout\b/i.test(originalUserText)
