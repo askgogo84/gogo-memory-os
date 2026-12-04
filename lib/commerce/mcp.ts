@@ -143,6 +143,13 @@ export class CommerceMcpClient {
       if (body) return body
       // The head of a non-JSON text part is recorded so its layout can be parsed: it is the provider's listing for a
       // venue or catalogue read (times, names), fetched by read-only tools only.
+      // 4 Dec: booking a table needs each slot's slotId, itemId and reservationTime. Swiggy's docs put them in
+      // structuredContent, but the live reply carries none there. This records where else they might be (result and
+      // _meta field names, whether the text names them, and the end of the venue listing) so the reader can find them.
+      console.warn('MCP_RESULT_LAYOUT:', JSON.stringify({tool: name, resultKeys: Object.keys(result || {}).sort().slice(0, 12), metaKeys: result?._meta && typeof result._meta === 'object' ? Object.keys(result._meta).sort().slice(0, 12) : null,
+        structuredKeys: Object.keys(structured).sort().slice(0, 16), parts: Array.isArray(result.content) ? result.content.map((part: any) => String(part?.type) + ':' + String(part?.mimeType || part?.resource?.mimeType || '') + ':' + String(part?.text?.length ?? part?.resource?.text?.length ?? '')).slice(0, 6) : null,
+        textNames: typeof text === 'string' ? {slotId: /slotId/i.test(text), itemId: /itemId/i.test(text), reservationTime: /reservationTime/i.test(text), displayTime: /displayTime/i.test(text)} : null,
+        textTail: !parsed && typeof text === 'string' ? text.slice(-500) : undefined, textMiddle: !parsed && typeof text === 'string' && text.length > 2400 ? text.slice(1200, 1900) : undefined}))
       console.warn('MCP_EXPECTED_FIELD_MISSING:', JSON.stringify({tool: name, key: expect.key, textHead: !parsed && typeof text === 'string' ? text.slice(0, 600) : undefined, textChars: typeof text === 'string' ? text.length : 0, textJson: Boolean(parsed), textKeys: parsed && typeof parsed === 'object' ? Object.keys(parsed).sort().slice(0, 12) : [], parts: Array.isArray(result.content) ? result.content.map((part: any) => String(part?.type)).slice(0, 6) : []}))
       // The provider's own listing is handed to the caller, which knows the tool's layout and reads only what it asked for.
       if (!parsed && typeof text === 'string' && text.trim()) return {...structured, providerText: text.slice(0, 20_000)}
