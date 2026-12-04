@@ -18,12 +18,28 @@ const id = (value: any) => typeof value === 'string' && value.length > 0 && valu
 // `selectedAddress` field is accepted as the same statement. A cart that names a different address is still refused.
 const cartAddress = (data: any): string[] => [data?.selectedAddressDetails?.id, data?.selectedAddress, data?.selectedAddress?.id]
   .filter(value => typeof value === 'string' || typeof value === 'number').map(value => String(value))
-const cartAtAddress = (data: any, addressId: string) => cartAddress(data).includes(addressId)
+// Second live run: the two ids are different kinds of id for the same address (8 characters in the cart, 32 from
+// get_addresses), so they can never be equal. The cart is then accepted only when its own address details agree with
+// the saved address on BOTH its tag (Home, Work, ...) and its written address. Anything less stays unconfirmed.
+type SavedAddress = {id: string; label?: string; addressLine?: string}
+const norm = (value: unknown) => String(value ?? '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+export function addressChecks(data: any, saved: SavedAddress) {
+  const details = data?.selectedAddressDetails && typeof data.selectedAddressDetails === 'object' ? data.selectedAddressDetails : {}
+  const tags = [norm(details.annotation), norm(details.category)].filter(Boolean)
+  const line = norm(saved.addressLine), cartLine = norm(details.address), flat = norm(details.flatNo), area = norm(details.area)
+  return {
+    id: cartAddress(data).includes(saved.id),
+    tag: Boolean(saved.label) && tags.includes(norm(saved.label)),
+    line: line.length >= 8 && cartLine.length >= 8 && (line.includes(cartLine) || cartLine.includes(line)),
+    flatAndArea: line.length >= 8 && flat.length >= 2 && area.length >= 3 && (' ' + line + ' ').includes(' ' + flat + ' ') && line.includes(area),
+  }
+}
+export const cartAtAddress = (data: any, saved: SavedAddress) => { const c = addressChecks(data, saved); return c.id || (c.tag && (c.line || c.flatAndArea)) }
 
-function cartItems(data: any, addressId: string, allowEmpty: boolean): Item[] {
+function cartItems(data: any, saved: SavedAddress, allowEmpty: boolean): Item[] {
   if (!data || data.addressWarning || data.cartWarning || data.unserviceableItems?.length || !Array.isArray(data.items) || data.items.length > 100) throw Error('cart_unverified')
-  if (allowEmpty && data.cartAbsent === true && data.items.length === 0 && (!cartAddress(data).length || cartAtAddress(data, addressId))) return []
-  if (data.cartAbsent || !id(data.cartId) || !cartAtAddress(data, addressId)) throw Error('cart_address_unverified')
+  if (allowEmpty && data.cartAbsent === true && data.items.length === 0 && (!cartAddress(data).length || cartAtAddress(data, saved))) return []
+  if (data.cartAbsent || !id(data.cartId) || !cartAtAddress(data, saved)) throw Error('cart_address_unverified')
   const items: Item[] = data.items.map((item: any) => {
     if (!id(item?.spinId) || !id(item?.skuId) || !Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > 999 || item.isInStockAndAvailable !== true) throw Error('cart_item_unverified')
     return {spinId: item.spinId, skuId: item.skuId, quantity: item.quantity}
@@ -45,9 +61,19 @@ export async function reconcileInstamartCart(owner: string, task: CommerceTask, 
   const operation = task.metadata_json.commerce?.cartOperation
   if (task.type !== 'grocery_comparison' || task.metadata_json.state !== 'cart_outcome_unknown' || task.status !== 'outcome_unknown' || !operation || operation.tokenBinding !== tokenBinding(token)) throw Error('cart_account_or_operation_changed')
   const data = await client.readTool('get_cart', {})
+  // The ids are compared first. Only when they differ is the saved address read again (its tag and written address) to
+  // compare with the cart's own details, so the usual path makes no extra call.
+  const chosen = task.metadata_json.commerce?.address
+  let saved: SavedAddress = {id: operation.addressId, label: chosen?.label}
+  let listed = false
+  if (data && !cartAddress(data).includes(operation.addressId) && cartAddress(data).length) {
+    const found = await client.readTool('get_addresses', {page: chosen?.page || 1, pageSize: 10}).then(swiggyAddressPage).then(page => page.addresses.find(item => item.id === operation.addressId)).catch(() => undefined)
+    listed = Boolean(found)
+    saved = {id: operation.addressId, label: found?.label || chosen?.label, addressLine: found?.addressLine}
+  }
   let items: Item[]
   try {
-    items = cartItems(data, operation.addressId, false)
+    items = cartItems(data, saved, false)
     if (canonical(items) !== canonical(operation.expected)) throw Error('cart_outcome_unverified')
   } catch (error) {
     // Field names, counts and flags only, never cart contents: enough to see which check the reply failed.
@@ -55,7 +81,7 @@ export async function reconcileInstamartCart(owner: string, task: CommerceTask, 
     console.warn('INSTAMART_CART_READBACK:', JSON.stringify({reason: error instanceof Error ? error.message.slice(0, 40) : 'unknown', expected: operation.expected?.length ?? null,
       keys: seen && typeof seen === 'object' ? Object.keys(seen).sort().slice(0, 16) : null, items: Array.isArray(seen?.items) ? seen.items.length : null,
       itemKeys: seen?.items?.[0] && typeof seen.items[0] === 'object' ? Object.keys(seen.items[0]).sort().slice(0, 16) : null, cartAbsent: seen?.cartAbsent ?? null, cartIdType: typeof seen?.cartId,
-      addressMatches: cartAtAddress(seen, operation.addressId), addressIdTypes: [typeof seen?.selectedAddressDetails?.id, typeof seen?.selectedAddress, typeof operation.addressId], addressLengths: [String(seen?.selectedAddressDetails?.id ?? '').length, String(operation.addressId).length], addressKeys: seen?.selectedAddressDetails && typeof seen.selectedAddressDetails === 'object' ? Object.keys(seen.selectedAddressDetails).sort().slice(0, 8) : null,
+      addressChecks: addressChecks(seen, saved), addressListed: listed, addressKeys: seen?.selectedAddressDetails && typeof seen.selectedAddressDetails === 'object' ? Object.keys(seen.selectedAddressDetails).sort().slice(0, 8) : null,
       warnings: [Boolean(seen?.addressWarning), Boolean(seen?.cartWarning), Boolean(seen?.unserviceableItems?.length)], stock: Array.isArray(seen?.items) ? seen.items.slice(0, 3).map((row: any) => row?.isInStockAndAvailable ?? null) : null,
       quantities: Array.isArray(seen?.items) ? seen.items.slice(0, 5).map((row: any) => typeof row?.quantity === 'number' ? row.quantity : typeof row?.quantity) : null}))
     throw error
@@ -85,7 +111,8 @@ export async function prepareInstamartCart(owner: string, task: CommerceTask, to
   const current = products.find(item => item.id === selection.spinId && item.skuId === selection.skuId && item.productId === offered.productId && item.variant === offered.variant)
   if (!current) throw Error('item_no_longer_available')
   const baseline = await client.readTool('get_cart', {})
-  const expected = cartItems(baseline, address.id, true)
+  const listedAddress = page.addresses.find(item => item.id === address.id)
+  const expected = cartItems(baseline, {id: address.id, label: listedAddress?.label || address.label, addressLine: listedAddress?.addressLine}, true)
   const existing = expected.find(item => item.spinId === selection.spinId && item.skuId === selection.skuId)
   const quantity = (existing?.quantity || 0) + selection.quantity
   if (quantity > 999 || (current.maxQuantity !== null && quantity > current.maxQuantity)) throw Error('quantity_unavailable')
@@ -116,7 +143,7 @@ export async function readInstamartCheckoutReview(task: CommerceTask, token: str
     receipt.items.length > 100 || !Number.isSafeInteger(receipt.payablePaise) || receipt.payablePaise <= 0) throw Error('checkout_cart_unverified')
   const assertCart = async () => {
     const data = await client.readTool('get_cart', {})
-    const items = cartItems(data, receipt.addressId, false)
+    const items = cartItems(data, {id: receipt.addressId, label: commerce?.address?.label}, false)
     const payable = explicitInrPaise(data.billBreakdown?.toPay?.value)
     if (data.cartId !== receipt.cartId || canonical(items) !== canonical(receipt.items) || payable !== receipt.payablePaise ||
       explicitInrPaise(data.cartTotalAmount) !== payable) throw Error('checkout_cart_changed')
