@@ -283,7 +283,12 @@ reply = await say('order paneer on instamart')
 assert.match(reply.text, /did not return a result I could verify.*outside its delivery area.*Nothing was added or ordered/s)
 searchMode = 'ok'
 tables.agent_runs.length = 0
+// 4 Dec production: with exactly one Home address it is used; with none or two, the person still chooses.
 addressList = [{id: 'home', addressLine: 'a', addressTag: 'Home'}, {id: 'office', addressLine: 'b', addressTag: 'Work'}]
+reply = await say('order milk on instamart')
+assert.match(reply.text, /^Instamart options for "milk" delivering to Home:/)
+tables.agent_runs.length = 0
+addressList = [{id: 'home', addressLine: 'a', addressTag: 'Home'}, {id: 'home2', addressLine: 'c', addressTag: 'Home'}, {id: 'office', addressLine: 'b', addressTag: 'Work'}]
 reply = await say('order milk on instamart')
 assert.match(reply.text, /more than one saved Swiggy address.*dashboard\/commerce\?run=/)
 assert.equal(tables.agent_runs.at(-1)!.metadata_json.state, 'waiting_address')

@@ -143,7 +143,11 @@ async function chooseAddress(owner: string, addresses: CommerceAddress[]): Promi
     const match = addresses.find(address => address.id === chosen.id)
     if (match) return match
   }
-  return addresses.length === 1 ? addresses[0] : null
+  if (addresses.length === 1) return addresses[0]
+  // 4 Dec production: "order milk" stopped at "choose an address" although one address is tagged Home. With exactly
+  // one Home address it is used, as Swiggy Food already does, and the reply names it so a wrong guess is visible.
+  const homes = addresses.filter(address => address.category === 'Home' || /^home$/i.test(address.label.trim()))
+  return homes.length === 1 ? homes[0] : null
 }
 
 async function lookupInstamartProducts(owner: string, {subject, home, label}: {subject: string; home: boolean; label?: string}): Promise<InstamartChatResult> {
