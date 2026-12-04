@@ -13,10 +13,17 @@ const canonical = (items: Item[]) => JSON.stringify(items.map(item => [item.spin
 const tokenBinding = (token: string) => createHash('sha256').update(token).digest('hex')
 const id = (value: any) => typeof value === 'string' && value.length > 0 && value.length <= 512
 
+// 4 Dec production: the milk was in the cart (1 item, in stock) but the read-back was refused because
+// `selectedAddressDetails.id` did not equal the address id as a string. The id is compared as text, and the cart's own
+// `selectedAddress` field is accepted as the same statement. A cart that names a different address is still refused.
+const cartAddress = (data: any): string[] => [data?.selectedAddressDetails?.id, data?.selectedAddress, data?.selectedAddress?.id]
+  .filter(value => typeof value === 'string' || typeof value === 'number').map(value => String(value))
+const cartAtAddress = (data: any, addressId: string) => cartAddress(data).includes(addressId)
+
 function cartItems(data: any, addressId: string, allowEmpty: boolean): Item[] {
   if (!data || data.addressWarning || data.cartWarning || data.unserviceableItems?.length || !Array.isArray(data.items) || data.items.length > 100) throw Error('cart_unverified')
-  if (allowEmpty && data.cartAbsent === true && data.items.length === 0 && (!data.selectedAddressDetails?.id || data.selectedAddressDetails.id === addressId)) return []
-  if (data.cartAbsent || !id(data.cartId) || data.selectedAddressDetails?.id !== addressId) throw Error('cart_address_unverified')
+  if (allowEmpty && data.cartAbsent === true && data.items.length === 0 && (!cartAddress(data).length || cartAtAddress(data, addressId))) return []
+  if (data.cartAbsent || !id(data.cartId) || !cartAtAddress(data, addressId)) throw Error('cart_address_unverified')
   const items: Item[] = data.items.map((item: any) => {
     if (!id(item?.spinId) || !id(item?.skuId) || !Number.isSafeInteger(item.quantity) || item.quantity < 1 || item.quantity > 999 || item.isInStockAndAvailable !== true) throw Error('cart_item_unverified')
     return {spinId: item.spinId, skuId: item.skuId, quantity: item.quantity}
@@ -48,7 +55,7 @@ export async function reconcileInstamartCart(owner: string, task: CommerceTask, 
     console.warn('INSTAMART_CART_READBACK:', JSON.stringify({reason: error instanceof Error ? error.message.slice(0, 40) : 'unknown', expected: operation.expected?.length ?? null,
       keys: seen && typeof seen === 'object' ? Object.keys(seen).sort().slice(0, 16) : null, items: Array.isArray(seen?.items) ? seen.items.length : null,
       itemKeys: seen?.items?.[0] && typeof seen.items[0] === 'object' ? Object.keys(seen.items[0]).sort().slice(0, 16) : null, cartAbsent: seen?.cartAbsent ?? null, cartIdType: typeof seen?.cartId,
-      addressMatches: seen?.selectedAddressDetails?.id === operation.addressId, addressKeys: seen?.selectedAddressDetails && typeof seen.selectedAddressDetails === 'object' ? Object.keys(seen.selectedAddressDetails).sort().slice(0, 8) : null,
+      addressMatches: cartAtAddress(seen, operation.addressId), addressIdTypes: [typeof seen?.selectedAddressDetails?.id, typeof seen?.selectedAddress, typeof operation.addressId], addressLengths: [String(seen?.selectedAddressDetails?.id ?? '').length, String(operation.addressId).length], addressKeys: seen?.selectedAddressDetails && typeof seen.selectedAddressDetails === 'object' ? Object.keys(seen.selectedAddressDetails).sort().slice(0, 8) : null,
       warnings: [Boolean(seen?.addressWarning), Boolean(seen?.cartWarning), Boolean(seen?.unserviceableItems?.length)], stock: Array.isArray(seen?.items) ? seen.items.slice(0, 3).map((row: any) => row?.isInStockAndAvailable ?? null) : null,
       quantities: Array.isArray(seen?.items) ? seen.items.slice(0, 5).map((row: any) => typeof row?.quantity === 'number' ? row.quantity : typeof row?.quantity) : null}))
     throw error
