@@ -34,12 +34,14 @@ export const FOOD_PICK_TTL_MS = 15 * 60_000
 export const RESTAURANT_PICK_NOTE = 'to see what it has. Nothing is added yet.'
 export const ITEM_PICK_NOTE = 'to add it to your Swiggy cart. Nothing is ordered until you place it in Swiggy.'
 export const REPLACE_NOTE = 'Reply REPLACE to clear that cart and add'
-const CHECKOUT_URL = 'https://www.swiggy.com/checkout'
 const result = (text: string, status: FoodCartResult['status'], mutated = false, runId: string | null = null): FoodCartResult =>
   ({text, handledBy: 'swiggy-food-cart', status, runId, capability: 'commerce', risk: 'low', mutated})
 const str = (value: unknown, limit = 512) => typeof value === 'string' && value.trim() && value.length <= limit ? value.trim() : typeof value === 'number' && Number.isFinite(value) ? String(value) : null
 const amount = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null
-const orderLink = () => { const url = commerceHandoffUrl('swiggy', CHECKOUT_URL); return url ? ': ' + url : '.' }
+// 4 Dec, owner's phone: swiggy.com/checkout opened the browser and showed Swiggy's "We'll be back shortly" page, not the
+// cart. Swiggy has not published a link that opens the app's cart, so none is sent: the reply says where the cart is in
+// the app. FOOD_CART_LINK (an https swiggy.com link) can be set once Swiggy confirms one.
+const orderLink = () => { const url = commerceHandoffUrl('swiggy', process.env.FOOD_CART_LINK || null); return url ? ': ' + url : ' — in the Swiggy app, Food tab → View Cart.' }
 const numbers = (count: number) => count === 1 ? '1' : count === 2 ? '1 or 2' : '1–' + count
 
 /** Pure. "1", "2nd", "option 3", "the first one", "add 2". Longer numbers (PINs, amounts, codes) never match. */
@@ -169,7 +171,7 @@ export async function tryFoodCartPick(params: {telegramId: number | string; text
     const item = offer.stage === 'replace' ? offer.pending : offer.items?.[(pick as number) - 1]
     if (!restaurant || !item) return result('That list has ' + (offer.items?.length || 0) + ' items. Reply with one of those numbers. Nothing was added.', 'paused', false, held.id)
     if (offer.stage === 'items' && offer.items?.find(row => row.id === item.id)?.needsCustomization) {
-      return result(withSwiggyAttribution(item.name + ' has choices (size or add-ons) that have to be picked in Swiggy, so I did not add it. Open ' + restaurant.name + ' in Swiggy to choose them' + orderLink().replace('/checkout', '') + '\nOr reply with another number from the list.', 'food'), 'paused', false, held.id)
+      return result(withSwiggyAttribution(item.name + ' has choices (size or add-ons) that have to be picked in Swiggy, so I did not add it. Open ' + restaurant.name + ' in Swiggy to choose them in the Swiggy app.' + '\nOr reply with another number from the list.', 'food'), 'paused', false, held.id)
     }
     const before = readFoodCartView(await client.readTool('get_food_cart', {addressId: offer.address.id, restaurantName: restaurant.name}))
     if (!before) return result(withSwiggyAttribution('I could not read your current Swiggy cart, so I did not change it. Open Swiggy to add ' + item.name + orderLink(), 'food'), 'blocked', false, held.id)
