@@ -65,7 +65,15 @@ export function readFoodCartView(raw: any): FoodCartView | null {
     items.push({id, name, quantity, customised: Boolean(row?.variants?.length || row?.variantsV2?.length || row?.addons?.length)})
   }
   // An empty cart may come back with no items array at all; anything else without one is not a cart reply.
-  if (!Array.isArray(body.items) && !('item_count' in body) && !('restaurant' in body) && !('pricing' in body) && !('cart_id' in body) && !('result' in body)) return null
+  // 4 Dec production: an empty cart came back without any of the cart fields. Swiggy's schema makes only the echoed
+  // `addressId` required (the cart itself is optional), so that echo, or wording that says the cart is empty, is an
+  // empty cart. Anything else without cart fields is not a cart reply, and its field names are logged to read it.
+  const says = [outer.message, outer.statusMessage, body.message, body.result, outer.data?.message].find((value: unknown): value is string => typeof value === 'string') || ''
+  const emptyCart = 'addressId' in outer || (outer.data && typeof outer.data === 'object' && 'addressId' in outer.data) || /\b(?:cart\s+is\s+empty|empty\s+cart|no\s+items?\s+in\s+(?:your\s+|the\s+)?cart)\b/i.test(says)
+  if (!Array.isArray(body.items) && !('item_count' in body) && !('restaurant' in body) && !('pricing' in body) && !('cart_id' in body) && !('result' in body) && !emptyCart) {
+    console.warn('FOOD_CART_SHAPE:', JSON.stringify({top: Object.keys(outer).sort().slice(0, 14), inner: outer.data && typeof outer.data === 'object' ? Object.keys(outer.data).sort().slice(0, 14) : [], says: says.slice(0, 120)}))
+    return null
+  }
   return {restaurant: {id: str(body.restaurant?.id), name: str(body.restaurant?.name, 180)}, items, toPay: amount(body.pricing?.to_pay), itemTotal: amount(body.pricing?.item_total)}
 }
 

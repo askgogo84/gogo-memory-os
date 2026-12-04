@@ -12,6 +12,10 @@ assert.deepEqual(readFoodCartView({restaurant: {id: 'r1', name: 'Meghana Foods'}
 assert.equal(readFoodCartView({data: {data: {items: [{menu_item_id: 7, name: 'Dosa', quantity: 2, addons: [{id: 'a'}]}]}, addressId: 'a1'}})!.items[0].customised, true)
 assert.deepEqual(readFoodCartView({result: 'Cart is empty', item_count: 0})!.items, [])
 assert.equal(readFoodCartView({message: 'hello'}), null)
+// 4 Dec production: an empty cart is just the echoed address, or wording that says so.
+assert.deepEqual(readFoodCartView({addressId: 'addr1'})!.items, [])
+assert.deepEqual(readFoodCartView({data: {addressId: 'addr1'}})!.items, [])
+assert.deepEqual(readFoodCartView({message: 'Your cart is empty'})!.items, [])
 assert.equal(readFoodCartView({items: [{name: 'no id', quantity: 1}]}), null)
 assert.match(describeFoodCart({restaurant: {id: 'r1', name: null}, items: [{id: 'm1', name: 'Chicken Biryani', quantity: 2, customised: false}], toPay: 402.5, itemTotal: 349}, 'Meghana Foods'), /Meghana Foods\n• 2 × Chicken Biryani\nTo pay, as Swiggy shows it now: ₹402\.5/)
 

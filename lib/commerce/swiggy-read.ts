@@ -31,8 +31,15 @@ export async function readFoodMenu(client: Reader, addressId: string, query: str
   for (const row of data.items.slice(0, 100)) {
     const id = identity(row?.menu_item_id), name = text(row?.name)
     if (!id || !name || row.restaurant_id !== restaurantId || row.inStock !== 1 || (vegetarian && row.isVeg !== true) || choices.some(choice => choice.id === id)) continue
-    const needsCustomization = row.hasVariants !== false || row.hasAddons !== false
-      || !!row.variations?.length || !!row.variantsV2?.length || !!row.addons?.length
+    // A variant (size, portion) must be chosen before an item can go in a cart. Add-ons are extras: they block a plain
+    // add only when a group demands at least one. 4 Dec production: every dosa was marked as needing choices because
+    // optional add-ons counted; the first item's field layout is logged once per read to confirm the group shape.
+    const groups = [...(Array.isArray(row.addons) ? row.addons : []), ...(Array.isArray(row.valid_addons) ? row.valid_addons : [])]
+    const requiredAddon = groups.some((group: any) => Number(group?.minAddons ?? group?.min_addons ?? group?.minAddOns ?? 0) > 0)
+    const variantUnknown = row.hasVariants !== false && row.hasVariants !== true && !Array.isArray(row.variations) && !Array.isArray(row.variantsV2)
+    const needsCustomization = row.hasVariants === true || variantUnknown || !!row.variations?.length || !!row.variantsV2?.length || requiredAddon
+    if (!choices.length) console.warn('FOOD_MENU_ITEM_SHAPE:', JSON.stringify({keys: Object.keys(row).sort().slice(0, 30), hasVariants: row.hasVariants ?? null, hasAddons: row.hasAddons ?? null,
+      addonGroups: groups.length, addonKeys: groups[0] && typeof groups[0] === 'object' ? Object.keys(groups[0]).sort().slice(0, 12) : [], requiredAddon}))
     choices.push({id, restaurantId, name, needsCustomization, pricePaise: null})
   }
   return choices.slice(0, 10)
