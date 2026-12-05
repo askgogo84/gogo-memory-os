@@ -297,6 +297,13 @@ export async function dispatchThroughSameBrain(params: {
   const text = String(params.text || '').trim().slice(0, 2000)
   if (!text) throw new Error('empty_agent_request')
 
+  if (!params.internalStep && /^(?:show\s+)?8mynd intelligence\b/i.test(text)) {
+    const { sameBrainIntelligence } = await import('@/lib/intelligence/store')
+    const intelligence = await sameBrainIntelligence(text, params.actor.legacyTelegramId)
+      .catch(() => '8mynd Intelligence is temporarily unavailable.')
+    if (intelligence) return { text: intelligence, handledBy: 'same-brain' }
+  }
+
   const workspaceReply=await tryWorkspaceRead(params.actor,text,params.missionText)
   if(workspaceReply) {
     return {
