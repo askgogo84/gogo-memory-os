@@ -1,0 +1,27 @@
+name: 8mynd Intelligence Engine
+on:
+  pull_request:
+    paths:
+      - 'tools/8mynd-intelligence/**'
+      - '.github/workflows/8mynd-intelligence.yml'
+  push:
+    branches: [feat/8mynd-intelligence-engine]
+    paths:
+      - 'tools/8mynd-intelligence/**'
+      - '.github/workflows/8mynd-intelligence.yml'
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tools/8mynd-intelligence
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest -v
+      - run: python -m py_compile engine.py
+      - run: docker build -t 8mynd-intelligence-test .
