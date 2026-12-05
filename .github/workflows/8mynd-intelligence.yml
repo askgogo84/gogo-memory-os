@@ -1,0 +1,99 @@
+name: 8mynd Intelligence Engine
+on:
+  pull_request:
+    paths:
+      - 'tools/8mynd-intelligence/**'
+      - '.github/workflows/8mynd-intelligence.yml'
+      - 'lib/intelligence/**'
+      - 'app/api/intelligence/**'
+      - 'lib/workspaces/access.ts'
+      - 'supabase/migrations/*_8mynd_intelligence.sql'
+  push:
+    branches: [feat/8mynd-intelligence-engine]
+    paths:
+      - 'tools/8mynd-intelligence/**'
+      - '.github/workflows/8mynd-intelligence.yml'
+      - 'lib/intelligence/**'
+      - 'app/api/intelligence/**'
+      - 'lib/workspaces/access.ts'
+      - 'supabase/migrations/*_8mynd_intelligence.sql'
+  schedule:
+    - cron: '30 1 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    env:
+      INTELLIGENCE_GITHUB_TOKEN: ${{ github.token }}
+    defaults:
+      run:
+        working-directory: tools/8mynd-intelligence
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest -v
+      - run: python -m py_compile engine.py
+      - run: python collect.py
+      - run: docker build -t 8mynd-intelligence-test .
+      - name: Live feed and authenticated API smoke
+        run: |
+          export INTELLIGENCE_DB="$RUNNER_TEMP/intelligence-smoke.sqlite"
+          export INTELLIGENCE_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+          python engine.py ingest --releases || test "$?" -eq 2
+          python engine.py serve --port 8765 &
+          server=$!
+          trap 'kill "$server" || true' EXIT
+          for i in $(seq 1 20); do
+            if curl --silent --fail -H "Authorization: Bearer $INTELLIGENCE_TOKEN" http://127.0.0.1:8765/api/signals > "$RUNNER_TEMP/signals.json"; then break; fi
+            sleep 1
+          done
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8765/api/signals)" = 401
+          curl -sf -H "Authorization: Bearer $INTELLIGENCE_TOKEN" http://127.0.0.1:8765/api/handoffs > "$RUNNER_TEMP/handoffs.json"
+          curl -sf -H "Authorization: Bearer $INTELLIGENCE_TOKEN" http://127.0.0.1:8765/briefing > "$RUNNER_TEMP/briefing.txt"
+          curl -sf -H "Authorization: Bearer $INTELLIGENCE_TOKEN" http://127.0.0.1:8765/ > "$RUNNER_TEMP/dashboard.html"
+          python - <<'PY'
+          import json, os, pathlib
+          root=pathlib.Path(os.environ['RUNNER_TEMP'])
+          signals=json.loads((root/'signals.json').read_text())
+          handoffs=json.loads((root/'handoffs.json').read_text())
+          health=signals['latest_run']['health']
+          print(json.dumps({'count':signals['count'],'proposals':len(handoffs['proposals']),'source_health':health}))
+          assert any('items' in health.get(k,{}) for k in ('x','podcasts','blogs')), 'All Follow Builders feeds unavailable'
+          assert all(p['approval_required'] and not p['execution_allowed'] for p in handoffs['proposals'])
+          assert '8mynd' in (root/'dashboard.html').read_text()
+          PY
+  isolation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: node --import tsx --test tools/8mynd-intelligence/hosted.test.mts
+      - run: node --import tsx scripts/verify-secondbrain-pilot.mts
+      - run: node --import tsx scripts/verify-secondbrain-invite-claim-order-testonly.mts
+      - run: node --import tsx scripts/verify-secondbrain-share-audit-atomicity-testonly.mts
+  publish-batch:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.INTELLIGENCE_BATCH_ENABLED == '1'
+    runs-on: ubuntu-latest
+    environment: Production
+    concurrency:
+      group: intelligence-production-batch
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Collect public evidence and record receipt
+        env:
+          INTELLIGENCE_INGEST_URL: ${{ vars.INTELLIGENCE_INGEST_URL }}
+          INTELLIGENCE_INGEST_TOKEN: ${{ secrets.INTELLIGENCE_INGEST_TOKEN }}
+          INTELLIGENCE_GITHUB_TOKEN: ${{ github.token }}
+        run: python tools/8mynd-intelligence/collect.py --publish

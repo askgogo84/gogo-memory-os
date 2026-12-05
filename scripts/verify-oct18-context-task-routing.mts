@@ -58,7 +58,9 @@ for(const m of ['This weekend trip','call Nithin','drink water'])assert.ok(!isPr
   assert.equal(ist(a.remindAtIso),'10:00')
   assert.ok(Date.parse(a.remindAtIso)-Date.now()<48*3600_000,'tomorrow, not 12 Dec')
   const b:any=parseReminderIntent('remind me on 12 Dec at 10am about the wedding')
-  assert.ok(Date.parse(b.remindAtIso)-Date.now()>7*24*3600_000,'an explicit date still wins when the time is tied to it')
+  // 5 Dec 2026: "more than 7 days away" stopped being true a week before 12 Dec and failed every commit. The claim
+  // is that the reminder lands on the 12th, which is checked directly.
+  assert.equal(new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',day:'numeric',month:'short'}).format(new Date(b.remindAtIso)),'12 Dec','an explicit date still wins when the time is tied to it')
 }
 const query='Based on everything you already know about me, would 25 October 2026 around 8:30 PM be a good time for dinner in Bengaluru? Tell me what existing context matters.'
 assert.equal(planningCalendarInstruction(query),'Show my calendar on 2026-10-25')
