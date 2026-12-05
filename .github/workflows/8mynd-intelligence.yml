@@ -77,6 +77,8 @@ jobs:
       - run: npm ci --no-audit --no-fund
       - run: node --import tsx --test tools/8mynd-intelligence/hosted.test.mts
       - run: node --import tsx scripts/verify-secondbrain-pilot.mts
+      - run: node --import tsx scripts/verify-secondbrain-invite-claim-order-testonly.mts
+      - run: node --import tsx scripts/verify-secondbrain-share-audit-atomicity-testonly.mts
   publish-batch:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.INTELLIGENCE_BATCH_ENABLED == '1'
     runs-on: ubuntu-latest
