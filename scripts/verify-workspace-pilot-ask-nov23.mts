@@ -53,6 +53,12 @@ function moduleAt(path:string,require:(name:string)=>any){
 }
 const actual=moduleAt('lib/workspaces/ask.ts',name=>{
   if(name==='@/lib/supabase-admin')return {supabaseAdmin:db}
+  if(name==='@/lib/workspace-crm/store')return {readWorkspaceCrm:async(id:string,owner:string)=>{
+    assert.ok(authorised)
+    assert.equal(id,ws)
+    assert.equal(owner,'-42')
+    return {cases:[{stage:'in_review',escalated:true,approval:'pending',delivery:'none'}]}
+  }}
   if(name==='./access')return access
   if(name==='./rules')return {UUID_RE:/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i}
   throw new Error('Unexpected import '+name)
@@ -81,6 +87,9 @@ for(const owner of [' -42','-42 ','0','9007199254740993','42x']){
 for(const table of ['workspaces','merchant_outlets','merchant_orders','merchant_items']){
   reset();failTable=table;await assert.rejects(actual.askWorkspace('-42',ws,'summary'),/workspace_unavailable/)
 }
+reset();const crm=await actual.askWorkspace('-42',ws,'Summarise sample CRM')
+assert.match(crm.answer,/1 open/);assert.match(crm.answer,/1 escalated/);assert.match(crm.source.label,/Synthetic workspace CRM/)
+assert.equal(reads.length,0,'CRM summary must not use hospitality or personal tables')
 reset();badCount=true;await assert.rejects(actual.askWorkspace('-42',ws,'summary'),/workspace_unavailable/)
 reset();const saved=records.merchant_outlets;records.merchant_outlets=[]
 assert.match((await actual.askWorkspace('-42',ws,'summary')).answer,/no hospitality pilot records/);records.merchant_outlets=saved
