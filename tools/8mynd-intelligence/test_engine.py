@@ -73,6 +73,15 @@ class EngineTests(unittest.TestCase):
         self.assertNotIn("<script>",page)
         self.assertIn("&lt;script&gt;",page)
         self.assertFalse(engine.handoffs(data)["proposals"][0]["execution_allowed"])
+    def test_optional_release_adapter(self):
+        def fetch(url, allow_list=False):
+            if allow_list:
+                return [{"name":"Agent orchestration release","html_url":"https://github.com/example/repo/releases/tag/v1","published_at":self.date,"body":"Enterprise governance, permission and MCP audit"}]
+            return self.fetch(url)
+        result=engine.ingest(self.path,fetch,include_releases=True)
+        self.assertEqual(result["status"],"ok")
+        self.assertEqual(len(result["sources"]),7)
+        self.assertTrue(any(s["source"]=="github-release" for s in engine.intelligence(self.path,"SecondBrain")["signals"]))
     def test_invalid_product_and_review(self):
         with self.assertRaises(ValueError):
             engine.intelligence(self.path,"unknown")
