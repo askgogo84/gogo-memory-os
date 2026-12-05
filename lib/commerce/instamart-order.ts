@@ -119,6 +119,25 @@ const CART_PROBLEM: Record<string, string> = {
   cart_item_unavailable: 'An item in the cart is not available right now. Remove or replace it in the Swiggy app, then ask me again.',
 }
 
+/** How the person can pay by UPI, read from Swiggy's payment options in whichever layout it arrives.
+ *  5 Dec, first real order: the options sit under `data`, and a method may carry no `kind`, so both the flat
+ *  list and the mobile / desktop groups are read. Field names (never values) are logged when nothing usable is found. */
+export function upiChoice(raw: any, expectTool: string, payablePaise: number): {intentApp?: string; qr?: boolean} | null {
+  const options = raw?.data && typeof raw.data === 'object' && !Array.isArray(raw.data) && (raw.data.allMethods || raw.data.platforms || raw.data.placeOrderToolName) ? raw.data : raw
+  const text = (value: unknown) => typeof value === 'string' && value.trim() && value.length <= 180 ? value.trim() : ''
+  const live = (list: unknown) => (Array.isArray(list) ? list.slice(0, 40) : []).filter((method: any) => method && method.enabled !== false && text(method.id))
+  const all = live(options?.allMethods), desktop = live(options?.platforms?.desktop?.methods), mobile = live(options?.platforms?.mobile?.methods)
+  const qr = all.find((method: any) => method.kind === 'qr') || desktop[0]
+  const intent = all.find((method: any) => method.kind === 'intent') || mobile[0]
+  const amount = options?.paymentAmount == null ? null : explicitInrPaise(options.paymentAmount)
+  const toolOk = options?.placeOrderToolName == null || options.placeOrderToolName === expectTool
+  const amountOk = amount === null || amount === payablePaise
+  const choice = toolOk && amountOk ? (qr ? {qr: true} : intent ? {intentApp: text(intent.id)} : null) : null
+  if (!choice) console.warn('UPI_OPTIONS_UNUSABLE:', JSON.stringify({tool: expectTool, top: raw && typeof raw === 'object' ? Object.keys(raw).sort().slice(0, 16) : typeof raw, inner: options && typeof options === 'object' ? Object.keys(options).sort().slice(0, 16) : null,
+    all: all.length, desktop: desktop.length, mobile: mobile.length, kinds: [...new Set(all.map((method: any) => String(method.kind)))].slice(0, 6), toolName: text(options?.placeOrderToolName) || null, toolOk, amountOk, amountGiven: options?.paymentAmount != null}))
+  return choice
+}
+
 export function orderSummaryText(offer: OrderOffer): string {
   return 'Ready to order — nothing is ordered yet\nInstamart, delivering to your ' + offer.address.label + ' address\n' + offer.lines.map(line => '• ' + line).join('\n')
     + '\nTo pay, as Swiggy shows it now: ' + rupees(offer.payablePaise) + ' (delivery and fees included)\nPayment: UPI. You pay in your own UPI app; I never see your UPI ID or PIN.\n' + CARE + '\n\n' + ORDER_CONFIRM_NOTE + '.'
@@ -167,12 +186,7 @@ export async function tryInstamartOrder(params: {telegramId: number | string; te
     }
     // How the person will pay: Swiggy's payment page with a QR when it offers one, otherwise the first UPI app it lists.
     let pay: {intentApp?: string; qr?: boolean} | null = null
-    try {
-      const options = await client.readTool('get_payment_options', {})
-      const methods: any[] = Array.isArray(options?.allMethods) ? options.allMethods.slice(0, 40) : []
-      const usable = (kind: string) => methods.find(method => method?.kind === kind && method.enabled !== false && short(method.id))
-      if (options?.placeOrderToolName === 'checkout' && (options.paymentAmount == null || explicitInrPaise(options.paymentAmount) === offer.payablePaise)) pay = usable('qr') ? {qr: true} : usable('intent') ? {intentApp: short(usable('intent').id)} : null
-    } catch { pay = null }
+    try { pay = upiChoice(await client.readTool('get_payment_options', {}), 'checkout', offer.payablePaise) } catch { pay = null }
     if (!pay) return result(withSwiggyAttribution('Swiggy is not offering UPI for this cart right now, so nothing was ordered. Place it in the Swiggy app:\nhttps://www.swiggy.com/instamart', 'instamart'), 'blocked', false, held!.id)
     // Marked as sent before the request leaves: a second PLACE ORDER finds the row changed and stops.
     if (!await move(owner, held!, {...offer, stage: 'sent'}, 'running', 'Order request sent to Swiggy for ' + rupees(offer.payablePaise))) return result('That order was already being handled, so I did not send it again. Check Orders in the Swiggy app.', 'blocked', false, held!.id)

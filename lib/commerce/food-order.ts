@@ -9,7 +9,7 @@ import {readCommerceConnection} from './connection-store'
 import {CommerceMcpClient, CommerceMcpError} from './mcp'
 import {readSwiggyAddressBook} from './addresses'
 import {readFoodCartView} from './swiggy-food-cart'
-import {explicitInrPaise} from './swiggy-read'
+import {upiChoice} from './instamart-order'
 import {commerceHandoffUrl} from './evidence'
 import {withSwiggyAttribution} from './swiggy-attribution'
 
@@ -155,13 +155,7 @@ export async function tryFoodOrder(params: {telegramId: number | string; text: s
       return result(withSwiggyAttribution('Your cart changed since I showed it (items, total or address), so nothing was ordered.\nAsk me to place the order again and I will show the new total.', 'food'), 'blocked', false, held!.id)
     }
     let pay: {intentApp?: string; qr?: boolean} | null = null
-    try {
-      const options: any = await client.readFoodPaymentOptions(offer.address.id)
-      const methods: any[] = Array.isArray(options?.allMethods) ? options.allMethods.slice(0, 40) : []
-      const usable = (kind: string) => methods.find(method => method?.kind === kind && method.enabled !== false && short(method.id))
-      const amount = options?.paymentAmount == null ? null : explicitInrPaise(options.paymentAmount)
-      if (options?.placeOrderToolName === 'place_food_order' && (amount === null || amount === Math.round(offer.toPay * 100))) pay = usable('qr') ? {qr: true} : usable('intent') ? {intentApp: short(usable('intent').id)} : null
-    } catch { pay = null }
+    try { pay = upiChoice(await client.readFoodPaymentOptions(offer.address.id), 'place_food_order', Math.round(offer.toPay * 100)) } catch { pay = null }
     if (!pay) return result(withSwiggyAttribution('Swiggy is not offering UPI for this cart right now, so nothing was ordered. Place it in the Swiggy app — Food tab → View Cart.', 'food'), 'blocked', false, held!.id)
     if (!await move(owner, held!, {...offer, stage: 'sent'}, 'running', 'Order request sent to Swiggy: ' + offer.restaurant.name + ', ₹' + offer.toPay)) return result('That order was already being handled, so I did not send it again. Check Orders in the Swiggy app.', 'blocked', false, held!.id)
     const unsure = 'I sent the order to Swiggy but did not get a clear answer back.\nCheck Orders in the Swiggy app before trying again. I have not retried, and I have not asked you to pay.'

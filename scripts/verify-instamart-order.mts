@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 process.env.NEXT_PUBLIC_SUPABASE_URL ||= 'https://fixture.supabase.co'
 process.env.SUPABASE_SERVICE_ROLE_KEY ||= 'fixture'
-const {parseOrderReply, tryInstamartOrder, ORDER_CONFIRM_NOTE, ORDER_PAID_NOTE, ORDER_CONFIRM_TTL_MS} = await import('../lib/commerce/instamart-order')
+const {parseOrderReply, tryInstamartOrder, upiChoice, ORDER_CONFIRM_NOTE, ORDER_PAID_NOTE, ORDER_CONFIRM_TTL_MS} = await import('../lib/commerce/instamart-order')
 
 assert.deepEqual(parseOrderReply('Place my Instamart order'), {kind: 'start', named: true})
 assert.deepEqual(parseOrderReply('checkout my grocery cart.'), {kind: 'start', named: true})
@@ -133,4 +133,12 @@ assert.ok(call.includes("paymentMethod: 'UPI'") && !/confirmDuplicate|SwiggyPay|
 assert.ok(!/checkout|confirm_order/.test(mcp.split('\n').find(l => /^\s*grocery: \[/.test(l)) || ''), 'order tools are not on the generic list')
 for (const file of ['lib/commerce/instamart-chat.ts', 'lib/commerce/instamart-cart.ts', 'lib/commerce/swiggy-cart-view.ts', 'app/api/dashboard/chat/route.ts', 'app/api/webhooks/whatsapp/route.ts']) assert.ok(!/placeInstamartOrder\(|confirmPaidOrder\(/.test(readFileSync(file, 'utf8')), file + ' cannot place an order')
 assert.ok(!/upi\s*id\b[^\n]*\?|enter your (?:upi|pin|card)/i.test(readFileSync('lib/commerce/instamart-order.ts', 'utf8')), 'never asks for payment details')
+// 5 Dec, first real order: options nested under `data`, methods without `kind`, grouped by platform.
+assert.deepEqual(upiChoice({success: true, data: {placeOrderToolName: 'checkout', paymentAmount: '₹294', allMethods: [{id: 'bhim://upi/'}], platforms: {mobile: {groupName: 'UPI apps', methods: [{id: 'bhim://upi/'}]}}}}, 'checkout', 29400), {intentApp: 'bhim://upi/'})
+assert.deepEqual(upiChoice({data: {allMethods: [], platforms: {desktop: {methods: [{id: 'upi-qr'}]}, mobile: {methods: [{id: 'gpay://upi/'}]}}}}, 'checkout', 100), {qr: true})
+assert.deepEqual(upiChoice({placeOrderToolName: 'checkout', allMethods: [{id: 'q', kind: 'qr', enabled: false}, {id: 'gpay://upi/', kind: 'intent'}]}, 'checkout', 100), {intentApp: 'gpay://upi/'})
+assert.equal(upiChoice({data: {placeOrderToolName: 'checkout', paymentAmount: '₹999', allMethods: [{id: 'q', kind: 'qr'}]}}, 'checkout', 29400), null, 'a different amount is never paid')
+assert.equal(upiChoice({data: {placeOrderToolName: 'place_food_order', allMethods: [{id: 'q', kind: 'qr'}]}}, 'checkout', 100), null)
+assert.equal(upiChoice({data: {cod: {available: true, id: 'cod'}, allMethods: []}}, 'checkout', 100), null, 'cash only: not offered from chat')
+assert.equal(upiChoice(null, 'checkout', 100), null)
 console.log('Instamart order checks passed')
