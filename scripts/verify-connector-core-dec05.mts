@@ -90,3 +90,31 @@ const sql = readFileSync('supabase/migrations/20261205120000_connector_core.sql'
 assert.ok(/event_id text not null unique/.test(sql) && /cursor text null/.test(sql) && (sql.match(/enable row level security/g) || []).length === 3 && !/create policy/i.test(sql))
 assert.ok(!/\b(?:body|subject|snippet|access_token|refresh_token)\b text/i.test(sql), 'no mail content and no tokens in these tables')
 console.log('Connector core checks passed')
+
+// Trigger lifecycle: only the person's own ACTIVE account, only the listed slugs, our record updated first on stop.
+{
+  const { enableLiveUpdates, stopLiveUpdates } = await import('../lib/connectors/connector-triggers')
+  const calls: string[] = [], saved: any[] = []
+  const request: any = async (path: string, init: any = {}) => { calls.push((init.method || 'GET') + ' ' + path + (init.body ? ' ' + JSON.stringify(init.body) : ''))
+    if (path === '/connected_accounts') return { items: [{ id: 'ca_other', status: 'ACTIVE', user_id: 'askgogo-70' }, { id: 'ca_home', status: 'ACTIVE', user_id: 'askgogo-7', auth_config: { id: 'ac_1' } }] }
+    if (path.endsWith('/upsert')) return { trigger_id: 'ti_' + path.split('/')[2].toLowerCase(), type: 'poll', polling_interval: 2, fallback_reason: 'No webhook endpoint found' }
+    return { status: 'success' } }
+  const ok: any = await enableLiveUpdates('7', 'gmail', { request, saveTrigger: async row => { saved.push(row); return true } })
+  assert.equal(ok.ok, true); assert.equal(ok.account, 'ca_home', "another person's account with a similar id is never used")
+  assert.deepEqual(ok.triggers.map((t: any) => t.slug), ['GMAIL_NEW_GMAIL_MESSAGE', 'GMAIL_EMAIL_SENT_TRIGGER'])
+  assert.deepEqual(ok.triggers[0], { slug: 'GMAIL_NEW_GMAIL_MESSAGE', triggerId: 'ti_gmail_new_gmail_message', delivery: 'poll', pollingMinutes: 2, fallbackReason: 'No webhook endpoint found' })
+  assert.ok(calls.includes('POST /trigger_instances/GMAIL_NEW_GMAIL_MESSAGE/upsert {"connected_account_id":"ca_home","trigger_config":{}}'))
+  assert.equal(saved.length, 2); assert.equal(saved[0].telegram_id, '7'); assert.equal(saved[0].auth_config_id, 'ac_1'); assert.equal(saved[0].status, 'active')
+  assert.deepEqual(await enableLiveUpdates('7', 'slack', { request }), { ok: false, reason: 'unknown_toolkit' })
+  assert.deepEqual(await enableLiveUpdates('7; drop', 'gmail', { request }), { ok: false, reason: 'owner_invalid' })
+  assert.deepEqual(await enableLiveUpdates(2 ** 60, 'gmail', { request }), { ok: false, reason: 'owner_invalid' }, 'an unsafe number can never name an owner')
+  assert.deepEqual(await enableLiveUpdates('8', 'gmail', { request }), { ok: false, reason: 'not_connected' })
+  assert.equal(((await enableLiveUpdates('7', 'gmail', { request, saveTrigger: async () => false })) as any).reason, 'store_failed')
+  const order: string[] = []
+  const stopped = await stopLiveUpdates('7', 'gmail', 'pause', { request: (async (path: string) => { order.push('provider ' + path); return {} }) as any, listTriggers: async () => [{ trigger_id: 'ti_a', status: 'active' }], setStatus: async (_o, id, status) => { order.push('ours ' + id + ' ' + status); return true } })
+  assert.deepEqual(stopped, { ok: true, changed: 1, failed: 0 }); assert.deepEqual(order, ['ours ti_a paused', 'provider /trigger_instances/manage/ti_a'], 'our record stops accepting events before Composio is told')
+  const live = readFileSync('app/api/dashboard/connectors/live/route.ts', 'utf8')
+  assert.ok(live.includes("String(session.telegramId)") && !/body\??\.(?:owner|telegramId|telegram_id|user)/.test(live), 'the owner comes from the session only')
+  assert.ok(live.indexOf("if (!on())") < live.indexOf('sameOrigin(req)') && live.includes("gmailConsentState(owner) !== 'on'"))
+}
+console.log('Connector trigger lifecycle checks passed')

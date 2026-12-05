@@ -179,3 +179,6 @@ export async function composioDriveFetch(accountId: string, url: string): Promis
   const body = typeof data === 'string' ? data : JSON.stringify(data)
   return new Response(body, { status: status >= 100 && status < 600 ? status : 200, headers: { 'content-type': typeof data === 'string' ? 'text/plain; charset=utf-8' : 'application/json' } })
 }
+
+/** The same authenticated Composio request, for the generic connector layer (lib/connectors/connector-triggers.ts). */
+export const composioRequest = composio
