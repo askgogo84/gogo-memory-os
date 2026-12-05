@@ -21,8 +21,8 @@ export default async function CrmPage({ params }: { params: Promise<{ ws: string
       <Link className="text-[#77d2c4] underline" href={`/dashboard/business?ws=${ws}`}>Back to workspace</Link>
       <header>
         <h1 className="final-dark-title text-3xl">Workspace CRM pilot</h1>
-        <p className="mt-2 text-[#bebeb8]">Rehearse contact consent, case review and delivery with fictional records. All delivery receipts are simulated.</p>
-        <p className="mt-2 text-sm text-[#bebeb8]">In the workspace, ask “Summarise sample CRM” for a read-only status report.</p>
+        <p className="mt-2 text-[#a8a8a4]">Rehearse contact consent, case review and delivery with fictional records. All delivery receipts are simulated.</p>
+        <p className="mt-2 text-sm text-[#a8a8a4]">In the workspace, ask “Summarise sample CRM” for a read-only status report.</p>
       </header>
       <WorkspaceCrm workspaceId={ws} />
     </div>

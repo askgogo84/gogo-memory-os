@@ -29,7 +29,7 @@ const messages: Record<string, string> = {
   not_found: 'The case is unavailable or the pilot has expired.',
 }
 const formatState = (value: string) => value.replaceAll('_', ' ')
-const buttonClass = 'rounded-md border border-[#427d74] px-3 py-2 text-sm text-[#b7eae0] hover:bg-[#153832] disabled:opacity-50'
+const buttonClass = 'rounded-md border border-[#2fb8a6] px-3 py-2 text-sm text-[#77d2c4] hover:bg-[#101f1d] disabled:opacity-50'
 
 type View = { role: WorkspaceRole; snapshot: CrmSnapshot | null }
 
@@ -99,27 +99,27 @@ export function WorkspaceCrm({ workspaceId }: { workspaceId: string }) {
   const admin = view?.role === 'owner' || view?.role === 'admin'
   return (
     <section aria-label="Sample inbox" className="space-y-4">
-      {error && <p role="alert" className="text-[#f1bc80]">{error}</p>}
-      {receipt && <p role="status" className="text-[#b7eae0]">{receipt}</p>}
+      {error && <p role="alert" className="text-[#e2b04a]">{error}</p>}
+      {receipt && <p role="status" className="text-[#77d2c4]">{receipt}</p>}
       {!view && !error && <p role="status">Loading sample cases…</p>}
       {view && !view.snapshot && (admin
         ? <button type="button" className={buttonClass} disabled={busy} onClick={() => void run('seed', '', 0)}>{labels.seed}</button>
         : <p>Ask a workspace admin to load the sample cases.</p>)}
-      {view?.snapshot && <p className="text-sm text-[#bebeb8]">Pilot access ends {new Date(view.snapshot.expiresAt).toLocaleDateString()}.</p>}
+      {view?.snapshot && <p className="text-sm text-[#a8a8a4]">Pilot access ends {new Date(view.snapshot.expiresAt).toLocaleDateString()}.</p>}
       {view?.snapshot?.cases.map(item => (
-        <article className="space-y-4 rounded-xl border border-[#313836] bg-[#121716] p-5" key={item.id}>
+        <article className="space-y-4 rounded-xl border border-[#2a2a2a] bg-[#121212] p-5" key={item.id}>
           <div>
             <h2 className="text-lg font-semibold">{item.contact}</h2>
-            <p className="mt-1 text-[#d0d4d2]">{item.inbound}</p>
+            <p className="mt-1 text-[#c4c4c0]">{item.inbound}</p>
           </div>
           <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-5">
-            <div><dt className="text-[#aebbb7]">Consent</dt><dd>{formatState(item.consent)}</dd></div>
-            <div><dt className="text-[#aebbb7]">Pipeline</dt><dd>{formatState(item.stage)}</dd></div>
-            <div><dt className="text-[#aebbb7]">Escalation</dt><dd>{item.escalated ? 'Needs admin' : 'None'}</dd></div>
-            <div><dt className="text-[#aebbb7]">Approval</dt><dd>{item.approval}</dd></div>
-            <div><dt className="text-[#aebbb7]">Delivery</dt><dd>{formatState(item.delivery)}</dd></div>
+            <div><dt className="text-[#a8a8a4]">Consent</dt><dd>{formatState(item.consent)}</dd></div>
+            <div><dt className="text-[#a8a8a4]">Pipeline</dt><dd>{formatState(item.stage)}</dd></div>
+            <div><dt className="text-[#a8a8a4]">Escalation</dt><dd>{item.escalated ? 'Needs admin' : 'None'}</dd></div>
+            <div><dt className="text-[#a8a8a4]">Approval</dt><dd>{item.approval}</dd></div>
+            <div><dt className="text-[#a8a8a4]">Delivery</dt><dd>{formatState(item.delivery)}</dd></div>
           </dl>
-          {item.reply_body && <p className="text-sm text-[#d0d4d2]">Proposed reply · {item.reply_body}</p>}
+          {item.reply_body && <p className="text-sm text-[#c4c4c0]">Proposed reply · {item.reply_body}</p>}
           {view?.role !== 'viewer' && <div className="flex flex-wrap gap-2">
             {actionsFor(item, admin).map(command => <button
               key={command} type="button" className={buttonClass} disabled={busy}
