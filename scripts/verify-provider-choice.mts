@@ -30,4 +30,7 @@ assert.equal(eventsSentence('what are the stand-up comedy shows in Koramangala')
 assert.equal(eventsSentence('show me parties in Bengaluru'), 'find parties in Bengaluru on Swiggy Scenes')
 for (const text of ['what are my events tomorrow', 'add an event in Bengaluru on Friday', 'any meetings in the calendar today', 'buy tickets for concerts in Bengaluru', 'find events in my area', 'any concerts on Swiggy Scenes in Bengaluru', 'find hotels in Goa', 'what is the weather in Bengaluru'])
   assert.equal(eventsSentence(text), null, text)
+// 5 Dec production: a dated hotel search was answered by Swiggy Food.
+for (const text of ['Find hotels in Goa from 20 December to 22 December under 6000 per night', 'find flights from Bengaluru to Goa', 'get me trains from Mysuru', 'find me rooms from 5 Jan', 'order a cab from the airport'])
+  assert.equal(classifyCommerceAsk(text), null, text)
 console.log('Provider choice fixtures passed')
