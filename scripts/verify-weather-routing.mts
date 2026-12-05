@@ -74,7 +74,12 @@ try {
   assert.equal(requests.at(-1)?.searchParams.get('q'), 'Bengaluru')
   const weekend = await buildDeterministicWeatherReply("What's the forecast for Goa this weekend?", 'Bengaluru')
   assert.equal(requests.at(-1)?.searchParams.get('q'), 'Goa')
-  assert.match(weekend, /^\*Forecast for Panaji\*\n\d{4}-\d{2}-\d{2} · .*\n\d{4}-\d{2}-\d{2} · /)
+  // On a Sunday (IST) "this weekend" is today alone, so the reply has one day line; any other day it has two.
+  const weekendDays = naturalWeatherDates("What's the forecast for Goa this weekend?") ?? []
+  assert.equal((weekend.match(/^\d{4}-\d{2}-\d{2} · /gm) ?? []).length, weekendDays.length)
+  assert.match(weekend, /^\*Forecast for Panaji\*\n\d{4}-\d{2}-\d{2} · /)
+  assert.deepEqual(naturalWeatherDates('forecast this weekend', Date.UTC(2026, 11, 2, 6)), ['2026-12-05', '2026-12-06'])
+  assert.deepEqual(naturalWeatherDates('forecast this weekend', Date.UTC(2026, 11, 6, 6)), ['2026-12-06'])
   await buildDeterministicWeatherReply('Goa forecast for the next 3 days', 'Bengaluru')
   assert.equal(requests.at(-1)?.searchParams.get('q'), 'Goa')
   await buildDeterministicWeatherReply('Will it rain in New Delhi on Saturday?', 'Bengaluru')
