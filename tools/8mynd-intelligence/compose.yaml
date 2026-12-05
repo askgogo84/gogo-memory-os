@@ -1,0 +1,19 @@
+services:
+  intelligence:
+    build: .
+    ports:
+      - "127.0.0.1:8765:8765"
+    environment:
+      INTELLIGENCE_TOKEN: ${INTELLIGENCE_TOKEN:?Set an independent random token}
+    volumes:
+      - intelligence_data:/data
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  intelligence_data:

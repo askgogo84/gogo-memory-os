@@ -8,6 +8,7 @@
 // and agent_artifacts rows their owner explicitly shared. It never reads anyone's personal data
 // stores — scripts/verify-secondbrain-pilot.mts fails if any workspace file names one.
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import type { Analysis, Batch, Profile } from '@/lib/intelligence/contracts'
 import {
   canRole, cleanWorkspaceName, INVITABLE_ROLES, isMissingTableError, isWorkspaceRole, MAX_MEMBERS_PER_WORKSPACE,
   MAX_WORKSPACES_PER_USER, memberChangeProblem, UUID_RE, whatsappIdCandidates,
@@ -65,6 +66,18 @@ export async function requireWorkspaceRole(telegramId: string, workspaceId: stri
   const membership = await getMembership(telegramId, workspaceId)
   if (!membership || !canRole(membership.role, action)) throw new WorkspaceError('workspace_forbidden')
   return membership
+}
+
+export async function workspaceIntelligence(workspaceId: string, telegramId: string, profile: Profile) {
+  if (!UUID_RE.test(workspaceId) || !/^-?[1-9]\d{0,18}$/.test(telegramId)) return null
+  // The RPC checks current workspace membership and department access in the same statement as the read.
+  const { data, error } = await supabaseAdmin.rpc('intelligence_read', {
+    p_workspace: workspaceId, p_actor: telegramId, p_profile: profile,
+  })
+  check(error, 'intelligence_read')
+  return data as { day: string; profile: Profile; report: Omit<Batch, 'version'> & {
+    status: string; recommendations: Analysis['recommendations'];
+  } } | null
 }
 
 export type MyWorkspace = { id: string; name: string; role: WorkspaceRole; pilotReadOnly: boolean; createdAt: string | null }
