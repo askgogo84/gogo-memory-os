@@ -143,9 +143,15 @@ export async function readDineoutSlots(client: Reader, restaurantId: string, dat
   const prose = [raw?.providerText, raw?.data?.providerText].find((value: unknown): value is string => typeof value === 'string') || ''
   if (new RegExp('\\bno\\s+(?:bookable|available)\\s+slots?\\s+(?:for|on)\\s+' + dateIso + '\\b', 'i').test(prose)) return []
   const proseReported = Number(/\bfound\s+(\d{1,5})\s+(?:available\s+)?slot/i.exec(prose)?.[1])
+  // 5 Dec production: the individual slots arrive in the result's `_meta` and are handed over as `slots`. Their layout
+  // is not confirmed yet, so they are used only when they yield at least one time for the asked day; otherwise the
+  // day's lunch and dinner windows from the prose listing are shown, exactly as before.
+  if (Array.isArray(raw?.slots) && raw.slots.length) {
+    try { const listed = structuredDineoutSlots(raw, restaurantId, dateIso); if (listed.length) return listed } catch { /* fall back to the prose listing */ }
+  }
   const summary = [raw, raw?.data].find((body: any) => body && !('slots' in body) && typeof body.message === 'string' && String(body.restaurantId ?? '') === restaurantId)
   const reported = summary ? Number(/\bfound\s+(\d{1,5})\s+available\s+slot/i.exec(summary.message)?.[1]) : NaN
-  if ((Number.isInteger(reported) && reported > 0) || (Number.isInteger(proseReported) && proseReported > 0 && !Array.isArray(raw?.slots) && !Array.isArray(raw?.data?.slots))) {
+  if ((Number.isInteger(reported) && reported > 0) || (Number.isInteger(proseReported) && proseReported > 0)) {
     // 4 Dec production: the times arrive as prose, one line per day for the coming week:
     //   "2026-12-05: Lunch (12:00 PM–03:45 PM, 16 slots); Dinner (06:00 PM–10:45 PM, 20 slots)"
     // The count Swiggy reports covers all of those days, so only the asked day's line is used.
@@ -157,6 +163,10 @@ export async function readDineoutSlots(client: Reader, restaurantId: string, dat
     if (days.length && !day) return []
     throw Object.assign(new Error('commerce_slots_unlisted'), {reported: Number.isInteger(reported) && reported > 0 ? reported : proseReported, sessions, days: days.length})
   }
+  return structuredDineoutSlots(raw, restaurantId, dateIso)
+}
+
+function structuredDineoutSlots(raw: any, restaurantId: string, dateIso: string): DineoutSlot[] {
   const data = Array.isArray(raw?.slots) ? raw : raw?.data
   if (!Array.isArray(data?.slots) || (data.restaurantId !== undefined && data.restaurantId !== null && String(data.restaurantId) !== restaurantId)) {
     console.warn('DINEOUT_SLOTS_SHAPE:', JSON.stringify({top: Object.keys(raw || {}).sort().slice(0, 12), inner: Object.keys(raw?.data || {}).sort().slice(0, 12), idType: typeof (data?.restaurantId ?? raw?.restaurantId)}))

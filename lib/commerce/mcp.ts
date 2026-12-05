@@ -136,6 +136,18 @@ export class CommerceMcpClient {
     // and no slots array. When a caller names the field it needs and the structured part lacks it, read the text
     // part instead; a text part without the field changes nothing.
     if (expect && structured && typeof structured === 'object' && !(expect.key in structured) && !(structured.data && typeof structured.data === 'object' && expect.key in structured.data)) {
+      // 5 Dec production (MCP_RESULT_LAYOUT): Dineout puts the slot list in the result's `_meta` (fields: slots, deals,
+      // renderId, widgetFlags), not in structuredContent. When the field a caller named is an array there, it is handed
+      // over with the summary; the first entry's field names are recorded once so the booking reader can be written.
+      const meta = result?._meta && typeof result._meta === 'object' ? result._meta : null
+      if (meta && Array.isArray(meta[expect.key])) {
+        const first = meta[expect.key][0], deal = Array.isArray(meta.deals) ? meta.deals[0] : Array.isArray(first?.deals) ? first.deals[0] : null
+        console.warn('MCP_META_FIELD:', JSON.stringify({tool: name, key: expect.key, count: meta[expect.key].length, entryKeys: first && typeof first === 'object' ? Object.keys(first).sort().slice(0, 24) : typeof first,
+          dealsCount: Array.isArray(meta.deals) ? meta.deals.length : null, dealKeys: deal && typeof deal === 'object' ? Object.keys(deal).sort().slice(0, 24) : null,
+          sample: first && typeof first === 'object' ? JSON.stringify(first).slice(0, 500) : null, dealSample: deal ? JSON.stringify(deal).slice(0, 400) : null}))
+        const listing = result.content?.find((part: any) => part.type === 'text')?.text
+        return {...structured, [expect.key]: meta[expect.key], ...(Array.isArray(meta.deals) ? {deals: meta.deals} : {}), ...(typeof listing === 'string' && listing.trim() ? {providerText: listing.slice(0, 20_000)} : {})}
+      }
       const text = result.content?.find((part: any) => part.type === 'text')?.text
       let parsed: any = null
       try { parsed = JSON.parse(text) } catch { /* not JSON */ }
