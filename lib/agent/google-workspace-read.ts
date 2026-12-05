@@ -22,6 +22,9 @@ const MAX_ATTACHMENT_MESSAGES = 3
 
 const STOP = new Set([
   'about','after','attached','attachment','attachments','before','brief','drive','email','emails','file','files','find','from','gmail','google','inbox','latest','message','messages','read','recent','search','show','the','this','with','workspace','unread','please','look','looking','need','meeting','document','documents','use','using',
+  // 5 Dec production: "Find the latest email from Vercel and summarise it" searched Gmail for the words "and" and
+  // "summarise" as well as the sender, so nothing matched. These are instructions to Gogo, not things in the mail.
+  'and','then','summarise','summarize','summarised','summarized','tell','what','says','said','for','that','have','has','any','did','you','can','could','newest','got','get','give',
 ])
 
 function clean(value: unknown, max = 1200) {
