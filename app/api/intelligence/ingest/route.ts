@@ -30,7 +30,7 @@ export async function POST(request: Request) {
     return Response.json({ error: 'invalid_batch' }, { status: 400, headers })
   }
   try {
-    const receipt = await processBatch(batch)
+    const receipt = await processBatch(batch, request.headers.get('x-intelligence-retry-analysis') === '1')
     return Response.json(receipt, { status: receipt.status === 'running' ? 409 : 200, headers })
   } catch {
     return Response.json({ error: 'storage_unavailable' }, { status: 503, headers })

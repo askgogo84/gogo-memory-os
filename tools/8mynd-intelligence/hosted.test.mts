@@ -79,7 +79,8 @@ test('SQL finalization is atomic, profile-scoped, revocable and service-only', a
   try {
     await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
       create table public.agent_artifacts (id uuid primary key);`)
-    for (const name of ['20261023100000_secondbrain_workspaces.sql', '20261205054926_8mynd_intelligence.sql']) {
+    for (const name of ['20261023100000_secondbrain_workspaces.sql', '20261205054926_8mynd_intelligence.sql',
+      '20261205065527_8mynd_intelligence_analysis_retry.sql']) {
       await db.exec(await readFile(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8'))
     }
     await db.exec('set role service_role')
@@ -88,7 +89,11 @@ test('SQL finalization is atomic, profile-scoped, revocable and service-only', a
     await db.query("insert into public.intelligence_profiles values ($1,'product'),($1,'growth'),($2,'growth')", [a, b])
     await db.query("insert into public.intelligence_profile_members values ($1,'product','9007199254740993')", [a])
     await db.query("insert into public.intelligence_runs(day,batch,status) values ($1,$2,'running')", [day, JSON.stringify(batch)])
-    const complete = (status: string) => db.query<{ done: boolean }>('select public.intelligence_complete($1,$2,$3) as done', [day, status, JSON.stringify(analysis)])
+    const complete = (status: string) => db.query<{ done: boolean }>('select public.intelligence_complete($1,$2,$3) as done', [day, status, status === 'ready' ? JSON.stringify(analysis) : null])
+    assert.equal((await complete('evidence_only')).rows[0].done, true)
+    const claimRetry = () => db.query("update public.intelligence_runs set status='running', analysis_retry_at=now() where day=$1 and status='evidence_only' and analysis_retry_at is null returning day", [day])
+    assert.equal((await claimRetry()).rows.length, 1)
+    assert.equal((await claimRetry()).rows.length, 0)
     assert.equal((await complete('ready')).rows[0].done, true)
     assert.equal((await complete('evidence_only')).rows[0].done, false)
     assert.deepEqual((await read(a, '1', 'product'))?.report.evidence.map(row => row.id), [ids[0], ids[2]])
