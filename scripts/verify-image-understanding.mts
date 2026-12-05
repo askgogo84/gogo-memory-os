@@ -28,7 +28,7 @@ assert.equal(r.understandingLooksRight('# Summary\nlong'), false)
 console.log('✓ explainer: meaning first, exact values, one offer; medical notes and failures keep the reader reply')
 
 // Wiring: both image paths and the PDF path send the understanding, and still save the full reader text.
-const wa = readFileSync('app/api/webhooks/whatsapp/route.ts', 'utf8')
+const wa = readFileSync('app/api/webhooks/whatsapp/route.ts', 'utf8').replaceAll('\r\n', '\n')
 const shown = wa.match(/explainReaderNoteWithOffer\?\.\(\{ readerText: noteReply, caption: bodyText \}\), \(\) => null\)\n\s+const shownNote = explained\?\.text \|\| noteReply/g) || []
 assert.equal(shown.length, 2, 'both image-note paths explain')
 assert.match(wa, /explainReaderNoteWithOffer\?\.\(\{ readerText: noteReply, caption: bodyText, kind: 'document' \}\), \(\) => null\)\n\s+const shownPdf = explainedPdf\?\.text \|\| noteReply/)
