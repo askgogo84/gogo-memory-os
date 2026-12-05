@@ -29,7 +29,7 @@ export async function askWorkspace(owner: string, workspaceId: string, question:
     const { knowledgeWorkspaceEnabled, readWorkspaceKnowledge } = await import('@/lib/living-knowledge/workspace')
     if (!knowledgeWorkspaceEnabled(workspaceId)) return {answer:'Living Knowledge is not enabled for this workspace.',source:source()}
     const result = await readWorkspaceKnowledge(owner,workspaceId,knowledge[1].slice(0,256))
-    const excerpts = result.matches.map((m,i)=>`${i+1}. ${m.title}\n${m.quote}\nSource: /dashboard/business/${workspaceId}/shared/${m.artifactId}`)
+    const excerpts = result.matches.map((m,i)=>`${i+1}. ${m.title}\n${m.quote}\nSource: ${m.citationPath}`)
     return {answer:[result.bounded?'Bounded shared-report search; more evidence may exist.':'Shared-report evidence only, not a certified answer.',...(excerpts.length?excerpts:['No matching shared evidence found.']), 'No external action was taken.'].join('\n\n'),source:{label:'Explicitly shared workspace reports',checkedAt:new Date(result.asOf).toISOString(),firstRecordAt:null,lastRecordAt:null}}
   }
   const evidence = source()
