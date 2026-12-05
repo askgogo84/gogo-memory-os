@@ -246,6 +246,11 @@ async function handleChatPost(req: NextRequest) {
 
   try {
     const actor = await resolveAgentActor({ telegramId:String(session.telegramId), surface:'web' })
+    if (/^(?:show\s+)?8mynd intelligence\b/i.test(text)) {
+      const { sameBrainIntelligence } = await import('@/lib/intelligence/store')
+      const intelligence = await sameBrainIntelligence(text, actor.legacyTelegramId)
+      if (intelligence) return NextResponse.json({ text: safeReplyText(intelligence), handledBy: 'same-brain', status: 'completed' })
+    }
     __trace.mark('actor')
     // Secondary authentication belongs only in the owner's secure takeover.
     const loginCode = text.length <= 24 && /\d{4}/.test(text.replace(/[\s-]/g, '')) ? otpReply(text) : null

@@ -16,7 +16,8 @@ and supplies workspace reports and proposal-only handoffs. The local Python/SQLi
   only after `INTELLIGENCE_BATCH_ENABLED=1` is configured. It uses the existing `Production` environment,
   `INTELLIGENCE_INGEST_URL` and the protected `INTELLIGENCE_INGEST_TOKEN`.
 - Vercel keeps `INTELLIGENCE_ENABLED`, `INTELLIGENCE_MODEL_ENABLED` and scoped tokens server-side.
-  With the model enabled, the existing Anthropic credential makes at most one bounded request per UTC day.
+  With the model enabled, each UTC day's batch makes one bounded request with the existing Anthropic credential.
+  An operator can manually request one retry of a saved `evidence_only` batch. The retry keeps the existing public evidence.
   The model sees public evidence only, gets no tools, and must cite evidence IDs from the input. Failures
   are recorded as `evidence_only`. Daily batches and department reports are retained for 90 days.
 - Apply `supabase/migrations/20261205054926_8mynd_intelligence.sql` after the workspace schema.

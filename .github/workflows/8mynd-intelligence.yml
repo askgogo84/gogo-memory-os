@@ -7,7 +7,7 @@ on:
       - 'lib/intelligence/**'
       - 'app/api/intelligence/**'
       - 'lib/workspaces/access.ts'
-      - 'supabase/migrations/*_8mynd_intelligence.sql'
+      - 'supabase/migrations/*_8mynd_intelligence*.sql'
   push:
     branches: [feat/8mynd-intelligence-engine]
     paths:
@@ -16,10 +16,15 @@ on:
       - 'lib/intelligence/**'
       - 'app/api/intelligence/**'
       - 'lib/workspaces/access.ts'
-      - 'supabase/migrations/*_8mynd_intelligence.sql'
+      - 'supabase/migrations/*_8mynd_intelligence*.sql'
   schedule:
     - cron: '30 1 * * *'
   workflow_dispatch:
+    inputs:
+      retry_analysis:
+        description: Retry synthesis of today's stored evidence once
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -80,7 +85,7 @@ jobs:
       - run: node --import tsx scripts/verify-secondbrain-invite-claim-order-testonly.mts
       - run: node --import tsx scripts/verify-secondbrain-share-audit-atomicity-testonly.mts
   publish-batch:
-    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.INTELLIGENCE_BATCH_ENABLED == '1'
+    if: vars.INTELLIGENCE_BATCH_ENABLED == '1' && ((github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')) || (github.ref == 'refs/heads/integrate/8mynd-intelligence-production' && github.event_name == 'workflow_dispatch' && inputs.retry_analysis))
     runs-on: ubuntu-latest
     environment: Production
     concurrency:
@@ -96,4 +101,8 @@ jobs:
           INTELLIGENCE_INGEST_URL: ${{ vars.INTELLIGENCE_INGEST_URL }}
           INTELLIGENCE_INGEST_TOKEN: ${{ secrets.INTELLIGENCE_INGEST_TOKEN }}
           INTELLIGENCE_GITHUB_TOKEN: ${{ github.token }}
-        run: python tools/8mynd-intelligence/collect.py --publish
+          INTELLIGENCE_RETRY_ANALYSIS: ${{ inputs.retry_analysis }}
+        run: |
+          args=(--publish)
+          if [ "$INTELLIGENCE_RETRY_ANALYSIS" = true ]; then args+=(--retry-analysis); fi
+          python tools/8mynd-intelligence/collect.py "${args[@]}"
