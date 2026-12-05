@@ -37,7 +37,7 @@ export function friendlyReminderWhen(dueIso:string,timezone:string,now=new Date(
 }
 
 /** Pure. "remind me 2 days before" against the one event date in the request → the reminder's own day and time. */
-export function leadBeforeEvent(instruction:string, missionText:string, today=new Date().toISOString().slice(0,10)):{date:string;time:string;days:number}|null{
+export function leadBeforeEvent(instruction:string, missionText:string, today=new Date().toISOString().slice(0,10)):{date:string;time:string;days:number;event:string}|null{
   const source=/\b(?:before|prior|in advance|ahead)\b/i.test(instruction)?instruction:''
   const match=/\b(\d{1,2}|a|an|one|two|three|four|five|six|seven)\s+(day|week)s?\s+(?:before|prior|in advance|ahead)\b|\b(?:the\s+)?(day|week)\s+before\b/i.exec(source)
   if(!match)return null
@@ -54,7 +54,15 @@ export function leadBeforeEvent(instruction:string, missionText:string, today=ne
   if(all.some(date=>date!==event&&date!==due))return null
   const clocks=[...new Set([...missionText.matchAll(/\b(?:\d{1,2}:\d{2}\s*(?:am|pm)?|\d{1,2}\s*(?:am|pm))\b/gi)].map(m=>explicitMissionClock(m[0])).filter((time):time is string=>!!time))]
   if(clocks.length>1)return null
-  return {date:due,time:clocks[0]||'09:00',days}
+  return {date:due,time:clocks[0]||'09:00',days,event}
+}
+
+/** Pure. "prepare for Divya's dinner (Sun, 20 Dec)". 5 Dec production read "…dinner tomorrow at 7 pm Fri, 18 Dec". */
+export function leadReminderMessage(missionText:string, lead:{event:string}):string|null{
+  const name=/^(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+)?(?:add|schedule|create|put|book|set up)\s+(?:an?\s+|the\s+|my\s+)?(.{2,80}?)\s+(?:on|for|at|to\s+my|in\s+my|tomorrow|next)\b/i.exec(missionText.trim())?.[1]?.trim()
+  if(!name||/\b(?:remind|reminder)\b/i.test(name))return null
+  const day=new Intl.DateTimeFormat('en-IN',{timeZone:'UTC',weekday:'short',day:'numeric',month:'short'}).format(new Date(lead.event+'T00:00:00Z'))
+  return `prepare for ${name} (${day})`
 }
 
 export function explicitDates(text:string, defaultYear=new Date().getUTCFullYear(), upcomingFrom?:string){
@@ -372,7 +380,7 @@ export async function executeVerifiedMissionReminder(params:{actor:AgentActor;st
     const timezone=normalizeTimezone(/\bIST\b/i.test(missionText)?'Asia/Kolkata':await actorTimezone(actor))
     const parsed=parseLocalDateTime({date:lead.date,time:lead.time,timezone})
     if(parsed.dueAtUtc.getTime()<=Date.now())throw new Error('mission_reminder_time_in_past')
-    return persistMissionReminder({actor,date:lead.date,time:lead.time,timezone,message:reminderMessage(step,missionText)})
+    return persistMissionReminder({actor,date:lead.date,time:lead.time,timezone,message:leadReminderMessage(missionText,lead)||reminderMessage(step,missionText)})
   }
   const writeDates=explicitDates(step.instruction)
   const writeClocks=[...new Set([...step.instruction.matchAll(/\b(?:\d{1,2}:\d{2}\s*(?:am|pm)?|\d{1,2}\s*(?:am|pm))\b/gi)].map(match=>explicitMissionClock(match[0])).filter(Boolean))]
