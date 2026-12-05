@@ -29,7 +29,7 @@ const now = () => new Date('2026-12-03T13:30:00Z')
 assert.equal(await searchLiteApiHotels(params, {key: '', fetchImpl: fetchImpl(payload())}), null)
 assert.equal(calls.length, 0, 'no key: no provider call')
 
-const live = await searchLiteApiHotels(params, {key: 'fixture-key', fetchImpl: fetchImpl(payload()), now})
+const live = await searchLiteApiHotels(params, {key: 'fixture-key', placeCache: new Map(), fetchImpl: fetchImpl(payload()), now})
 assert.ok(live)
 assert.equal(calls[0].url, 'https://api.liteapi.travel/v3.0/data/places?textQuery=Indiranagar%2C%20Bengaluru%2C%20India')
 assert.equal(calls[0].init.headers['X-API-Key'], 'fixture-key')
@@ -46,17 +46,41 @@ assert.doesNotMatch(reply, /Example Grand/, 'over the nightly cap and beyond the
 assert.match(reply, /These fit your ₹6,000 per-night cap\./)
 assert.match(reply, /Live rates checked .* IST\.[\s\S]*Nothing booked\.$/)
 
-const sandbox = await searchLiteApiHotels(params, {key: 'k', fetchImpl: fetchImpl(payload(true)), now})
+const sandbox = await searchLiteApiHotels(params, {key: 'k', placeCache: new Map(), fetchImpl: fetchImpl(payload(true)), now})
 assert.match(formatLiveHotelReply(sandbox!, {text: ask, ...params}), /sandbox test rates, not real availability/)
-const usd = await searchLiteApiHotels(params, {key: 'k', fetchImpl: fetchImpl(payload(false, 'USD')), now})
+const usd = await searchLiteApiHotels(params, {key: 'k', placeCache: new Map(), fetchImpl: fetchImpl(payload(false, 'USD')), now})
 const usdReply = formatLiveHotelReply(usd!, {text: ask, ...params})
 assert.match(usdReply, /USD 8409\.00 for 2 nights/)
 assert.match(usdReply, /Prices came back in USD, so I did not apply your ₹6,000 per-night cap\./)
-const pricey = await searchLiteApiHotels(params, {key: 'k', fetchImpl: fetchImpl({data: [{hotelId: 'h3', roomTypes: [{rates: [rate('Suite', 30000)]}]}], hotels: [{id: 'h3', name: 'Example Grand'}]}), now})
+const pricey = await searchLiteApiHotels(params, {key: 'k', placeCache: new Map(), fetchImpl: fetchImpl({data: [{hotelId: 'h3', roomTypes: [{rates: [rate('Suite', 30000)]}]}], hotels: [{id: 'h3', name: 'Example Grand'}]}), now})
 assert.match(formatLiveHotelReply(pricey!, {text: ask, ...params}), /Nothing came back within ₹6,000 per night; these are the lowest available\./)
 
-assert.equal(await searchLiteApiHotels(params, {key: 'k', fetchImpl: fetchImpl(payload(), false)}), null)
-assert.equal(await searchLiteApiHotels(params, {key: 'k', fetchImpl: fetchImpl({data: []})}), null)
-assert.equal(await searchLiteApiHotels({...params, checkout: '2026-12-18'}, {key: 'k', fetchImpl: fetchImpl(payload())}), null)
-assert.equal(await searchLiteApiHotels(params, {key: 'k', fetchImpl: (async () => ({ok: false, status: 401, json: async () => ({})})) as any}), null)
+assert.equal(await searchLiteApiHotels(params, {key: 'k', placeCache: new Map(), fetchImpl: fetchImpl(payload(), false)}), null)
+assert.equal(await searchLiteApiHotels(params, {key: 'k', placeCache: new Map(), fetchImpl: fetchImpl({data: []})}), null)
+assert.equal(await searchLiteApiHotels({...params, checkout: '2026-12-18'}, {key: 'k', placeCache: new Map(), fetchImpl: fetchImpl(payload())}), null)
+assert.equal(await searchLiteApiHotels(params, {key: 'k', placeCache: new Map(), fetchImpl: (async () => ({ok: false, status: 401, json: async () => ({})})) as any}), null)
+// 6 Dec: the place lookup is reused for 30 days; rates are fetched live every time.
+{
+  const placeCache = new Map<string, {placeId: string; at: number}>()
+  const day = 86_400_000
+  const t0 = new Date('2026-12-06T00:00:00Z').getTime()
+  const run = (at: number, body: any = payload()) => searchLiteApiHotels(params, {key: 'k', placeCache, fetchImpl: fetchImpl(body), now: () => new Date(at)})
+  const places = () => calls.filter(c => c.url.includes('/data/places')).length
+  const rates = () => calls.filter(c => c.url.endsWith('/hotels/rates')).length
+  calls.length = 0
+  assert.ok(await run(t0))
+  assert.ok(await run(t0 + day))
+  assert.ok(await searchLiteApiHotels({...params, destination: 'INDIRANAGAR, Bengaluru'}, {key: 'k', placeCache, fetchImpl: fetchImpl(payload()), now: () => new Date(t0 + day)}))
+  assert.equal(places(), 1, 'same place, any casing: looked up once')
+  assert.equal(rates(), 3, 'rates are fetched live on every search')
+  assert.ok(await run(t0 + 31 * day))
+  assert.equal(places(), 2, 'after 30 days the place is looked up again')
+  assert.equal(await run(t0 + 32 * day, {data: []}), null)
+  assert.equal(placeCache.size, 0, 'a remembered place that returns nothing is forgotten')
+  assert.ok(await run(t0 + 32 * day))
+  assert.equal(places(), 3, 'and looked up afresh on the next search')
+  calls.length = 0
+  assert.equal(await searchLiteApiHotels(params, {key: 'k', placeCache: new Map(), fetchImpl: fetchImpl(payload(), false)}), null)
+  assert.equal(await searchLiteApiHotels(params, {key: 'k', placeCache, fetchImpl: fetchImpl(payload(), false)}).then(Boolean), true, 'only found places are remembered')
+}
 console.log('LiteAPI hotel fixtures passed')

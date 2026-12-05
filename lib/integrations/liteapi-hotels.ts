@@ -18,7 +18,7 @@ export type LiveHotelOffer = {
   cancelBy: string | null
 }
 export type LiveHotelSearch = {offers: LiveHotelOffer[]; nights: number; sandbox: boolean; fetchedAt: string}
-type Deps = {fetchImpl?: typeof fetch; key?: string; now?: () => Date}
+type Deps = {fetchImpl?: typeof fetch; key?: string; now?: () => Date; placeCache?: Map<string, {placeId: string; at: number}>}
 
 const clean = (value: unknown, max = 160) => typeof value === 'string' ? value.replace(/\s+/g, ' ').trim().slice(0, max) : ''
 // Reasons only, never request or response content.
@@ -37,6 +37,10 @@ async function call(fetchImpl: typeof fetch, key: string, path: string, init: Re
   } finally { clearTimeout(timer) }
 }
 
+const PLACE_TTL_MS = 30 * 86_400_000
+const PLACE_CACHE_MAX = 500
+const PLACE_CACHE = new Map<string, {placeId: string; at: number}>()
+
 export function stayNights(checkin: string, checkout: string): number {
   const nights = Math.round((Date.parse(checkout + 'T00:00:00Z') - Date.parse(checkin + 'T00:00:00Z')) / 86400000)
   return Number.isFinite(nights) ? nights : 0
@@ -51,15 +55,30 @@ export async function searchLiteApiHotels(params: {destination: string; checkin:
   if (!destination) return miss('destination')
   const fetchImpl = deps.fetchImpl ?? fetch
 
-  const places = await call(fetchImpl, key, '/data/places?textQuery=' + encodeURIComponent(destination + ', India'), {method: 'GET'}, 6000)
-  const placeId = clean(Array.isArray(places?.data) ? places.data[0]?.placeId : '', 200)
-  if (!placeId) return miss('place_not_found')
+  // 5 Dec (owner): the place lookup is the only call Nuitée bills for (per its pricing page), and "Goa" resolves to
+  // the same place every time. The answer is reused for 30 days; rates below are always fetched live, so prices and
+  // availability are never cached. Held in memory, so the saving applies while a server instance stays warm.
+  const cache = deps.placeCache ?? PLACE_CACHE
+  const cacheKey = destination.toLowerCase()
+  const now = (deps.now?.() ?? new Date()).getTime()
+  const kept = cache.get(cacheKey)
+  let placeId = kept && now - kept.at < PLACE_TTL_MS ? kept.placeId : ''
+  const fromCache = Boolean(placeId)
+  if (!placeId) {
+    const places = await call(fetchImpl, key, '/data/places?textQuery=' + encodeURIComponent(destination + ', India'), {method: 'GET'}, 6000)
+    placeId = clean(Array.isArray(places?.data) ? places.data[0]?.placeId : '', 200)
+    if (!placeId) return miss('place_not_found')
+    if (cache.size >= PLACE_CACHE_MAX) cache.delete(cache.keys().next().value as string)
+    cache.set(cacheKey, {placeId, at: now})
+  }
 
   const body = await call(fetchImpl, key, '/hotels/rates', {method: 'POST', body: JSON.stringify({
     placeId, checkin: params.checkin, checkout: params.checkout,
     occupancies: [{adults: Math.max(1, Math.min(6, Math.trunc(Number(params.adults) || 1)))}],
     currency: 'INR', guestNationality: 'IN', includeHotelData: true, maxRatesPerHotel: 1, roomMapping: false, limit: 40,
   })}, 14000)
+  // A remembered place that no longer answers is forgotten, so the next search looks it up afresh.
+  if (fromCache && (!body || !Array.isArray(body.data) || !body.data.length)) cache.delete(cacheKey)
   if (!body) return null
   if (!Array.isArray(body.data)) return miss('shape')
 
