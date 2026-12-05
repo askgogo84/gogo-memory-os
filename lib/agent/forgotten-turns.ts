@@ -53,3 +53,40 @@ export function scrubForgotten(lines: string[], needles: string[]): string[] {
   const pattern = new RegExp(needles.map(escape).join('|'), 'giu')
   return lines.map(line => line.replace(pattern, MARK))
 }
+
+/** The facts and their values, longest first, for one forget. */
+export function needlesForFacts(facts: string[]): string[] {
+  const kept = facts.map(fact => String(fact || '').replace(/\s+/g, ' ').trim()).filter(fact => fact.length >= 3 && fact.length <= 300 && !/^and \d+ more$|^All dated versions of this preference$/i.test(fact))
+  return [...new Set(kept.flatMap(fact => [fact, valueOf(fact)]).filter((needle): needle is string => Boolean(needle)))].sort((a, b) => b.length - a.length)
+}
+
+type TurnStore = { from: (table: string) => any }
+
+/**
+ * 5 Dec production: the dashboard does not keep the forget receipt (it names the removed text), so nothing marked
+ * the earlier "Remember that my marker is 6R20K" turn as forgotten and the value was read back from it. This removes
+ * the forgotten text from the person's own stored turns at the moment of the forget, on every surface.
+ * Owner-scoped, recent turns only, and it never throws: a failed scrub is logged and the forget itself stands.
+ */
+export async function scrubStoredTurns(db: TurnStore, owner: number | string, facts: string[]): Promise<number> {
+  try {
+    const needles = needlesForFacts(facts)
+    if (!needles.length) return 0
+    const pattern = new RegExp(needles.map(escape).join('|'), 'giu')
+    const read = await db.from('conversations').select('id,content').eq('telegram_id', owner).order('created_at', { ascending: false }).limit(200)
+    if (read?.error || !Array.isArray(read?.data)) return 0
+    let changed = 0
+    for (const row of read.data) {
+      const before = String(row?.content ?? '')
+      const after = before.replace(pattern, MARK)
+      if (after === before || row?.id == null) continue
+      const write = await db.from('conversations').update({ content: after }).eq('id', row.id).eq('telegram_id', owner)
+      if (write?.error) { console.error('FORGET_TURN_SCRUB_FAILED', write.error.message); continue }
+      changed++
+    }
+    return changed
+  } catch (err: any) {
+    console.error('FORGET_TURN_SCRUB_FAILED', err?.message)
+    return 0
+  }
+}

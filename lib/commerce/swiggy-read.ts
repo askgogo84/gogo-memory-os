@@ -99,7 +99,11 @@ export async function readInstamartQuote(client: Reader, scope: QuoteScope & {ad
 // Dineout (reads only). Display values (rating, cost for two, times) are shown exactly as Swiggy returns them
 // (agreement 4(v)); ids are used exactly as returned. A paid deal is never offered as a free booking.
 export type DineoutChoice = {id: string; name: string; locality: string; costForTwo: string | null; rating: string | null; distance: string | null}
-export type DineoutSlot = {slotId: number; date: string; displayTime: string; reservationTime: number; free: boolean; paidFee: string | null}
+export type DineoutSlot = {slotId: number; date: string; displayTime: string; reservationTime: number; free: boolean; paidFee: string | null
+  /** "Lunch" / "Dinner", when Swiggy groups the time. */
+  group?: string
+  /** The free reservation Swiggy lists for this time: what `book_table` needs. Absent when only paid deals exist. */
+  freeDeal?: {slotId: number; itemId: string; title: string}}
 
 export async function readDineoutRestaurants(client: Reader, query: string, latitude: number, longitude: number) {
   if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) throw new Error('commerce_location_invalid')
@@ -173,21 +177,31 @@ function structuredDineoutSlots(raw: any, restaurantId: string, dateIso: string)
     throw new Error('commerce_slots_invalid')
   }
   const slots: DineoutSlot[] = []
-  for (const row of data.slots.slice(0, 200)) {
+  const whole = (value: unknown) => typeof value === 'number' ? value : typeof value === 'string' && /^\d{1,16}$/.test(value) ? Number(value) : NaN
+  for (const row of data.slots.slice(0, 400)) {
     const displayTime = text(row?.displayTime, 20)
     // Swiggy returns up to 7 days from `date`: keep only the day asked for, judged by the slot's own time in India.
     // The docs say "epoch" without a unit: values above 1e12 are milliseconds.
-    const ms = Number.isSafeInteger(row?.reservationTime) && row.reservationTime > 0 ? (row.reservationTime > 1e12 ? row.reservationTime : row.reservationTime * 1000) : NaN
+    // 5 Dec production: the time arrives as a string of seconds ("1796538600") with the day beside it as `dateStr`.
+    const stamp = whole(row?.reservationTime)
+    const ms = Number.isSafeInteger(stamp) && stamp > 0 ? (stamp > 1e12 ? stamp : stamp * 1000) : NaN
     const day = Number.isFinite(ms) ? indiaDay(ms) : ''
-    if (day !== dateIso) continue
-    if (!Number.isSafeInteger(row?.slotId) || !displayTime || !Number.isSafeInteger(row?.reservationTime)
-        || !(Number.isSafeInteger(row?.availableInventory) && row.availableInventory > 0)) continue
+    if (day !== dateIso || (typeof row?.dateStr === 'string' && row.dateStr !== dateIso)) continue
+    if (!displayTime) continue
     const deals = Array.isArray(row.deals) ? row.deals.filter((d: any) => d && d.soldOut !== true) : []
+    // The same layout carries the slot id on each deal, not on the time itself, and has no inventory count: a time
+    // Swiggy lists with at least one deal is one it is offering.
+    const onDeals = !Number.isSafeInteger(row?.slotId)
+    if (onDeals ? !deals.some((d: any) => Number.isSafeInteger(whole(d.slotId))) : !(Number.isSafeInteger(row?.availableInventory) && row.availableInventory > 0)) continue
     // The cheapest paid deal's fee, shown exactly as Swiggy formats it.
     const paid = deals.filter((d: any) => d.isFree === false && text(d.displayFee, 20))
       .sort((a: any, b: any) => (Number.isFinite(a.bookingPrice) ? a.bookingPrice : Infinity) - (Number.isFinite(b.bookingPrice) ? b.bookingPrice : Infinity))
-    // Free only when Swiggy says so for the slot; anything unclear is treated as not free.
-    slots.push({slotId: row.slotId, date: day, displayTime, reservationTime: row.reservationTime, free: row.isFree === true, paidFee: paid.length ? text(paid[0].displayFee, 20) : null})
+    // Free only when Swiggy says so; anything unclear is treated as not free. A free deal must also cost nothing.
+    const freeRow = deals.find((d: any) => d.isFree === true && !(Number(d.bookingPrice) > 0) && Number.isSafeInteger(whole(d.slotId)) && identity(d.itemId))
+    const slotId = onDeals ? whole((freeRow || deals.find((d: any) => Number.isSafeInteger(whole(d.slotId)))).slotId) : row.slotId
+    const group = text(row?.slotGroupName, 24)
+    slots.push({slotId, date: day, displayTime, reservationTime: stamp, free: onDeals ? Boolean(freeRow) : row.isFree === true, paidFee: paid.length ? text(paid[0].displayFee, 20) : null,
+      ...(group ? {group} : {}), ...(freeRow ? {freeDeal: {slotId: whole(freeRow.slotId), itemId: identity(freeRow.itemId) as string, title: text(freeRow.title, 80) || 'Free reservation'}} : {})})
   }
   return slots
 }

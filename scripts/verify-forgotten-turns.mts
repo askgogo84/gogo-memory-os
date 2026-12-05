@@ -1,6 +1,6 @@
 // A forgotten fact must not survive in the conversation the brain rereads.
 import assert from 'node:assert/strict'
-import { forgottenNeedles, redactForgottenTurns, scrubForgotten } from '../lib/agent/forgotten-turns'
+import { forgottenNeedles, needlesForFacts, redactForgottenTurns, scrubForgotten, scrubStoredTurns } from '../lib/agent/forgotten-turns'
 
 const u = (content: string) => ({ role: 'user' as const, content }), a = (content: string) => ({ role: 'assistant' as const, content })
 // The 3 Dec production sequence.
@@ -43,3 +43,31 @@ assert.deepEqual(gone, ['my Pine Heron QA marker is 3T77C', '3T77C'])
 assert.deepEqual(scrubForgotten(['Earlier: saved a QA marker 3T77C for Pine Heron', 'Unrelated line'], gone), ['Earlier: saved a QA marker [removed at your request] for Pine Heron', 'Unrelated line'])
 assert.deepEqual(scrubForgotten(['x'], []), ['x'])
 console.log('Forgotten-turn fixtures passed')
+
+// 5 Dec production (dashboard): the forget receipt is not kept there, so the stored turns are cleaned at forget time.
+{
+  const rows = [
+    { id: 1, telegram_id: 7, content: 'Remember that my Grey Ibis QA marker is 6R20K' },
+    { id: 2, telegram_id: 7, content: "Got it — I'll remember that your Grey Ibis QA marker is 6R20K." },
+    { id: 3, telegram_id: 7, content: 'Call Nithin at 6 pm' },
+    { id: 4, telegram_id: 8, content: 'someone else said 6R20K' },
+  ]
+  const updates: number[] = []
+  const db = { from: () => {
+    const q: any = { filters: {} as Record<string, unknown>, patch: null as any }
+    q.select = () => q; q.order = () => q
+    q.eq = (key: string, value: unknown) => { q.filters[key] = value; return q }
+    q.limit = async () => ({ data: rows.filter(row => row.telegram_id === q.filters.telegram_id), error: null })
+    q.update = (patch: any) => { q.patch = patch; return q }
+    q.then = (resolve: any) => { const row = rows.find(r => r.id === q.filters.id && r.telegram_id === q.filters.telegram_id); if (row && q.patch) { row.content = q.patch.content; updates.push(row.id) } resolve({ error: null }) }
+    return q
+  } }
+  assert.deepEqual(needlesForFacts(['my Grey Ibis QA marker is 6R20K', 'and 2 more']), ['my Grey Ibis QA marker is 6R20K', '6R20K'])
+  assert.equal(await scrubStoredTurns(db, 7, ['my Grey Ibis QA marker is 6R20K']), 2)
+  assert.deepEqual(updates, [1, 2])
+  assert.ok(rows.slice(0, 2).every(row => !row.content.includes('6R20K')))
+  assert.equal(rows[2].content, 'Call Nithin at 6 pm', 'unrelated turns are untouched')
+  assert.equal(rows[3].content, 'someone else said 6R20K', "another person's turns are never touched")
+  assert.equal(await scrubStoredTurns(db, 7, ['ab']), 0, 'nothing usable to remove: no writes')
+  assert.equal(await scrubStoredTurns({ from: () => { throw new Error('down') } }, 7, ['my code is 12345']), 0, 'a failed scrub never throws')
+}

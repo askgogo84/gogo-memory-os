@@ -494,6 +494,8 @@ export async function buildMemoryControlReply(telegramId: number, text: string) 
       if (!matched.length) {
         return `I couldn’t find a saved memory matching *${query || 'that'}*.\n\nTry:\n• my memory\n• forget my office address\n• clear my memory`
       }
+      // The earlier turns that stated these notes are cleaned too, so no reply path can read them back.
+      try { const { scrubStoredTurns } = await import('@/lib/agent/forgotten-turns'); await scrubStoredTurns(supabaseAdmin as any, telegramId, matched.map((m: any) => String(m.content || ''))) } catch (err: any) { console.error('FORGET_TURN_SCRUB_FAILED', err?.message) }
       return (
         `🧠 *Forgotten*\n\n` +
         matched.slice(0, 3).map((m: any) => `• ${m.content}`).join('\n') +

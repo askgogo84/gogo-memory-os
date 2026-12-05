@@ -48,13 +48,15 @@ assert.equal((await ask(query, {places: async () => [{title: 'Koramangala', addr
 calls.length = 0
 assert.match((await ask(query))!.text, /Powered by Dineout[\s\S]*Example Kitchen/)
 const slots = await ask('Check slots at Example Kitchen in Indiranagar, Bengaluru on 2026-12-04 on Swiggy Dineout')
-assert.match(slots!.text, /7:00 PM \(free reservation option\)/)
+assert.match(slots!.text, /7:00 PM · free reservation/)
+assert.ok(slots!.text.trimEnd().endsWith('https://www.swiggy.com/dineout'), 'the link is the last line')
+assert.match(slots!.text, /Nothing is booked yet/)
 assert.equal(slots!.mutated, false)
 assert.deepEqual(calls, ['search_restaurants_dineout', 'search_restaurants_dineout', 'get_available_slots'])
 { // 4 Dec production: the same check in ordinary words must get through the entry gate, not only the parser.
   calls.length = 0
   const plain = await ask('Check Swiggy Dineout slots at Example Indiranagar for 2 people on 2026-12-04 at 8 pm')
-  assert.match(plain!.text, /Example Kitchen on 2026-12-04[\s\S]*7:00 PM/)
+  assert.match(plain!.text, /Example Kitchen · 2026-12-04 · 2 guests[\s\S]*Closest times:[\s\S]*7:00 PM/)
   assert.ok(calls.includes('get_available_slots'))
   assert.equal(await ask('what is swiggy dineout?'), null)
   calls.length = 0
@@ -102,3 +104,42 @@ assert.deepEqual(calls, ['search_restaurants_dineout', 'search_restaurants_dineo
   assert.equal(parseNaturalDineoutSlots('book a table at Toit Indiranagar tomorrow', late), null, 'Dineout must be named')
 }
 console.log('Dineout chat fixtures passed')
+
+// 5 Dec production layout: slots arrive from the result's _meta with the slot id on each deal, the time as a string
+// of seconds, the day as dateStr, and no inventory count.
+{
+  const {readDineoutSlots} = await import('../lib/commerce/swiggy-read')
+  const at = (iso: string) => String(Date.parse(iso) / 1000)
+  const row = (displayTime: string, iso: string, group: string, deals: any[]) => ({displayTime, slotGroupName: group, dateStr: iso.slice(0, 10), reservationTime: at(iso), deals})
+  const free = {itemId: '176866-47409', slotId: 1, isFree: true, title: 'Free reservation', bookingPrice: 0, dealCategory: 'RESERVATION'}
+  const paid = {itemId: '176866-9', slotId: 2, isFree: false, title: 'Flat 20% off', bookingPrice: 25, displayFee: '₹25', dealCategory: 'DEAL'}
+  const live = {slots: [
+    row('12:00 PM', '2026-12-06T12:00:00+05:30', 'Lunch', [free]),
+    row('07:30 PM', '2026-12-06T19:30:00+05:30', 'Dinner', [free, paid]),
+    row('08:00 PM', '2026-12-06T20:00:00+05:30', 'Dinner', [paid]),
+    row('08:30 PM', '2026-12-06T20:30:00+05:30', 'Dinner', []),
+    row('08:00 PM', '2026-12-07T20:00:00+05:30', 'Dinner', [free]),
+  ], providerText: 'Found 252 slots'}
+  const read = await readDineoutSlots({readTool: async () => live} as any, 'r1', '2026-12-06', 12.9, 77.6)
+  assert.deepEqual(read.map(slot => slot.displayTime), ['12:00 PM', '07:30 PM', '08:00 PM'], 'only the asked day, only times with a deal')
+  assert.deepEqual(read[1].freeDeal, {slotId: 1, itemId: '176866-47409', title: 'Free reservation'})
+  assert.equal(read[1].free, true); assert.equal(read[1].group, 'Dinner'); assert.equal(read[1].reservationTime, Date.parse('2026-12-06T19:30:00+05:30') / 1000)
+  assert.equal(read[2].free, false, 'a paid-only time is never called free'); assert.equal(read[2].freeDeal, undefined); assert.equal(read[2].paidFee, '₹25')
+  // A deal marked free that still carries a price is not treated as free.
+  const odd = await readDineoutSlots({readTool: async () => ({slots: [row('09:00 PM', '2026-12-06T21:00:00+05:30', 'Dinner', [{...free, bookingPrice: 99}])]})} as any, 'r1', '2026-12-06', 12.9, 77.6)
+  assert.equal(odd[0].free, false)
+}
+// The time and party size the person named.
+const {dineoutTimeAndGuests, pickDineoutTimes} = await import('../lib/commerce/swiggy-dineout-chat')
+assert.deepEqual(dineoutTimeAndGuests('book a table for 2 at Bologna Indiranagar tomorrow at 8 pm'), {minutes: 1200, guests: 2})
+assert.deepEqual(dineoutTimeAndGuests('table for four at Toit Indiranagar tonight'), {guests: 4, meal: 'Dinner'})
+assert.deepEqual(dineoutTimeAndGuests('slots at Toit Indiranagar at 12:30 pm for lunch'), {minutes: 750, meal: 'Lunch'})
+assert.deepEqual(dineoutTimeAndGuests('slots at Toit Indiranagar'), {})
+{
+  const day = ['12:00 PM', '12:30 PM', '01:00 PM', '07:00 PM', '07:30 PM', '08:00 PM', '08:30 PM', '09:00 PM', '10:30 PM'].map(displayTime => ({displayTime, group: /^(?:12|01)/.test(displayTime) ? 'Lunch' : 'Dinner'}))
+  assert.deepEqual(pickDineoutTimes(day, {minutes: 1200}, 3).map(slot => slot.displayTime), ['07:30 PM', '08:00 PM', '08:30 PM'], 'nearest the asked time, in clock order')
+  assert.deepEqual(pickDineoutTimes(day, {meal: 'Lunch'}).map(slot => slot.displayTime), ['12:00 PM', '12:30 PM', '01:00 PM'])
+  assert.equal(pickDineoutTimes(day, {}, 4).length, 4)
+  assert.deepEqual(pickDineoutTimes(day, {minutes: 300}, 3).length, 3, 'nothing within two hours: a spread of the day instead')
+}
+console.log('Dineout live-layout slots, asked time and party size passed')

@@ -38,6 +38,32 @@ export function parseNaturalDineoutSlots(text: string, now = Date.now()) {
   return query.trim().length >= 2 && area.trim().length >= 2 ? {query: query.trim().replace(/,$/, ''), area: area.trim(), date} : null
 }
 
+/** The time of day (minutes after midnight) and party size the person named, when they named them. */
+export function dineoutTimeAndGuests(text: string): {minutes?: number; guests?: number; meal?: 'Lunch' | 'Dinner'} {
+  const clock = /\b(?:at|around|by)\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i.exec(text)
+  const hour = clock ? Number(clock[1]) : NaN, minute = clock?.[2] ? Number(clock[2]) : 0
+  const minutes = clock && hour >= 1 && hour <= 12 && minute < 60 ? (hour % 12 + (/pm/i.test(clock[3]) ? 12 : 0)) * 60 + minute : undefined
+  const count = /\b(?:table\s+)?for\s+(\d{1,2}|two|three|four|five|six)\b(?!\s*(?::\d{2}\s*)?(?:am|pm)\b)/i.exec(text)?.[1]?.toLowerCase()
+  const guests = count ? ({two: 2, three: 3, four: 4, five: 5, six: 6} as Record<string, number>)[count] ?? Number(count) : undefined
+  const meal = /\bdinner\b|\btonight\b|\b(?:night|evening)\b/i.test(text) ? 'Dinner' as const : /\blunch\b|\bafternoon\b/i.test(text) ? 'Lunch' as const : undefined
+  return {...(minutes !== undefined ? {minutes} : {}), ...(guests && guests >= 1 && guests <= 20 ? {guests} : {}), ...(meal ? {meal} : {})}
+}
+
+const slotMinutes = (displayTime: string) => { const m = /^(\d{1,2}):(\d{2})\s*(AM|PM)$/i.exec(displayTime.trim()); return m ? (Number(m[1]) % 12 + (/pm/i.test(m[3]) ? 12 : 0)) * 60 + Number(m[2]) : NaN }
+
+/** The times worth showing: those nearest the asked time, else the asked meal, else a spread across the day. */
+export function pickDineoutTimes<T extends {displayTime: string; group?: string}>(slots: T[], want: {minutes?: number; meal?: string}, limit = 6): T[] {
+  if (want.minutes !== undefined) {
+    const near = slots.map(slot => ({slot, gap: Math.abs(slotMinutes(slot.displayTime) - want.minutes!)})).filter(row => Number.isFinite(row.gap) && row.gap <= 120)
+    if (near.length) return near.sort((a, b) => a.gap - b.gap).slice(0, limit).map(row => row.slot).sort((a, b) => slotMinutes(a.displayTime) - slotMinutes(b.displayTime))
+  }
+  const meal = want.meal ? slots.filter(slot => (slot.group || '').toLowerCase() === want.meal!.toLowerCase()) : []
+  const pool = meal.length ? meal : slots
+  if (pool.length <= limit) return pool
+  const step = pool.length / limit
+  return Array.from({length: limit}, (_, index) => pool[Math.floor(index * step)])
+}
+
 function parseDineout(text: string) {
   const natural = /\b(?:on|using|via)\s+(?:swiggy\s+)?dineout\s*[.!?]*$/i.test(text.trim()) && !/\b(?:tomorrow|tmrw|today|tonight)\b|\bfor\s+\d/i.test(text) ? null : parseNaturalDineoutSlots(text)
   if (natural && /^[\p{L}][\p{L}\p{M} ,.'’()-]+$/u.test(natural.area) && !/\b(?:my|home|address)\b/i.test(natural.area)) return natural
@@ -131,9 +157,19 @@ export async function trySwiggyDineoutChat(input: {telegramId: string | number; 
       const restaurant = matches[0]
       venue = restaurant.name
       const slots = await readDineoutSlots(client, restaurant.id, ask.date, point.lat, point.lng)
-      const times = slots.slice(0, 8).map(slot => slot.displayTime + (slot.free ? ' (free reservation option)' : slot.paidFee ? ' (' + slot.paidFee + ')' : ''))
+      const want = dineoutTimeAndGuests(input.text)
+      const shown = pickDineoutTimes(slots, want)
+      const times = shown.map(slot => slot.displayTime + (slot.free ? ' · free reservation' : slot.paidFee ? ' · ' + slot.paidFee : ''))
+      const asked = want.minutes !== undefined ? shown.some(slot => slotMinutes(slot.displayTime) === want.minutes) : null
+      const groups = [...new Set(slots.map(slot => slot.group).filter(Boolean))] as string[]
+      const span = groups.map(name => { const rows = slots.filter(slot => slot.group === name); return name + ': ' + rows[0].displayTime + ' to ' + rows[rows.length - 1].displayTime }).join(' · ')
+      const head = restaurant.name + ' · ' + ask.date + (want.guests ? ' · ' + want.guests + ' guests' : '')
+      const lead = !times.length ? 'Dineout returned no available slots for that date.'
+        : asked === true ? 'Your time is open. Times around it:'
+        : asked === false ? 'That exact time is not listed. Closest times:'
+        : 'Open times:'
       return result(withSwiggyAttribution(
-        restaurant.name + ' on ' + ask.date + ' (India time)\n' + (times.length ? times.join('\n') : 'Dineout returned no available slots for that date.') + '\n\nConfirm party size and reserve in Swiggy: ' + dineoutUrl,
+        head + '\n' + lead + (times.length ? '\n' + times.join('\n') : '') + (span && times.length ? '\n\nAll day: ' + span : '') + '\n\nNothing is booked yet. Pick a time and reserve in Swiggy:\n' + dineoutUrl,
         'dineout',
       ))
     }
