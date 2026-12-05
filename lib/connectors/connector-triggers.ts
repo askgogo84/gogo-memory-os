@@ -2,6 +2,9 @@
 // A trigger is created only for an ACTIVE connected account that belongs to that person (matched on our own Composio
 // user id for them, as an exact string), and only for the trigger slugs the toolkit's handler lists.
 // Composio API v3.1: POST /trigger_instances/{slug}/upsert, PATCH and DELETE /trigger_instances/manage/{id}.
+// 5 Dec production: the project has two-factor authentication on, so Composio requires user_id on every create or
+// update ("user_id is required to create or update"). It is our own id for the person, the same one the account
+// lookup matched on.
 // A created trigger is a registration, not proof of delivery: last_event_at stays empty until a real event arrives.
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { composioRequest, composioUserId } from './composio-gmail'
@@ -56,7 +59,7 @@ export async function enableLiveUpdates(ownerInput: string | number, toolkit: st
   const triggers: TriggerSummary[] = []
   for (const slug of handler.triggers) {
     let out: any
-    try { out = await request(`/trigger_instances/${encodeURIComponent(slug)}/upsert`, { method: 'POST', body: { connected_account_id: account.id, trigger_config: {} } }) }
+    try { out = await request(`/trigger_instances/${encodeURIComponent(slug)}/upsert`, { method: 'POST', body: { connected_account_id: account.id, user_id: composioUserId(owner), trigger_config: {} } }) }
     catch (err: any) { return { ok: false, reason: 'provider_failed', detail: slug + ':' + String(err?.message || '').slice(0, 80) } }
     const triggerId = text(out?.trigger_id, 200)
     if (!triggerId) return { ok: false, reason: 'provider_failed', detail: slug + ':no_trigger_id' }
@@ -82,7 +85,7 @@ export async function stopLiveUpdates(ownerInput: string | number, toolkit: stri
     // Our record first: from this moment the webhook refuses this trigger, whatever Composio does next.
     if (!await (deps.setStatus || setTriggerStatus)(owner, row.trigger_id, mode === 'pause' ? 'paused' : 'disabled')) { failed++; continue }
     try {
-      if (mode === 'pause') await request(`/trigger_instances/manage/${encodeURIComponent(row.trigger_id)}`, { method: 'PATCH', body: { status: 'disable' } })
+      if (mode === 'pause') await request(`/trigger_instances/manage/${encodeURIComponent(row.trigger_id)}`, { method: 'PATCH', body: { status: 'disable', user_id: composioUserId(owner) } })
       else await request(`/trigger_instances/manage/${encodeURIComponent(row.trigger_id)}`, { method: 'DELETE' })
       changed++
     } catch { failed++ }
