@@ -231,7 +231,7 @@ async function handleChatPost(req: NextRequest) {
     if (/^(?:show\s+)?8mynd intelligence\b/i.test(text)) {
       const { sameBrainIntelligence } = await import('@/lib/intelligence/store')
       const intelligence = await sameBrainIntelligence(text, actor.legacyTelegramId)
-      if (intelligence) return NextResponse.json({ text: safeReplyText(intelligence), handledBy: 'same-brain', status: 'completed' })
+      if (intelligence) return NextResponse.json({ text: safeReplyText(intelligence), handledBy: '8mynd-intelligence', status: 'completed' })
     }
     __trace.mark('actor')
     // Secondary authentication belongs only in the owner's secure takeover.
