@@ -34,3 +34,6 @@ for (const text of ['what are my events tomorrow', 'add an event in Bengaluru on
 for (const text of ['Find hotels in Goa from 20 December to 22 December under 6000 per night', 'find flights from Bengaluru to Goa', 'get me trains from Mysuru', 'find me rooms from 5 Jan', 'order a cab from the airport'])
   assert.equal(classifyCommerceAsk(text), null, text)
 console.log('Provider choice fixtures passed')
+
+// 5 Dec production: "live music events" fell to a web answer.
+{ const {eventsSentence} = await import('../lib/commerce/provider-choice'); assert.equal(eventsSentence('Find live music events in Bengaluru this weekend'), 'find live music events in Bengaluru on Swiggy Scenes') }

@@ -63,7 +63,7 @@ export function tableSentence(text: string): string | null {
   return /\btables?\b.*\b(?:at|in)\s+[\p{L}\p{N}]/iu.test(value) ? value + ' on Dineout' : null
 }
 
-const EVENT_KINDS = String.raw`(?:live\s+music|music\s+(?:events?|shows?|nights?)|stand-?up(?:\s+comedy)?(?:\s+shows?)?|comedy\s+(?:shows?|nights?)|concerts?|gigs?|dj\s+nights?|parties|party|karaoke(?:\s+nights?)?|open\s+mics?|workshops?|festivals?|events?|shows?)`
+const EVENT_KINDS = String.raw`(?:live\s+music(?:\s+(?:events?|shows?|nights?|gigs?))?|music\s+(?:events?|shows?|nights?)|stand-?up(?:\s+comedy)?(?:\s+shows?)?|comedy\s+(?:shows?|nights?)|concerts?|gigs?|dj\s+nights?|parties|party|karaoke(?:\s+nights?)?|open\s+mics?|workshops?|festivals?|events?|shows?)`
 /** Pure. "any concerts in Bengaluru this weekend?" → "find concerts in Bengaluru on Swiggy Scenes". */
 export function eventsSentence(text: string): string | null {
   const value = String(text || '').replace(/\s+/g, ' ').trim().replace(/\s*[.!?]+$/, '')
