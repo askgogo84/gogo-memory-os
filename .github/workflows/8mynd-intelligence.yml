@@ -4,16 +4,29 @@ on:
     paths:
       - 'tools/8mynd-intelligence/**'
       - '.github/workflows/8mynd-intelligence.yml'
+      - 'lib/intelligence/**'
+      - 'app/api/intelligence/**'
+      - 'app/api/workspaces/*/intelligence/**'
+      - 'supabase/migrations/*_8mynd_intelligence.sql'
   push:
     branches: [feat/8mynd-intelligence-engine]
     paths:
       - 'tools/8mynd-intelligence/**'
       - '.github/workflows/8mynd-intelligence.yml'
+      - 'lib/intelligence/**'
+      - 'app/api/intelligence/**'
+      - 'app/api/workspaces/*/intelligence/**'
+      - 'supabase/migrations/*_8mynd_intelligence.sql'
+  schedule:
+    - cron: '30 1 * * *'
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   unit:
     runs-on: ubuntu-latest
+    env:
+      INTELLIGENCE_GITHUB_TOKEN: ${{ github.token }}
     defaults:
       run:
         working-directory: tools/8mynd-intelligence
@@ -24,6 +37,7 @@ jobs:
           python-version: '3.12'
       - run: python -m unittest -v
       - run: python -m py_compile engine.py
+      - run: python collect.py
       - run: docker build -t 8mynd-intelligence-test .
       - name: Live feed and authenticated API smoke
         run: |
@@ -52,3 +66,31 @@ jobs:
           assert all(p['approval_required'] and not p['execution_allowed'] for p in handoffs['proposals'])
           assert '8mynd' in (root/'dashboard.html').read_text()
           PY
+  isolation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci --no-audit --no-fund
+      - run: node --import tsx --test tools/8mynd-intelligence/hosted.test.mts
+  publish-batch:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.INTELLIGENCE_BATCH_ENABLED == '1'
+    runs-on: ubuntu-latest
+    environment: Production
+    concurrency:
+      group: intelligence-production-batch
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Collect public evidence and record receipt
+        env:
+          INTELLIGENCE_INGEST_URL: ${{ vars.INTELLIGENCE_INGEST_URL }}
+          INTELLIGENCE_INGEST_TOKEN: ${{ secrets.INTELLIGENCE_INGEST_TOKEN }}
+          INTELLIGENCE_GITHUB_TOKEN: ${{ github.token }}
+        run: python tools/8mynd-intelligence/collect.py --publish

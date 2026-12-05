@@ -13,6 +13,7 @@ import urllib.request
 import urllib.parse
 import urllib.error
 import base64
+from contextlib import closing, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -72,14 +73,16 @@ def stamp(value):
         raise ValueError("future timestamp")
     return parsed.astimezone(dt.timezone.utc).isoformat()
 
+@contextmanager
 def db(path):
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, timeout=20)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys=ON")
-    conn.execute("PRAGMA journal_mode=WAL")
-    conn.executescript(SCHEMA)
-    return conn
+    with closing(sqlite3.connect(path, timeout=20)) as conn:
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.executescript(SCHEMA)
+        with conn:
+            yield conn
 
 def digest(value):
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
@@ -100,7 +103,11 @@ def fetch_json(url, allow_list=False):
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *args, **kwargs):
             return None
-    req = urllib.request.Request(url, headers={"User-Agent": "8mynd-intelligence-pilot/1", "Accept": "application/json"})
+    headers = {"User-Agent": "8mynd-intelligence-pilot/1", "Accept": "application/json"}
+    token = os.environ.get("INTELLIGENCE_GITHUB_TOKEN")
+    if token and url in {GITHUB_API + repo + "/releases?per_page=10" for repo in GITHUB_REPOS}:
+        headers["Authorization"] = "Bearer " + token
+    req = urllib.request.Request(url, headers=headers)
     with urllib.request.build_opener(NoRedirect()).open(req, timeout=25) as res:
         body = res.read(MAX_BYTES + 1)
         if len(body) > MAX_BYTES:

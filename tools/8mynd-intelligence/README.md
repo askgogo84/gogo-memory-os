@@ -1,12 +1,50 @@
-# 8mynd Intelligence Engine — isolated founder pilot
+# 8mynd Intelligence Engine
 
-This is independent of Claude's AskGogo watcher implementation. No Next.js changes,
-production migrations, credentials, cron edits, outbound posting, or paid APIs.
-Python 3.12 standard library, SQLite persistent volume, read-only local HTTP API.
-Consumes three public Follow Builders JSON endpoints, with an opt-in curated GitHub release collector; does not download remote
-prompts, follow URLs in feed items, or execute upstream instructions.
+The hosted path uses the existing Python collectors, GitHub Actions, Vercel and Supabase.
+AskGogo watchers continue to own personal use cases. This service processes shared public evidence
+and supplies workspace reports and proposal-only handoffs. The local Python/SQLite pilot remains available.
 
-## Quick start
+## Hosted path
+
+- `python collect.py` checks the original public feeds plus Grants.gov, UK Find a Tender, YC,
+  Techstars, Accel Atoms and official competitor documentation. It prints counts and health without requiring hosted credentials.
+- The Product report compares documented meeting-transcript MCP capabilities from Granola and Fireflies.
+  Gogo Meet is marked unknown pending equivalent evidence. Documentation does not verify plan eligibility or live execution.
+- Funding lists announced programs and open grant notices. Sales lists active tender notices matching the configured topics.
+  These are research leads. Eligibility, fit, contacts and procurement terms need human verification.
+- The existing `8mynd-intelligence.yml` workflow is scheduled at 07:00 IST. Its production job runs on `main`
+  only after `INTELLIGENCE_BATCH_ENABLED=1` is configured. It uses the existing `Production` environment,
+  `INTELLIGENCE_INGEST_URL` and the protected `INTELLIGENCE_INGEST_TOKEN`.
+- Vercel keeps `INTELLIGENCE_ENABLED`, `INTELLIGENCE_MODEL_ENABLED` and scoped tokens server-side.
+  With the model enabled, the existing Anthropic credential makes at most one bounded request per UTC day.
+  The model sees public evidence only, gets no tools, and must cite evidence IDs from the input. Failures
+  are recorded as `evidence_only`. Daily batches and department reports are retained for 90 days.
+- Apply `supabase/migrations/20261205054926_8mynd_intelligence.sql` after the workspace schema.
+  Provision permitted workspace/profile pairs in `intelligence_profiles`. Workspace owners and admins can read
+  their enabled reports. Other current members need an explicit `intelligence_profile_members` assignment.
+  A revoked workspace membership removes that assignment. Provision only intended workspace profiles.
+- Signed-in members read `/api/workspaces/<workspace-id>/intelligence?profile=product&format=html`.
+  The `growth` and `research` profiles use the same endpoint. The JSON response is the default.
+  Same Brain recognizes `8mynd intelligence product`, `growth` or `research` for members of the
+  specifically configured `INTELLIGENCE_FOUNDER_WORKSPACE`.
+- The existing Daily AI Journal can pull `/api/intelligence/handoff/journal` through an approved connector that
+  adds its own bearer token from secure storage. Use returned items as leads for independent research, and retain
+  existing editorial approval and publishing controls. If the endpoint is unavailable, continue the existing
+  editorial research workflow. Keep the current automation and its schedule.
+- Hachi reads `/api/intelligence/handoff/hachi` with a separate bearer token. Results carry
+  `approval_required: true` and `execution_allowed: false`. Review and delegation remain with the governed
+  runtime. The route has no posting, outreach, purchase, or execution operation.
+
+### Release acceptance
+
+Run the Python suite, live collectors, `node --import tsx --test tools/8mynd-intelligence/hosted.test.mts`,
+typecheck and repository CI. Verify the migration against staging. Confirm the authenticated workspace dashboard
+with two separate tenants, department grants and a revoked member. Confirm the ingest receipt and provider-returned
+model, then check the scoped Journal and Hachi handoffs with distinct credentials. Enable the scheduler after those
+checks and inspect the first scheduled receipt and its corresponding persisted report. Disable the scheduler and
+the server-side feature flag to stop collection and reads while retaining recorded evidence.
+
+## Local pilot quick start
 
 From the branch checkout:
 ```sh
