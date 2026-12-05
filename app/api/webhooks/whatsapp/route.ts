@@ -1210,6 +1210,17 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
         return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
       }
     }
+    // 5 Dec production: "What is in my Swiggy cart" was answered by general chat ("I can't see your cart"). Read-only.
+    if (!forwardedMessage && !preserveFriendFlow && /^\s*(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+)?(?:(?:can|could)\s+you\s+)?(?:what|show|view|check|see|read|open)\b[^\n]{0,60}\bcart\b/i.test(originalText)) {
+      const cartView: any = await import('@/lib/commerce/swiggy-cart-view').then((m: any) => typeof m?.trySwiggyCartView === 'function' ? m.trySwiggyCartView({telegramId: resolvedUser.telegramId, text: originalText}) : null)
+        .catch((err: any) => { console.error('SWIGGY_CART_VIEW_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+      if (cartView?.text) {
+        await saveConversation(resolvedUser.telegramId, 'user', text)
+        await saveConversation(resolvedUser.telegramId, 'assistant', cartView.text)
+        await sendWhatsAppMessage(from, cartView.text)
+        return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
+      }
+    }
     if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /^(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+|pls\s+)?(?:(?:can|could|will)\s+you\s+)?(?:please\s+)?(?:order|buy|get|add|find|i\s|i')/i.test(originalText) && !/\b(?:swiggy|instamart|dineout|scenes|zomato|zepto|blinkit)\b/i.test(originalText)) {
       const chooser: any = await import('@/lib/commerce/provider-choice').catch(() => null)
       const ready = typeof chooser?.defaultProviderReady === 'function' ? await chooser.defaultProviderReady(resolvedUser.telegramId) : false

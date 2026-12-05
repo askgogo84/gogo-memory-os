@@ -99,8 +99,9 @@ const money = (amount: number, currency: string) => currency === 'INR'
   : currency + ' ' + amount.toFixed(2)
 
 // "up to ₹6000 per night" → 6000. Only a rupee cap stated per night is honoured.
+// 5 Dec production: "under 6000 per night" (no rupee sign) was not read as a cap, so the reply ignored it.
 export function nightlyCapInr(text: string): number | null {
-  const match = text.match(/\b(?:up\s*to|under|below|within|max(?:imum)?(?:\s+of)?|less\s+than)\s*(?:₹|rs\.?|inr)\s*([\d,]{3,9})\s*(?:per|a|\/|each)\s*night\b/i)
+  const match = text.match(/\b(?:up\s*to|under|below|within|max(?:imum)?(?:\s+of)?|less\s+than)\s*(?:₹|rs\.?|inr)?\s*([\d,]{3,9})\s*(?:(?:rupees|rs\.?|inr)\s*)?(?:per|a|\/|each)\s*night\b/i)
   const value = match ? Number(match[1].replace(/,/g, '')) : NaN
   return Number.isFinite(value) && value > 0 ? value : null
 }

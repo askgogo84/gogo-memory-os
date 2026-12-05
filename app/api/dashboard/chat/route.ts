@@ -488,6 +488,15 @@ async function handleChatPost(req: NextRequest) {
         return NextResponse.json(foodPick)
       }
     }
+    // 5 Dec production: "What is in my Swiggy cart" was answered by general chat ("I can't see your cart"). Read-only.
+    if (/^\s*(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+)?(?:(?:can|could)\s+you\s+)?(?:what|show|view|check|see|read|open)\b[^\n]{0,60}\bcart\b/i.test(originalUserText)) {
+      const cartView: any = await import('@/lib/commerce/swiggy-cart-view').then((m: any) => typeof m?.trySwiggyCartView === 'function' ? m.trySwiggyCartView({telegramId: actor.legacyTelegramId, text: originalUserText}) : null)
+        .catch((err: any) => { console.error('SWIGGY_CART_VIEW_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+      if (cartView?.text) {
+        await saveConversation(user.telegram_id,text,cartView.text)
+        return NextResponse.json(cartView)
+      }
+    }
     if (/^(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+|pls\s+)?(?:(?:can|could|will)\s+you\s+)?(?:please\s+)?(?:order|buy|get|add|find|i\s|i')/i.test(originalUserText) && !/\b(?:swiggy|instamart|dineout|scenes|zomato|zepto|blinkit)\b/i.test(originalUserText)) {
       const chooser: any = await import('@/lib/commerce/provider-choice').catch(() => null)
       const ready = typeof chooser?.defaultProviderReady === 'function' ? await chooser.defaultProviderReady(actor.legacyTelegramId) : false
