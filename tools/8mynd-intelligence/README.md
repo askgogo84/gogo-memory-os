@@ -27,6 +27,7 @@ and supplies workspace reports and proposal-only handoffs. The local Python/SQLi
   The `growth` and `research` profiles use the same endpoint. The JSON response is the default.
   Same Brain recognizes `8mynd intelligence product`, `growth` or `research` for members of the
   specifically configured `INTELLIGENCE_FOUNDER_WORKSPACE`.
+  `8mynd intelligence hachi` shows a read-only Hachi proposal inbox within the Product profile's existing access scope.
 - The existing Daily AI Journal can pull `/api/intelligence/handoff/journal` through an approved connector that
   adds its own bearer token from secure storage. Use returned items as leads for independent research, and retain
   existing editorial approval and publishing controls. If the endpoint is unavailable, continue the existing

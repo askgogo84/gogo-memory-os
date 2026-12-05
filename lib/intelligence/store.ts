@@ -1,7 +1,7 @@
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { workspaceIntelligence } from '@/lib/workspaces/access'
 import { UUID_RE } from '@/lib/workspaces/rules'
-import type { Analysis, Batch, Profile } from './contracts'
+import { proposals, type Analysis, type Batch, type Profile } from './contracts'
 import { synthesize } from './research'
 
 function checked<T>({ data, error }: { data: T; error: { code?: string } | null }): T {
@@ -42,12 +42,19 @@ export function latestIntelligence() {
 }
 
 export async function sameBrainIntelligence(text: string, telegramId: number): Promise<string | null> {
-  const match = /^(?:show\s+)?8mynd intelligence(?:\s+(product|growth|research))?[?.!]*$/i.exec(text)
+  const match = /^(?:show\s+)?8mynd intelligence(?:\s+(product|growth|research|hachi))?[?.!]*$/i.exec(text)
   if (!match || process.env.INTELLIGENCE_ENABLED !== '1' || !Number.isSafeInteger(telegramId)) return null
   const workspace = process.env.INTELLIGENCE_FOUNDER_WORKSPACE
   if (!workspace || !UUID_RE.test(workspace)) return '8mynd Intelligence is unavailable here.'
-  const result = await workspaceIntelligence(workspace, String(telegramId), (match[1]?.toLowerCase() || 'product') as Profile)
+  const requested = match[1]?.toLowerCase() || 'product'
+  const result = await workspaceIntelligence(workspace, String(telegramId), requested === 'hachi' ? 'product' : requested as Profile)
   if (!result) return 'No 8mynd Intelligence report is available to this account.'
+  if (requested === 'hachi') {
+    const handoff = proposals(result.report.evidence, 'hachi').slice(0, 5)
+    return [`Hachi proposal inbox · ${result.day}`,
+      ...handoff.map(item => `• ${item.title}\n${item.source_url}\n${item.next_step}`),
+      handoff.length ? 'Proposals only. Any follow-up requires approval.' : 'No verified proposals are available for review.'].join('\n\n')
+  }
   const evidence = result.report.evidence.slice(0, 5).map(row => `• ${row.title} (${row.status.replaceAll('_', ' ')})\n${row.url}`)
   return [`8mynd Intelligence · ${result.profile} · ${result.day}`, ...evidence,
     'Evidence and research proposals for review. Approval is required for any follow-up action.'].join('\n\n')

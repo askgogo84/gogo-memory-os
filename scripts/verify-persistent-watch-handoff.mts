@@ -286,7 +286,9 @@ assert.equal(row.id,'watch-one');assert.equal(store.agent_watchers.length,2,'cor
 assert.match(row.condition_json.query,/blue dial.*below 90000 excluding card offers/)
 assert.equal(row.condition_json.originalRequest,request)
 assert.equal(row.last_state_json.pendingAlert,undefined,'old pending result is revoked')
-results=[];clock+=31*86400000
+// The corrected row is stamped with the real time, so the worker's clock must be later than today as well as a month
+// on: this fixture began failing on 4 Dec 2026, the day real time passed the old fixed jump.
+results=[];clock=Math.max(clock+31*86400000,Date.now()+86400000)
 await freshWorker().processDueAgentWatchers()
 assert.match(queries.at(-1)!,/blue dial.*below 90000 excluding card offers/,'month-later worker uses actual conversational correction')
 const correctedPack=await contextExports.buildContextPack({actor:{legacyTelegramId:101},text:'What is saved for my Christopher Ward C63 Sealander watch?',options:{includeSemantic:false}})
