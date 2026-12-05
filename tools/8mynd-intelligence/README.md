@@ -23,7 +23,7 @@ and supplies workspace reports and proposal-only handoffs. The local Python/SQLi
   Provision permitted workspace/profile pairs in `intelligence_profiles`. Workspace owners and admins can read
   their enabled reports. Other current members need an explicit `intelligence_profile_members` assignment.
   A revoked workspace membership removes that assignment. Provision only intended workspace profiles.
-- Signed-in members read `/api/workspaces/<workspace-id>/intelligence?profile=product&format=html`.
+- Signed-in members read `/api/intelligence/workspace/<workspace-id>?profile=product&format=html`.
   The `growth` and `research` profiles use the same endpoint. The JSON response is the default.
   Same Brain recognizes `8mynd intelligence product`, `growth` or `research` for members of the
   specifically configured `INTELLIGENCE_FOUNDER_WORKSPACE`.

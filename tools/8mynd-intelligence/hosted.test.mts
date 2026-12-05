@@ -61,6 +61,13 @@ test('bearer scopes reject missing, swapped, and query-string tokens', () => {
   assert.equal(tokenMatches(request, undefined), false)
 })
 
+test('workspace report route uses the authenticated session and exposes only reads', async () => {
+  const route = await readFile(new URL('../../app/api/intelligence/workspace/[id]/route.ts', import.meta.url), 'utf8')
+  assert.doesNotMatch(route, /export async function (POST|PUT|PATCH|DELETE)/)
+  assert.match(route, /requireAgentSession\(request\)[\s\S]*isAgentSession\(session\)[\s\S]*workspaceIntelligence\(id, String\(session\.telegramId\), profile\)/)
+  assert.match(route, /from '@\/lib\/workspaces\/access'/)
+})
+
 test('SQL finalization is atomic, profile-scoped, revocable and service-only', async () => {
   const db = new PGlite()
   const a = 'aaaaaaaa-0000-0000-0000-000000000000'

@@ -1,6 +1,7 @@
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { workspaceIntelligence } from '@/lib/workspaces/access'
 import { UUID_RE } from '@/lib/workspaces/rules'
-import { isProfile, type Analysis, type Batch, type Profile } from './contracts'
+import type { Analysis, Batch, Profile } from './contracts'
 import { synthesize } from './research'
 
 function checked<T>({ data, error }: { data: T; error: { code?: string } | null }): T {
@@ -38,12 +39,6 @@ export function latestIntelligence() {
     .gte('completed_at', new Date(Date.now() - 36 * 60 * 60 * 1000).toISOString())
     .order('day', { ascending: false }).limit(1).maybeSingle().then(result => checked(result) as
       { day: string; batch: Batch; status: string } | null)
-}
-
-export async function workspaceIntelligence(workspace: string, actor: string, profile: Profile) {
-  if (!UUID_RE.test(workspace) || !/^-?[1-9]\d{0,18}$/.test(actor) || !isProfile(profile)) return null
-  return checked(await supabaseAdmin.rpc('intelligence_read', { p_workspace: workspace, p_actor: actor, p_profile: profile })) as
-    { day: string; profile: Profile; report: Omit<Batch, 'version'> & { status: string; recommendations: Analysis['recommendations'] } } | null
 }
 
 export async function sameBrainIntelligence(text: string, telegramId: number): Promise<string | null> {

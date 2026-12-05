@@ -1,6 +1,6 @@
 import { isAgentSession, requireAgentSession } from '@/lib/agent/session'
 import { capabilityComparison, isProfile } from '@/lib/intelligence/contracts'
-import { workspaceIntelligence } from '@/lib/intelligence/store'
+import { workspaceIntelligence } from '@/lib/workspaces/access'
 
 export const dynamic = 'force-dynamic'
 

@@ -6,7 +6,7 @@ on:
       - '.github/workflows/8mynd-intelligence.yml'
       - 'lib/intelligence/**'
       - 'app/api/intelligence/**'
-      - 'app/api/workspaces/*/intelligence/**'
+      - 'lib/workspaces/access.ts'
       - 'supabase/migrations/*_8mynd_intelligence.sql'
   push:
     branches: [feat/8mynd-intelligence-engine]
@@ -15,7 +15,7 @@ on:
       - '.github/workflows/8mynd-intelligence.yml'
       - 'lib/intelligence/**'
       - 'app/api/intelligence/**'
-      - 'app/api/workspaces/*/intelligence/**'
+      - 'lib/workspaces/access.ts'
       - 'supabase/migrations/*_8mynd_intelligence.sql'
   schedule:
     - cron: '30 1 * * *'
@@ -76,6 +76,7 @@ jobs:
           cache: npm
       - run: npm ci --no-audit --no-fund
       - run: node --import tsx --test tools/8mynd-intelligence/hosted.test.mts
+      - run: node --import tsx scripts/verify-secondbrain-pilot.mts
   publish-batch:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && vars.INTELLIGENCE_BATCH_ENABLED == '1'
     runs-on: ubuntu-latest
