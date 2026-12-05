@@ -61,6 +61,7 @@ export function needlesForFacts(facts: string[]): string[] {
 }
 
 type TurnStore = { from: (table: string) => any }
+const STORED_MARK = '[a note that was saved, then removed at your request]'
 
 /**
  * 5 Dec production: the dashboard does not keep the forget receipt (it names the removed text), so nothing marked
@@ -78,7 +79,8 @@ export async function scrubStoredTurns(db: TurnStore, owner: number | string, fa
     let changed = 0
     for (const row of read.data) {
       const before = String(row?.content ?? '')
-      const after = before.replace(pattern, MARK)
+      // Says what happened, so a later reply does not conclude the note was never saved (5 Dec production).
+      const after = before.replace(pattern, STORED_MARK)
       if (after === before || row?.id == null) continue
       const write = await db.from('conversations').update({ content: after }).eq('id', row.id).eq('telegram_id', owner)
       if (write?.error) { console.error('FORGET_TURN_SCRUB_FAILED', write.error.message); continue }

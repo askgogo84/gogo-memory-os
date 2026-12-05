@@ -113,6 +113,22 @@ export class CommerceMcpClient {
     if (result.isError) throw new CommerceMcpError('provider_unavailable')
     // A transport success is not a verified cart. The executor must read get_cart next.
   }
+  // Only lib/commerce/swiggy-dineout-book.ts calls this, once, after the person saw the summary and replied BOOK TABLE.
+  // Free reservations only: no payment method, cart key or UPI field is ever sent, so a paid deal cannot be bought here.
+  async bookDineoutTable(args: {restaurantId: string; slotId: number; itemId: string; reservationTime: number; guestCount: number; latitude: number; longitude: number}) {
+    if (this.provider !== 'swiggy' || this.server !== 'dineout') throw new CommerceMcpError('tool_not_allowed')
+    if (!args.restaurantId || args.restaurantId.length > 512 || !args.itemId || args.itemId.length > 512 || !Number.isSafeInteger(args.slotId) || args.slotId < 0
+      || !Number.isSafeInteger(args.reservationTime) || args.reservationTime <= 0 || !Number.isSafeInteger(args.guestCount) || args.guestCount < 1 || args.guestCount > 20
+      || !Number.isFinite(args.latitude) || !Number.isFinite(args.longitude) || Math.abs(args.latitude) > 90 || Math.abs(args.longitude) > 180) throw new CommerceMcpError('invalid_response')
+    await this.initialize()
+    const result = await this.rpc('tools/call', {name: 'book_table', arguments: {restaurantId: args.restaurantId, slotId: args.slotId, itemId: args.itemId, reservationTime: args.reservationTime,
+      guestCount: args.guestCount, latitude: args.latitude, longitude: args.longitude}})
+    const structured = result?.structuredContent && typeof result.structuredContent === 'object' ? result.structuredContent : null
+    const data = structured?.data && typeof structured.data === 'object' ? structured.data : structured
+    // Field names only, never values: the first live booking shows what Swiggy actually returns.
+    console.warn('DINEOUT_BOOK_RESULT:', JSON.stringify({isError: result?.isError === true, success: structured?.success, keys: data ? Object.keys(data).sort().slice(0, 20) : null}))
+    return {refused: result?.isError === true || structured?.success === false, data: data as Record<string, unknown> | null}
+  }
   // Only lib/commerce/swiggy-food-cart.ts calls this, after the person picked an item from a list it offered.
   // update_food_cart sets the whole food cart (Swiggy docs: absolute state, safe to repeat with the same arguments);
   // the caller supplies any items it is keeping and must read get_food_cart afterwards. No order tool is reachable.

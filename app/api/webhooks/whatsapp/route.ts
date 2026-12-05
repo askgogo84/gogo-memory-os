@@ -1210,6 +1210,18 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
         return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
       }
     }
+    // 5 Dec (owner: full booking). A time or BOOK TABLE binds only while Gogo's last message was the table times or
+    // the booking summary; otherwise the module returns nothing and the message carries on as usual.
+    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /^\s*(?:(?:book|reserve)\s+(?:(?:it|the table|a table)\s+)?(?:(?:for|at)\s+)?)?\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)\s*[.!]*\s*$|^\s*book\s+(?:the\s+)?table\s*[.!]*\s*$/i.test(originalText)) {
+      const tableReply: any = await import('@/lib/commerce/swiggy-dineout-book').then((m: any) => typeof m?.tryTableBookingReply === 'function' ? m.tryTableBookingReply({telegramId: resolvedUser.telegramId, text: originalText, surface: 'whatsapp'}) : null)
+        .catch((err: any) => { console.error('SWIGGY_TABLE_BOOK_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+      if (tableReply?.text) {
+        await saveConversation(resolvedUser.telegramId, 'user', text)
+        await saveConversation(resolvedUser.telegramId, 'assistant', tableReply.text)
+        await sendWhatsAppMessage(from, tableReply.text)
+        return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
+      }
+    }
     // 5 Dec production: "What is in my Swiggy cart" was answered by general chat ("I can't see your cart"). Read-only.
     if (!forwardedMessage && !preserveFriendFlow && /^\s*(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+)?(?:(?:can|could)\s+you\s+)?(?:what|show|view|check|see|read|open)\b[^\n]{0,60}\bcart\b/i.test(originalText)) {
       const cartView: any = await import('@/lib/commerce/swiggy-cart-view').then((m: any) => typeof m?.trySwiggyCartView === 'function' ? m.trySwiggyCartView({telegramId: resolvedUser.telegramId, text: originalText}) : null)

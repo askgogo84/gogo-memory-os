@@ -112,7 +112,9 @@ export async function locateSwiggyArea(area: string, lookups: string[], search: 
   return {point, places, parts: areas.length}
 }
 
-export async function trySwiggyDineoutChat(input: {telegramId: string | number; text: string}, deps: {
+export async function trySwiggyDineoutChat(input: {telegramId: string | number; text: string; surface?: string}, deps: {
+  /** Test seam for keeping the day's free times; the real one writes an agent_runs row. */
+  saveOffer?: (owner: string, offer: import('./swiggy-dineout-book').TableOffer, surface: string) => Promise<string | null>
   enabled?: () => boolean
   connection?: (owner: string) => Promise<{accessToken: string} | null>
   places?: typeof searchPlaces
@@ -168,8 +170,21 @@ export async function trySwiggyDineoutChat(input: {telegramId: string | number; 
         : asked === true ? 'Your time is open. Times around it:'
         : asked === false ? 'That exact time is not listed. Closest times:'
         : 'Open times:'
+      // 5 Dec (owner: full booking from chat). When the person asked to book, gave the party size, and free
+      // reservations exist, the day's free times are kept so a reply like "8 pm" leads to a summary and BOOK TABLE.
+      let bookNote = ''
+      if (/\b(?:book|reserve)\b/i.test(input.text) && want.guests && times.length) {
+        try {
+          const booking = await import('./swiggy-dineout-book')
+          const free = booking.bookableSlots(slots)
+          const example = shown.find(slot => slot.free && slot.freeDeal)?.displayTime
+          if (free.length && example && await (deps.saveOffer ?? booking.saveTableOffer)(owner, {stage: 'times', offeredAt: new Date().toISOString(), restaurant: {id: restaurant.id, name: restaurant.name}, date: ask.date, guests: want.guests, latitude: point.lat, longitude: point.lng, slots: free}, input.surface || 'chat')) {
+            bookNote = '\n\n' + booking.TABLE_TIME_NOTE + ' ' + example
+          }
+        } catch { /* the times are still shown; booking stays in the Swiggy app */ }
+      }
       return result(withSwiggyAttribution(
-        head + '\n' + lead + (times.length ? '\n' + times.join('\n') : '') + (span && times.length ? '\n\nAll day: ' + span : '') + '\n\nNothing is booked yet. Pick a time and reserve in Swiggy:\n' + dineoutUrl,
+        head + '\n' + lead + (times.length ? '\n' + times.join('\n') : '') + (span && times.length ? '\n\nAll day: ' + span : '') + '\n\nNothing is booked yet.' + bookNote + (bookNote ? '\nOr reserve in Swiggy:\n' : ' Pick a time and reserve in Swiggy:\n') + dineoutUrl,
         'dineout',
       ))
     }
