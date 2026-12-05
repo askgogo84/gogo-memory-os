@@ -7,6 +7,9 @@ for (const text of ['order chicken biryani', 'Order a masala dosa from MTR', 'ge
 for (const text of ['order milk and eggs', 'buy 2 litres of milk', 'add bread to my cart', 'get me some onions and tomatoes', 'I need atta', 'order maggi packets', 'add paneer to my cart'])
   assert.equal(classifyCommerceAsk(text), 'grocery', text)
 // Left for the features that own them.
+// 5 Dec production: mail, file and search asks with "from <name>" are never food orders.
+for (const text of ['Find the latest email from Vercel and summarise it', 'get me the invoice from Amazon', 'find messages from Nithin', 'I want the document from Divya', 'get the file from Drive', 'find jobs from LinkedIn', 'get me something from the shop', 'find the address from my notes'])
+  assert.equal(classifyCommerceAsk(text), null, text)
 for (const text of ['remind me to order pizza at 8', 'book a table for dinner', 'how much is a pizza', 'compare biryani prices', 'order biryani on Swiggy', 'find Italian restaurants in Indiranagar on Swiggy Dineout',
   'get me a cab', 'add milk to my shopping list', 'what should I eat for dinner?', 'track my order', 'order status', 'cancel my order', 'find flights to Goa', 'buy a laptop', 'order', 'I need help', 'get milk prices on Zepto',
   'recipe for butter chicken', 'add a meeting tomorrow', 'order medicines', 'I want to book a hotel'])

@@ -19,7 +19,7 @@ const FOOD_WORDS = /\b(?:biryanis?|pizzas?|burgers?|dosas?|idlis?|vadas?|pooris?
 // Things bought as groceries, never as a restaurant meal.
 const GROCERY_WORDS = /\b(?:milk|curd|yogh?urt|butter|ghee|paneer|cheese|eggs?|bread|buns?|atta|flour|maida|rice|dal|pulses|sugar|salt|oil|onions?|tomato(?:es)?|potato(?:es)?|ginger|garlic|chill(?:i|ies)|coriander|vegetables?|veggies|fruits?|bananas?|apples?|oranges?|lemons?|mangoes|mango|grapes|spinach|carrots?|cucumbers?|biscuits?|chips|namkeen|maggi|noodle\s+packets?|oats|cornflakes|cereal|coffee\s+powder|tea\s+powder|tea\s+bags?|masala|spices?|ketchup|sauce|jam|honey|water\s+bottles?|soft\s+drinks?|coke|pepsi|soda|detergent|soap|shampoo|toothpaste|toothbrush|tissues?|toilet\s+paper|diapers?|sanitary\s+pads?|batter(?:y|ies)|dishwash|floor\s+cleaner|grocer(?:y|ies))\b/i
 // Other features own these: reminders, lists, bookings, travel, research, other providers and anything already named.
-const NOT_AN_ORDER = /\b(?:remind|reminder|list|note|remember|calendar|meeting|flight|hotel|cab|ride|taxi|train|bus|ticket|book(?:ing)?|table|track|status|refund|cancel|compare|vs\.?|versus|cheap(?:er|est)?|prices?|cost|how\s+much|recipe|calories|nutrition|zomato|zepto|blinkit|bigbasket|amazon|flipkart|swiggy|instamart|dineout|scenes|medicines?|pharmacy)\b/i
+const NOT_AN_ORDER = /\b(?:e-?mails?|mails?|inbox|gmail|messages?|whatsapp|files?|documents?|docs?|photos?|pdf|invoice|receipt|news|article|summar(?:y|ise|ize)|latest|search|google|website|link|contacts?|phone\s+number|address|jobs?|remind|reminder|list|note|remember|calendar|meetings?|flights?|hotels?|rooms?|stays?|resorts?|cabs?|rides?|taxi|trains?|bus(?:es)?|tickets?|book(?:ing)?|table|track|status|refund|cancel|compare|vs\.?|versus|cheap(?:er|est)?|prices?|cost|how\s+much|recipe|calories|nutrition|zomato|zepto|blinkit|bigbasket|amazon|flipkart|swiggy|instamart|dineout|scenes|medicines?|pharmacy)\b/i
 
 /** Pure. What kind of order this is when no provider is named; null when it is not clearly one. */
 export function classifyCommerceAsk(text: string): CommerceKind | null {
@@ -29,7 +29,11 @@ export function classifyCommerceAsk(text: string): CommerceKind | null {
   const grocery = GROCERY_WORDS.test(value), food = FOOD_WORDS.test(value)
   // "add ... to my cart" with a grocery item, or an ordering verb with only grocery words, is a grocery order.
   if (grocery && !fromRestaurant && GROCERY_VERB.test(value) && (!food || /\b(?:cart|basket|packets?|litres?|liters?|kg|grams?|ml|dozen)\b/i.test(value))) return 'grocery'
-  if (FOOD_VERB.test(value) && (food || fromRestaurant) && !/^.*\b(?:add)\b/i.test(value.slice(0, 12))) return 'food'
+  // 5 Dec production: "Find the latest email from Vercel and summarise it" was taken as a food order, because any
+  // "<verb> ... from <name>" counted. A dish word is now required, except for the one unambiguous shape
+  // "order <something> from <restaurant>"; "find/get ... from <sender>" belongs to mail, files and search.
+  const ORDER_ONLY = new RegExp(LEAD + String.raw`(?:order|i\s+want\s+to\s+order|i(?:'d| would)\s+like\s+to\s+order)\s+`, 'i')
+  if (!/^.*\b(?:add)\b/i.test(value.slice(0, 12)) && ((FOOD_VERB.test(value) && food) || (ORDER_ONLY.test(value) && fromRestaurant))) return 'food'
   return null
 }
 

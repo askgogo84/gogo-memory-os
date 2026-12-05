@@ -13,7 +13,7 @@ import { classifyDiagnosticAsk, diagnosticRewriteCore, type DiagnosticCheck } fr
 import { isConnectMailAsk } from '../email/connect-phrases'
 import { tripAsk } from '@/lib/agent/trip-plan'
 import { personAsk } from '@/lib/agent/people'
-import { redactForgottenTurns } from './forgotten-turns'
+import { forgottenNeedles, redactForgottenTurns, scrubForgotten } from './forgotten-turns'
 import { ORDER_LIST_RE } from './order-tracking'
 import { PAYMENT_GATE } from './payment-confirmation'
 import Anthropic from '@anthropic-ai/sdk'
@@ -296,6 +296,11 @@ export async function loadBrainContext(p: { telegramId: number; text: string; na
     const f = w.condition_json?.adHocFlight || {}
     return f.flightNo ? `${f.flightNo}${f.from && f.to ? ` (${f.from} → ${f.to})` : ''}${w.active ? '' : ' [tracking ended]'}` : ''
   }).filter(Boolean))]
+  // 5 Dec production: the rolling summary and other context can still carry a fact the turns no longer do.
+  try {
+    const gone = forgottenNeedles((convo as any[]).filter(r => r.role === 'user' || r.role === 'assistant').map(r => ({ role: r.role, content: String(r.content ?? '') })))
+    if (gone.length) for (const key of Object.keys(sections)) sections[key] = scrubForgotten(sections[key], gone)
+  } catch { /* scrubbing never blocks a reply */ }
   return { turns, trackedFlights, sections, name: p.name, timezone }
 }
 

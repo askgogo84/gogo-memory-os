@@ -1,6 +1,6 @@
 // A forgotten fact must not survive in the conversation the brain rereads.
 import assert from 'node:assert/strict'
-import { redactForgottenTurns } from '../lib/agent/forgotten-turns'
+import { forgottenNeedles, redactForgottenTurns, scrubForgotten } from '../lib/agent/forgotten-turns'
 
 const u = (content: string) => ({ role: 'user' as const, content }), a = (content: string) => ({ role: 'assistant' as const, content })
 // The 3 Dec production sequence.
@@ -35,4 +35,11 @@ assert.ok(cleared.slice(0, 3).every(turn => turn.content === '[removed at your r
 assert.equal(cleared[4].content, 'Remember Nithin likes filter coffee')
 // The dated-preference placeholder is a label, not a fact.
 assert.equal(redactForgottenTurns([u('All dated versions of this preference'), a('🧠 *Forgotten*\n\n• All dated versions of this preference')])[0].content, 'All dated versions of this preference')
+// 5 Dec production: the brain flattens turns to one line first; the facts must still be found.
+const flat = redactForgottenTurns([u('Remember that my Pine Heron QA marker is 3T77C'), a('Your Pine Heron QA marker is *3T77C*.'), u('Forget my Pine Heron QA marker'), a('🧠 *Forgotten* • my Pine Heron QA marker is 3T77C • and 2 more')])
+assert.ok(flat.every(turn => !turn.content.includes('3T77C')))
+const gone = forgottenNeedles([a('🧠 *Forgotten*\n\n• my Pine Heron QA marker is 3T77C')])
+assert.deepEqual(gone, ['my Pine Heron QA marker is 3T77C', '3T77C'])
+assert.deepEqual(scrubForgotten(['Earlier: saved a QA marker 3T77C for Pine Heron', 'Unrelated line'], gone), ['Earlier: saved a QA marker [removed at your request] for Pine Heron', 'Unrelated line'])
+assert.deepEqual(scrubForgotten(['x'], []), ['x'])
 console.log('Forgotten-turn fixtures passed')
