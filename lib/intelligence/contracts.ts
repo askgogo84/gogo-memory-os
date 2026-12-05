@@ -18,6 +18,10 @@ export type Evidence = {
 export type Batch = { version: 1; evidence: Evidence[]; health: Record<string, 'ok' | 'partial' | 'unavailable'> }
 export type Analysis = { model: string; recommendations: { evidence_ids: string[]; implication: string; next_step: string; unknown: string }[] }
 
+export function researchEvidence(evidence: Evidence[]) {
+  return categories.flatMap(category => evidence.filter(item => item.category === category && item.status === 'primary_source').slice(0, 4))
+}
+
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('invalid intelligence object')
   return value as Record<string, unknown>

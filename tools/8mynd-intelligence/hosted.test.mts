@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { PGlite } from '@electric-sql/pglite'
-import { capabilityComparison, parseAnalysis, parseBatch, proposals, tokenMatches } from '../../lib/intelligence/contracts'
+import { capabilityComparison, parseAnalysis, parseBatch, proposals, researchEvidence, tokenMatches } from '../../lib/intelligence/contracts'
 
 const ids = ['a'.repeat(64), 'b'.repeat(64), 'c'.repeat(64)]
 const evidence = [
@@ -26,6 +26,17 @@ test('analysis requires resolvable citations and explicit unknowns', () => {
   assert.deepEqual(parseAnalysis(JSON.stringify(analysis), batch.evidence, 'fixture'), analysis)
   assert.throws(() => parseAnalysis(JSON.stringify({ recommendations: [rec(['invented'])] }), batch.evidence, 'fixture'))
   assert.throws(() => parseAnalysis(JSON.stringify({ recommendations: [{ ...rec([ids[0]]), unknown: '' }] }), batch.evidence, 'fixture'))
+})
+
+test('large funding feeds leave room for sales and product evidence', () => {
+  const funding = Array.from({ length: 35 }, (_, index) => ({
+    ...batch.evidence[1], category: 'fundraising' as const, id: index.toString(16).padStart(64, '0'),
+  }))
+  const selected = researchEvidence([...funding, ...batch.evidence])
+  assert.equal(selected.filter(row => row.category === 'fundraising').length, 4)
+  assert.ok(selected.some(row => row.category === 'sales'))
+  assert.ok(selected.some(row => row.category === 'competitor'))
+  assert.ok(selected.every(row => row.status === 'primary_source'))
 })
 
 test('handoffs are primary-source proposals and comparisons retain unknowns', () => {
