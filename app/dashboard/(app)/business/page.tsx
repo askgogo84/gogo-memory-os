@@ -1,3 +1,5 @@
+import Link from 'next/link'
+import { workspaceCrmEnabled } from '@/lib/workspace-crm/store'
 import { getSession } from '@/lib/dashboard/session'
 import { getWorkspaceDetail, listMyInvites, listMyWorkspaces, UUID_RE, WorkspaceError, type MyInvite, type MyWorkspace, type WorkspaceDetail } from '@/lib/workspaces/access'
 import { BusinessWorkspace, CreateWorkspaceForm, InviteBanner } from './business-client'
@@ -46,6 +48,8 @@ export default async function BusinessPage({ searchParams }: { searchParams?: Pr
           <CreateWorkspaceForm />
         </section>
       </>}
+      {loaded.state === 'ok' && loaded.detail && workspaceCrmEnabled(loaded.detail.id) &&
+        <Link className="mb-3 inline-block text-[#77d2c4] underline" href={'/dashboard/business/' + loaded.detail.id + '/crm'}>Open sample CRM</Link>}
       {loaded.state === 'ok' && loaded.detail && <BusinessWorkspace workspaces={loaded.workspaces} detail={loaded.detail} />}
     </div>
   )
