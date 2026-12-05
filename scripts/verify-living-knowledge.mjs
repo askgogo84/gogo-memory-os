@@ -1,0 +1,35 @@
+import assert from 'node:assert/strict';
+import { compileKnowledge, searchKnowledge } from '../lib/living-knowledge/compiler.mjs';
+function checks(assert){
+ const now=1000,scope="org-a",principal="member-a";
+ const src={scope,id:"s1",revision:"r1",state:"active",readers:[principal],text:"Escalation: Team A",observedAt:100,expiresAt:null};
+ const c={scope,sourceId:"s1",revision:"r1",key:"escalation",start:12,end:18,quote:"Team A"};
+ const run=(sources=[src],candidates=[c],p=principal)=>compileKnowledge({scope,principal:p,now,sources,candidates});
+ let n=0;const check=(condition,name)=>{assert(condition,name);n++};
+ check(run().pages[0].variants[0].value==="Team A","extract exact evidence");
+ check(run().pages[0].variants[0].evidence[0].revision==="r1","source revision");
+ check(run([src],[c,c]).pages[0].variants[0].evidence.length===1,"dedupe");
+ check(!run([src],[{...c,quote:"Team B"}]).pages.length,"reject hallucination");
+ check(!run([src],[{...c,end:999}]).pages.length,"reject invalid offset");
+ check(!run([src],[{...c,start:-1}]).pages.length,"negative offset");
+ check(!run([src],[{...c,scope:"org-b"}]).pages.length,"foreign claim");
+ check(!run([{...src,scope:"org-b"}]).pages.length,"foreign source");
+ check(!run([src],[c],"member-b").pages.length,"ACL");
+ check(!run([{...src,readers:[]}]).pages.length,"revocation");
+ check(!run([{...src,state:"deleted"}]).pages.length,"deletion");
+ check(!run([{...src,revision:"r2"}]).pages.length,"supersession");
+ check(!run([{...src,expiresAt:now}]).pages.length,"expiry");
+ check(!run([{...src,expiresAt:undefined}]).pages.length,"missing expiry policy");
+ check(!run([{...src,observedAt:now+1}]).pages.length,"future evidence");
+ check(!run([{...src,state:"pending"}]).pages.length,"pending source");
+ check(!run([]).pages.length,"missing source");
+ let threw=false;try{run([src,src])}catch{threw=true}check(threw,"duplicate latest snapshots fail closed");
+ const s2={...src,id:"s2",text:"Escalation: Team B"};const c2={...c,sourceId:"s2",quote:"Team B"};
+ check(run([src,s2],[c,c2]).pages[0].status==="review_required","conflicting evidence");
+ check(run([src,{...s2,readers:["other"]}],[c,c2]).pages[0].status==="evidence_only","hidden evidence cannot affect visible status");
+ check(searchKnowledge(run(),"escalation").length===1,"search");
+ check(searchKnowledge(run(),"payroll").length===0,"no invented result");
+ check(searchKnowledge(run([src,s2],[c,c2]),"team").length===1,"return full conflict");
+ return n;
+}
+console.log('living knowledge: '+checks(assert.ok)+' cases passed');
