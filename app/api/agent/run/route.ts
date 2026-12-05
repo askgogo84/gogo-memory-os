@@ -49,6 +49,11 @@ export async function POST(request: Request) {
 
   try {
     const actor = await resolveAgentActor(session)
+    if (/^(?:show\s+)?8mynd intelligence\b/i.test(text)) {
+      const { sameBrainIntelligence } = await import('@/lib/intelligence/store')
+      const intelligence = await sameBrainIntelligence(text, actor.legacyTelegramId)
+      if (intelligence) return NextResponse.json({ text: intelligence, handledBy: 'same-brain', status: 'completed' })
+    }
     // Core v1 objective-first account creation must use the same deterministic
     // account flow on the Agent API surface as it does on WhatsApp. Never let a
     // generic planner claim completion without the secure browser/provider evidence.

@@ -54,14 +54,16 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def request(url, *, data=None, token=None, accept='application/json'):
+def request(url, *, data=None, token=None, accept='application/json', retry_analysis=False):
     headers = {'User-Agent': '8mynd-intelligence/1', 'Accept': accept}
     if data is not None:
         headers['Content-Type'] = 'application/json'
         data = json.dumps(data).encode()
     if token:
         headers['Authorization'] = f'Bearer {token}'
-    with urllib.request.build_opener(NoRedirect()).open(urllib.request.Request(url, data, headers), timeout=15) as response:
+    if retry_analysis:
+        headers['X-Intelligence-Retry-Analysis'] = '1'
+    with urllib.request.build_opener(NoRedirect()).open(urllib.request.Request(url, data, headers), timeout=45 if token else 15) as response:
         body = response.read(2_000_001)
         if len(body) > 2_000_000:
             raise ValueError('response exceeds limit')
@@ -165,7 +167,10 @@ def collect():
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--publish', action='store_true', help='Send the batch to the configured deployment')
+    parser.add_argument('--retry-analysis', action='store_true', help='Retry analysis of today’s stored evidence once')
     args = parser.parse_args()
+    if args.retry_analysis and not args.publish:
+        parser.error('--retry-analysis requires --publish')
     if args.publish:
         target = engine.safe_url(os.environ['INTELLIGENCE_INGEST_URL'])
         if urllib.parse.urlsplit(target).path != '/api/intelligence/ingest':
@@ -180,8 +185,10 @@ def main():
     if not batch['evidence'] or all(status == 'unavailable' for status in batch['health'].values()):
         return 2
     if args.publish:
-        receipt = json.loads(request(target, data=batch, token=token))
+        receipt = json.loads(request(target, data=batch, token=token, retry_analysis=args.retry_analysis))
         print(json.dumps({key: receipt[key] for key in ('day', 'status', 'records')}))
+        if args.retry_analysis and receipt['status'] != 'ready':
+            return 2
     return 0
 
 
