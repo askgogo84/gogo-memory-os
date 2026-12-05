@@ -21,6 +21,8 @@ ROOT = Path(__file__).resolve().parent
 FEED_BASE = "https://raw.githubusercontent.com/zarazhangrui/follow-builders/main/"
 FEEDS = {"x": "feed-x.json", "podcasts": "feed-podcasts.json", "blogs": "feed-blogs.json"}
 MAX_BYTES = 16 * 1024 * 1024
+GITHUB_REPOS = ("OpenGigantic/hachi", "deeplethe/utopia", "NVIDIA/auto-ontology", "langchain-ai/design-agent")
+GITHUB_API = "https://api.github.com/repos/"
 PRODUCTS = {
     "AskGogo": ["personal assistant", "personal agent", "whatsapp", "persistent memory", "proactive", "browser agent", "dots", "duet", "muse", "instinct", "wajo"],
     "SecondBrain": ["enterprise", "governance", "agent orchestration", "multi-agent", "agent collaboration", "slack", "permission", "ontology", "workflow", "mcp", "audit"],
@@ -93,7 +95,7 @@ def safe_url(value):
         raise ValueError("oversized URL")
     return value
 
-def fetch_json(url):
+def fetch_json(url, allow_list=False):
     # Fetch only caller-selected hardcoded public upstream URLs. No redirects.
     class NoRedirect(urllib.request.HTTPRedirectHandler):
         def redirect_request(self, *args, **kwargs):
@@ -104,8 +106,8 @@ def fetch_json(url):
         if len(body) > MAX_BYTES:
             raise ValueError("feed exceeds size limit")
         data = json.loads(body)
-        if not isinstance(data, dict):
-            raise ValueError("expected JSON object")
+        if not isinstance(data, list if allow_list else dict):
+            raise ValueError("unexpected JSON shape")
         return data
 
 def hits(text, words):
@@ -161,14 +163,34 @@ def normalize(kind, feed):
     return output, {"generated_at": feed_at, "items": len(output), "rejected": rejected,
                     "stale": stale, "upstream_errors": bool(errors)}
 
-def ingest(path, fetcher=fetch_json):
+def ingest(path, fetcher=fetch_json, include_releases=False):
     started = now()
     with db(path) as conn:
         run_id = conn.execute("INSERT INTO runs(started_at,status) VALUES(?,?)", (started, "running")).lastrowid
     health = {}
-    for kind, filename in FEEDS.items():
+    jobs = {kind: (lambda k=kind, f=filename: normalize(k, fetcher(FEED_BASE + f))) for kind, filename in FEEDS.items()}
+    if include_releases:
+        for repo in GITHUB_REPOS:
+            def release_job(name=repo):
+                raw = fetcher(GITHUB_API + name + "/releases?per_page=10", allow_list=True)
+                rows, rejected = [], 0
+                for item in raw:
+                    try:
+                        if item.get("draft"):
+                            continue
+                        rows.append(record("github-release", name, {
+                            "title": name + " " + (item.get("name") or item.get("tag_name") or "release"),
+                            "url": item.get("html_url"),
+                            "publishedAt": item.get("published_at"),
+                            "content": item.get("body") or "",
+                        }, started))
+                    except (ValueError, TypeError, AttributeError):
+                        rejected += 1
+                return rows, {"generated_at": started, "items": len(rows), "rejected": rejected, "stale": False}
+            jobs["github:" + repo] = release_job
+    for kind, job in jobs.items():
         try:
-            rows, meta = normalize(kind, fetcher(FEED_BASE + filename))
+            rows, meta = job()
             with db(path) as conn:
                 for key, source, author, title, url, published, excerpt, fp, assessment in rows:
                     a = json.dumps(assessment, ensure_ascii=False, sort_keys=True)
@@ -183,7 +205,7 @@ def ingest(path, fetcher=fetch_json):
             health[kind] = {"error": type(exc).__name__}
     bad = sum(bool(v.get("error")) for v in health.values())
     degraded = any(v.get("stale") or v.get("upstream_errors") or v.get("rejected") for v in health.values())
-    status = "failed" if bad == len(FEEDS) else "partial" if bad or degraded else "ok"
+    status = "failed" if bad == len(jobs) else "partial" if bad or degraded else "ok"
     with db(path) as conn:
         conn.execute("UPDATE runs SET completed_at=?,status=?,health=? WHERE id=?", (now(),status,json.dumps(health),run_id))
     return {"run_id":run_id,"status":status,"sources":health}
@@ -317,7 +339,8 @@ def main():
     p=argparse.ArgumentParser()
     p.add_argument("--db",default=os.environ.get("INTELLIGENCE_DB",str(ROOT/"data"/"intelligence.sqlite")))
     sub=p.add_subparsers(dest="command",required=True)
-    sub.add_parser("ingest")
+    i=sub.add_parser("ingest")
+    i.add_argument("--releases",action="store_true",help="Include public release monitoring for four curated GitHub repositories")
     for name in ("briefing","signals","handoffs"):
         c=sub.add_parser(name)
         c.add_argument("--product",choices=PRODUCTS)
@@ -331,9 +354,10 @@ def main():
     s.add_argument("--host",default="127.0.0.1")
     s.add_argument("--port",type=int,default=8765)
     s.add_argument("--schedule",action="store_true",help="Ingest on startup and every 24 hours; internal pilot only")
+    s.add_argument("--releases",action="store_true",help="Include public GitHub release monitoring")
     a=p.parse_args()
     if a.command=="ingest":
-        result=ingest(a.db)
+        result=ingest(a.db,include_releases=a.releases)
         print(json.dumps(result,indent=2))
         return 0 if result["status"]=="ok" else 2
     if a.command=="review":
@@ -347,7 +371,7 @@ def main():
             def loop():
                 while True:
                     try:
-                        print(json.dumps(ingest(a.db)),flush=True)
+                        print(json.dumps(ingest(a.db,include_releases=a.releases)),flush=True)
                     except Exception as exc:
                         print("ingest failed: "+type(exc).__name__,flush=True)
                     time.sleep(86400)
