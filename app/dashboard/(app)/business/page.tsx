@@ -49,6 +49,7 @@ export default async function BusinessPage({ searchParams }: { searchParams?: Pr
           <CreateWorkspaceForm />
         </section>
       </>}
+      {loaded.state === 'ok' && loaded.detail && process.env.GOGO_LIVING_KNOWLEDGE_ENABLED === '1' && (process.env.GOGO_LIVING_KNOWLEDGE_WORKSPACES || '').split(',').map(s=>s.trim()).includes(loaded.detail.id) && <a href={'/dashboard/business/'+encodeURIComponent(loaded.detail.id)+'/knowledge'} className="my-3 inline-block rounded-xl border px-4 py-3 font-medium">Living Knowledge · Search shared evidence</a>}
       {loaded.state === 'ok' && loaded.detail && <BusinessWorkspace workspaces={loaded.workspaces} detail={loaded.detail} hachi={hachi} />}
       {loaded.state==='ok'&&loaded.detail&&['owner','admin'].includes(loaded.detail.myRole)&&hachi&&<HachiSkillReview key={loaded.detail.id} workspaceId={loaded.detail.id}/>}
     </div>

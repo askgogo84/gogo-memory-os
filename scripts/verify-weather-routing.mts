@@ -34,11 +34,13 @@ for (const text of isWeather) {
   assert.equal(detectIntent(text).type, 'weather_live', `detectIntent must claim: ${text}`)
 }
 
+const previousNow = Date.now
 const previousFetch = globalThis.fetch
 const previousKey = process.env.WEATHERAPI_KEY
 const requests: URL[] = []
 let alert: object[] | undefined = [{headline: 'Test storm warning'}, {headline: 'Expired warning', expires: '2000-01-01T00:00:00Z'}]
 try {
+  Date.now = () => Date.parse('2026-12-03T04:30:00Z')
   process.env.WEATHERAPI_KEY = 'fixture'
   globalThis.fetch = async input => {
     const url = new URL(String(input))
@@ -88,6 +90,7 @@ try {
   alert = undefined
   assert.match(await buildDeterministicWeatherReply('Show weather alerts in Goa'), /did not return alert coverage/)
 } finally {
+  Date.now = previousNow
   globalThis.fetch = previousFetch
   if (previousKey === undefined) delete process.env.WEATHERAPI_KEY
   else process.env.WEATHERAPI_KEY = previousKey

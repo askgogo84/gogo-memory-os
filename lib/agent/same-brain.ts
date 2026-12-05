@@ -296,6 +296,11 @@ export async function dispatchThroughSameBrain(params: {
 }): Promise<SameBrainResult> {
   const text = String(params.text || '').trim().slice(0, 2000)
   if (!text) throw new Error('empty_agent_request')
+  if (!params.internalStep && /^search my living knowledge:\s*\S.{0,255}$/i.test(text)) {
+    const {personalKnowledgeQuery,readPersonalKnowledge}=await import('@/lib/living-knowledge/personal')
+    const query=personalKnowledgeQuery(text)
+    if(query)return {text:await readPersonalKnowledge(params.actor.legacyTelegramId,query),handledBy:'same-brain'}
+  }
 
   if (!params.internalStep && /^(?:show\s+)?8mynd intelligence\b/i.test(text)) {
     const { sameBrainIntelligence } = await import('@/lib/intelligence/store')
