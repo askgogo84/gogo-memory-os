@@ -25,11 +25,15 @@ jobs:
         run: |
           node scripts/verify-living-knowledge.mjs
           node scripts/verify-living-knowledge-workspace.mjs
+          node scripts/verify-living-knowledge-store.mjs
+          node scripts/verify-living-knowledge-meeting-import.mjs
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: npm
       - run: npm ci
       - run: node scripts/run-tests-parallel.mjs
-      - run: npm run typecheck
-      - run: npm run build
+      - if: always()
+        run: npm run typecheck
+      - if: always()
+        run: npm run build
