@@ -70,6 +70,7 @@ export function isMemoryControlCommand(text: string) {
   const lower = (text || '').toLowerCase().trim()
 
   return (
+    /^search my living knowledge:\s*\S.{0,255}$/i.test(text.trim()) ||
     lower === 'memory' ||
     lower === 'my memory' ||
     lower === 'memories' ||
@@ -429,6 +430,11 @@ async function forgetPersonalRows(telegramId: number, query?: string) {
 
 export async function buildMemoryControlReply(telegramId: number, text: string) {
   const lower = (text || '').toLowerCase().trim()
+  if (/^search my living knowledge:\s*\S.{0,255}$/i.test(text.trim())) {
+    const {personalKnowledgeQuery,readPersonalKnowledge}=await import('@/lib/living-knowledge/personal')
+    const query=personalKnowledgeQuery(text)
+    return query?readPersonalKnowledge(telegramId,query):'Provide a short search query.'
+  }
 
   if (isMemorySearchCommand(text)) {
     return buildMemorySearchReply(telegramId, text)
