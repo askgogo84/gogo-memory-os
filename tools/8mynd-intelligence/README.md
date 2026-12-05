@@ -3,7 +3,7 @@
 This is independent of Claude's AskGogo watcher implementation. No Next.js changes,
 production migrations, credentials, cron edits, outbound posting, or paid APIs.
 Python 3.12 standard library, SQLite persistent volume, read-only local HTTP API.
-Consumes only three public Follow Builders JSON endpoints; does not download remote
+Consumes three public Follow Builders JSON endpoints, with an opt-in curated GitHub release collector; does not download remote
 prompts, follow URLs in feed items, or execute upstream instructions.
 
 ## Quick start
@@ -13,6 +13,8 @@ From the branch checkout:
 cd tools/8mynd-intelligence
 python -m unittest -v
 python engine.py ingest
+# Optional: also monitor public releases of Hachi, Utopia, NVIDIA Auto Ontology and Design Agent
+python engine.py ingest --releases
 python engine.py briefing
 python engine.py signals --product SecondBrain --days 7
 python engine.py handoffs --product AskGogo
@@ -26,6 +28,9 @@ docker compose logs intelligence
 Keep the token in a secure local secret manager; do not commit it. Dashboard:
 http://localhost:8765 (Basic username intelligence, password is the token).
 The scheduler runs immediately and every 24 hours while the service is running.
+The optional release adapter can be enabled by adding --releases to the container command.
+It monitors published GitHub releases only, not all commits or feature announcements;
+GitHub unauthenticated rate limits and unavailable repositories are reported as partial source failures.
 The volume persists across container restarts. Local loopback only: do not expose
 this pilot to the public internet. TLS, tenant-scoped auth and an actual production
 database are prerequisites to any remote or multi-tenant rollout.
