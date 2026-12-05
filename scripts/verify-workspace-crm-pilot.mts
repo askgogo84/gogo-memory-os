@@ -55,7 +55,8 @@ test('workspace CRM synthetic lifecycle, policy, revision, audit and isolation',
     await accepted('opt_in')
     await accepted('propose_text')
     assert.deepEqual(await run('approve', agent), { error: 'forbidden' })
-    const pending = (await read())?.cases.find(row => row.id === sample)!
+    const pending = (await read())?.cases.find(row => row.id === sample)
+    assert.ok(pending)
     assert.equal(pending.reply_body, 'The fictional training exercise is at 10:00.')
     assert.equal(pending.requested_by_you, true)
     assert.ok(!('requested_by' in pending))
@@ -78,7 +79,8 @@ test('workspace CRM synthetic lifecycle, policy, revision, audit and isolation',
     await accepted('opt_in')
     await accepted('propose_text')
     await accepted('approve', admin)
-    const revision = (await read())?.cases.find(row => row.id === sample)!.revision
+    const revision = (await read())?.cases.find(row => row.id === sample)?.revision
+    assert.ok(revision)
     const results = await Promise.all([
       run('simulate_send', agent, sample, a, revision),
       run('simulate_send', agent, sample, a, revision),
