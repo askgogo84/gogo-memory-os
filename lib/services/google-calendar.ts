@@ -1,14 +1,26 @@
+import { googleOAuthOrigin, googleOAuthStateKey } from '@/lib/services/google-oauth-origin'
 import { createHmac, randomBytes, timingSafeEqual } from 'crypto'
 import { decryptGoogleToken } from '@/lib/security/google-token-crypto'
+import { currentGovernedForeground, currentGovernedRun } from '@/lib/agent/governed-run-context'
 
-const CALENDAR_CALLBACK_URL = 'https://app.askgogo.in/api/calendar/callback'
+async function governedRead(operation:import('@/lib/agent/governed-connector-shapes').GoogleOperation,url:string,init:RequestInit={},owner?:string|number){
+  if(process.env.GOGO_HACHI_ENFORCEMENT!=='1'&&!currentGovernedRun()&&!currentGovernedForeground()?.governanceRequired)return fetch(url,init)
+  return (await import('@/lib/agent/governed-google-read')).governedGoogleFetch(operation,url,init,owner)
+}
+
+export function fetchPrimaryCalendarEventResponse(accessToken:string,eventId:string){
+  return governedRead('google.calendar.read',
+    `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(eventId)}`,
+    {headers:{Authorization:`Bearer ${accessToken}`},cache:'no-store'})
+}
+
 const CALENDAR_STATE_TTL_MS = 10 * 60 * 1000
 const CALENDAR_CONNECT_TTL_MS = 15 * 60 * 1000
 
 type CalendarState = { tg:number; purpose:'calendar_oauth'|'calendar_connect'; exp:number; nonce:string }
 
 function calendarStateSecret() {
-  return process.env.CALENDAR_OAUTH_STATE_SECRET || process.env.GMAIL_OAUTH_STATE_SECRET || process.env.CRON_SECRET || ''
+  return googleOAuthStateKey(process.env.CALENDAR_OAUTH_STATE_SECRET || process.env.GMAIL_OAUTH_STATE_SECRET || process.env.CRON_SECRET || '')
 }
 function calendarSignature(encoded:string) {
   const secret=calendarStateSecret()
@@ -48,7 +60,7 @@ export function buildCalendarConnectUrl(telegramId:number):string|null {
   if(!Number.isSafeInteger(telegramId)||telegramId===0)return null
   const payload=`${Math.trunc(telegramId)}.${Math.floor((Date.now()+CALENDAR_CONNECT_TTL_MS)/1000).toString(36)}.${randomBytes(8).toString('base64url')}`
   const signature=shortConnectSignature(payload)
-  return signature?`https://app.askgogo.in/api/calendar/connect?token=c1.${payload}.${signature}`:null
+  return signature?`${googleOAuthOrigin()}/api/calendar/connect?token=c1.${payload}.${signature}`:null
 }
 export function verifyCalendarConnectToken(token:string):number|null {
   const value=String(token||'')
@@ -77,12 +89,18 @@ export function getAuthUrl(telegramId: number): string {
   // Do not issue a validly signed OAuth callback state for a rounded BIGINT owner.
   if(!Number.isSafeInteger(telegramId)||telegramId===0)throw new Error('calendar_oauth_owner_invalid')
   const state=encodeCalendarState({tg:telegramId,purpose:'calendar_oauth',exp:Date.now()+CALENDAR_STATE_TTL_MS,nonce:randomBytes(16).toString('base64url')})
-  if(!state)throw new Error('calendar_oauth_state_secret_missing')
+  const origin=googleOAuthOrigin()
+  if(!state||!origin)throw new Error('calendar_oauth_state_secret_missing')
+  // Exact Calendar writes verify the provider calendar ID before approval.
+  const scopes = [
+    'https://www.googleapis.com/auth/calendar.events',
+    'https://www.googleapis.com/auth/calendar.calendars.readonly',
+  ]
   const params = new URLSearchParams({
     client_id: process.env.GOOGLE_CLIENT_ID!,
-    redirect_uri: CALENDAR_CALLBACK_URL,
+    redirect_uri: origin + '/api/calendar/callback',
     response_type: 'code',
-    scope: 'https://www.googleapis.com/auth/calendar.events',
+    scope: scopes.join(' '),
     access_type: 'offline',
     // Let the person pick which Google account to connect (also how they switch accounts).
     prompt: 'select_account consent',
@@ -93,6 +111,8 @@ export function getAuthUrl(telegramId: number): string {
 
 export async function exchangeCode(code: string): Promise<{ access_token: string; refresh_token: string } | null> {
   try {
+    const origin = googleOAuthOrigin()
+    if (!origin) return null
     const response = await fetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -100,7 +120,7 @@ export async function exchangeCode(code: string): Promise<{ access_token: string
         code,
         client_id: process.env.GOOGLE_CLIENT_ID!,
         client_secret: process.env.GOOGLE_CLIENT_SECRET!,
-        redirect_uri: CALENDAR_CALLBACK_URL,
+        redirect_uri: origin + '/api/calendar/callback',
         grant_type: 'authorization_code',
       }),
       cache:'no-store',
@@ -119,7 +139,7 @@ export async function refreshAccessToken(refreshToken: string): Promise<string |
   try {
     const decryptedRefreshToken = decryptGoogleToken(refreshToken)
     if (!decryptedRefreshToken) return null
-    const response = await fetch('https://oauth2.googleapis.com/token', {
+    const response = await governedRead('google.calendar.refresh','https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
@@ -172,7 +192,7 @@ export async function createCalendarEvent(
   // Never claim success from the POST alone. Read the created resource back from
   // Google so a permission/scope/account inconsistency cannot masquerade as success.
   try {
-    const verify = await fetch(
+    const verify = await governedRead('google.calendar.read',
       `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(body.id)}`,
       { headers: { 'Authorization': `Bearer ${accessToken}` }, cache: 'no-store' }
     )
@@ -196,7 +216,7 @@ export async function createCalendarEvent(
  * Returns null when it cannot be read or the calendar was renamed to something that is not an email. */
 export async function fetchPrimaryCalendarAccount(accessToken: string): Promise<string | null> {
   try {
-    const response = await fetch('https://www.googleapis.com/calendar/v3/calendars/primary/events?maxResults=1&fields=summary', {
+    const response = await governedRead('google.calendar.read','https://www.googleapis.com/calendar/v3/calendars/primary/events?maxResults=1&fields=summary', {
       headers: { 'Authorization': `Bearer ${accessToken}` },
       cache: 'no-store',
     })
@@ -231,7 +251,7 @@ async function readPrimaryCalendarEventsPage(accessToken:string,timeMin:string,t
   })
   if(limit)params.set('maxResults',String(limit))
 
-  const response = await fetch(
+  const response = await governedRead('google.calendar.read',
     `https://www.googleapis.com/calendar/v3/calendars/primary/events?${params}`,
     {
       headers: { 'Authorization': `Bearer ${accessToken}` },
@@ -272,7 +292,7 @@ export async function listUpcomingEvents(accessToken: string, days = 7): Promise
     orderBy: 'startTime',
     maxResults: '50',
   })
-  const response = await fetch(
+  const response = await governedRead('google.calendar.read',
     `https://www.googleapis.com/calendar/v3/calendars/primary/events?${params}`,
     { headers: { Authorization: `Bearer ${accessToken}` }, cache:'no-store' }
   )
@@ -283,7 +303,8 @@ export async function listUpcomingEvents(accessToken: string, days = 7): Promise
 export async function updateCalendarEvent(
   accessToken: string,
   eventId: string,
-  patch: { summary?: string; startTime?: string; endTime?: string; location?: string; ifMatch?: string; timezone?: string }
+  patch: { summary?: string; startTime?: string; endTime?: string; location?: string; ifMatch?: string; timezone?: string },
+  approvedFetch?:typeof fetch
 ): Promise<{ ok: boolean; event?: any; error?: string; verification?: 'verified' | 'unknown' | 'rejected' }> {
   const body: any = {}
   if (patch.summary) body.summary = patch.summary
@@ -291,7 +312,7 @@ export async function updateCalendarEvent(
   if (patch.endTime) body.end = { dateTime: patch.endTime, timeZone: patch.timezone || 'Asia/Kolkata' }
   if (patch.location) body.location = patch.location
 
-  const response = await fetch(
+  const response = await (approvedFetch||fetch)(
     `https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(eventId)}`,
     {
       method: 'PATCH',
@@ -301,9 +322,9 @@ export async function updateCalendarEvent(
   )
   const data = await response.json().catch(() => ({}))
   if (!response.ok) return { ok: false, verification: [400,401,403,404,409,410,412,422,429].includes(response.status) ? 'rejected' : 'unknown', error: data?.error?.message || `HTTP ${response.status}` }
-  const readback = await fetch(`https://www.googleapis.com/calendar/v3/calendars/primary/events/${encodeURIComponent(eventId)}`, { headers: { Authorization: `Bearer ${accessToken}` }, cache: 'no-store' })
-  const actual = await readback.json().catch(() => null)
-  const matches = readback.ok && actual?.id === eventId && actual?.status !== 'cancelled'
+  const readback = await fetchPrimaryCalendarEventResponse(accessToken,eventId).catch(() => null)
+  const actual = readback?.ok ? await readback.json().catch(() => null) : null
+  const matches = readback?.ok && actual?.id === eventId && actual?.status !== 'cancelled'
     && (!patch.startTime || Date.parse(actual?.start?.dateTime) === Date.parse(patch.startTime))
     && (!patch.endTime || Date.parse(actual?.end?.dateTime) === Date.parse(patch.endTime))
     && (!patch.summary || actual?.summary === patch.summary)

@@ -183,7 +183,7 @@ async function computer(userId: string, url: string) {
   let managed:Awaited<ReturnType<typeof ensureManagedBrowser>>=null
   try {
     await ensureBrowserRuntime(sandbox,managedBrowserEnabled()?{'*.browserbase.com':[]}: {})
-    managed=await ensureManagedBrowser(sandbox,sandboxName(userId),url)
+    managed=await ensureManagedBrowser(sandbox,sandboxName(userId),url,false,userId)
   await sandbox.writeFiles([{ path: 'gogo-ticket-reader.js', content: Buffer.from(SCRIPT) }])
   await sandbox.updateNetworkPolicy({ allow: managed?.allow||allowedHosts(url) } as any)
   return {sandbox,releaseOwnerLock,managed}

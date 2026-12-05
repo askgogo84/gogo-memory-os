@@ -9,6 +9,8 @@ assert.deepEqual(resumePatch(now), { paused_at: null, next_check_at: now.toISOSt
 assert.equal(watcherState({ active: true, paused_at: null }), 'active'); assert.equal(watcherState({ active: true, paused_at: now.toISOString() }), 'paused'); assert.equal(watcherState({ active: false, paused_at: now.toISOString() }), 'stopped')
 assert.equal(parseWatcherAction({ action: 'pause' }), 'pause'); assert.equal(parseWatcherAction({ action: 'delete' }), null); assert.equal(parseWatcherAction(null), null)
 assert.equal(isMissingColumnError({ code: '42703' }), true); assert.equal(isMissingColumnError({ message: 'column agent_watchers.paused_at does not exist' }), true); assert.equal(isMissingColumnError({ code: '23505' }), false)
+assert.equal(isMissingColumnError({code:'PGRST204',message:"Could not find the 'paused_at' column of 'agent_watchers' in the schema cache"}),true)
+assert.equal(isMissingColumnError({code:'PGRST204',message:"Could not find the 'active' column of 'agent_watchers' in the schema cache"}),false)
 ok('pure: pause clears next_check_at (poller skips it), resume checks now; states; action parsing; migration detection')
 const route = readFileSync('app/api/agent/watchers/[id]/route.ts', 'utf8')
 assert.match(route, /export async function PATCH/); assert.match(route, /requireAgentMutationOrigin\(request\)[\s\S]*requireAgentSession\(request\)[\s\S]*\.eq\('telegram_id', session\.telegramId\)\.eq\('active', true\)/)

@@ -460,6 +460,7 @@ npx tsx scripts/verify-friend-reminder-task-nov8.mts
 npx tsx scripts/verify-brand-assets-nov8.mts
 npx tsx scripts/verify-spaces-schema-nov8.mts
 npx tsx scripts/verify-memory-export-nov8.mts
+npx tsx scripts/verify-dated-personal-preferences.mts
 npx tsx scripts/verify-active-focus-waiting-user-nov8.mts
 npx tsx scripts/verify-voice-router-nov8.mts
 npx tsx scripts/verify-spaces-store-nov8.mts

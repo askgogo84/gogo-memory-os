@@ -23,6 +23,15 @@ export async function askWorkspace(owner: string, workspaceId: string, question:
   await requireWorkspaceRole(owner, workspaceId, 'view')
   const q = typeof question === 'string' ? question.trim() : ''
   if (!q || q.length > 300) throw new WorkspaceError('invalid_question')
+  // Explicit read-only command; does not enter the action executor or personal context.
+  const knowledge = /^search (?:shared )?knowledge:\s*(.+)$/i.exec(q)
+  if (knowledge) {
+    const { knowledgeWorkspaceEnabled, readWorkspaceKnowledge } = await import('@/lib/living-knowledge/workspace')
+    if (!knowledgeWorkspaceEnabled(workspaceId)) return {answer:'Living Knowledge is not enabled for this workspace.',source:source()}
+    const result = await readWorkspaceKnowledge(owner,workspaceId,knowledge[1].slice(0,256))
+    const excerpts = result.matches.map((m,i)=>`${i+1}. ${m.title}\n${m.quote}\nSource: ${m.citationPath}`)
+    return {answer:[result.bounded?'Bounded shared-report search; more evidence may exist.':'Shared-report evidence only, not a certified answer.',...(excerpts.length?excerpts:['No matching shared evidence found.']), 'No external action was taken.'].join('\n\n'),source:{label:'Explicitly shared workspace reports',checkedAt:new Date(result.asOf).toISOString(),firstRecordAt:null,lastRecordAt:null}}
+  }
   const evidence = source()
   const boundary = (answer: string) => ({ answer, source: evidence })
   if (/\b(refund|pay|transfer|charge|send|publish|accept|reject|delete|update|change|book)\b|\bturn\s+(?:off|on)\b/i.test(q)) {

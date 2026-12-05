@@ -112,12 +112,13 @@ function harness(opts={}){
     decodeHtmlEntities:value=>value,
     clean:(value,max)=>String(value??'').slice(0,max||500),
     ownerKey:value=>value,
+    pulseGovernance:async()=> 'legacy',
     localDay:()=> '2026-11-02',
     Date,Set,Number,String,Promise,console
   }
   const run=vm.runInNewContext(compiled+'\n({sendProactiveEmailCard})',context,{timeout:1000}).sendProactiveEmailCard
   return {
-    call:(r=recipient)=>run(OWNER,r,'Asia/Kolkata',{},true),
+    call:(r=recipient)=>run(OWNER,r,'Asia/Kolkata',{},true,'legacy'),
     sends,history,activityWrites,rpcCalls,claims,
     attempted:()=>attempted,claimsMade:()=>claims.size,accepts:()=>acceptedCalls,
     budget:()=>budget.get('2026-11-02')||0

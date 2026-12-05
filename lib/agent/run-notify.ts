@@ -173,6 +173,12 @@ export async function notifyRunOutcome(run: RunOutcomeLike, deps: RunNotifyDeps 
     // Newly requested background notices use the receipt ledger. Legacy uncertain
     // JSON intents remain on the conservative compatibility path below.
     if (latestMeta.outcome_notice_requested === true) return deliverRunOutcomeNotice(runId, telegramId, completionNotice, deps)
+    const governedNotice = () => {
+      const env = (globalThis as any).process?.env || {}
+      return latestMeta.hachi_notice_required === true || latestMeta.hachi_governance_required === true ||
+        env.GOGO_HACHI_ENFORCEMENT === '1' && String(env.GOGO_HACHI_PERSONAL_OWNERS || '').split(',').some(owner => owner.trim() === telegramId)
+    }
+    if (governedNotice()) return { status: 'skipped', reason: 'governed_notice_intent_required' }
     if (latestMeta.outcome_notified_at || latestMeta.notified === true) return { status: 'skipped', reason: 'already_notified' }
     if (SELF_NOTIFYING_TYPES.has(clean(latestMeta.plan_type, 60))) return { status: 'skipped', reason: 'self_notifying_run' }
 
@@ -199,6 +205,10 @@ export async function notifyRunOutcome(run: RunOutcomeLike, deps: RunNotifyDeps 
     if (claimError) return { status: 'failed', reason: 'claim_failed' }
     if (!Array.isArray(claimed) || claimed.length !== 1) return { status: 'skipped', reason: 'claimed_elsewhere' }
 
+    if (governedNotice()) {
+      await releaseClaim(db, runId, telegramId, token)
+      return { status: 'skipped', reason: 'governed_notice_intent_required' }
+    }
     const text = completionNotice({ ...run, metadata_json: latestMeta })
     try {
       await (deps.send || defaultSend)(whatsappId, text)

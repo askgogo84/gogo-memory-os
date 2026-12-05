@@ -122,6 +122,14 @@ const preferences=travel.flightSearchPreferences('Search flights from BLR to BOM
 assert.equal(preferences.cabin,'premium_economy');assert.equal(preferences.adults,2);assert.equal(preferences.nonStop,true)
 const late=new Date('2026-10-07T20:00:00Z')
 assert.equal(travel.buildTravelResearchContext('Search flights from BLR to BOM tomorrow',late,'Asia/Kolkata').startDate,'2026-10-09')
+{
+  const text = 'Find nonstop flights from Bengaluru to Delhi on 10 December 2026. Show departure times and fares if verified. Do not book.'
+  assert.equal(travel.isPublicTravelResearchRequest(text), true)
+  const context = travel.buildTravelResearchContext(text, fixedNow)
+  assert.equal(context.origin?.code, 'BLR')
+  assert.equal(context.destination?.code, 'DEL')
+  assert.equal(context.startDate, '2026-12-10')
+}
 assert.equal(travel.buildTravelResearchContext('Search flights from BLR to BOM today',late,'America/New_York').startDate,'2026-10-07')
 for(const input of ['Search flights from BLR to BOM on 2027-02-30','Search flights from BLR to BOM on 30/02/2027',
   'Compare flights from Bengaluru to Mumbai on 30 February 2027 for 1 adult in economy.',

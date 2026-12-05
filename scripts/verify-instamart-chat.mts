@@ -144,6 +144,29 @@ for (const text of ['4', '0', '12', '100', '560086', '1234', '482913', '₹1', '
   assert.equal(chat.parseInstamartPick(text), null, text)
 assert.equal(await say('what is on my calendar'), null)
 
+assert.equal(chat.parseInstamartLookup('Find whole milk on Swiggy Instamart. Show three options. Do not add anything to the cart.')?.subject, 'whole milk')
+assert.equal(JSON.stringify(chat.parseInstamartLookup('Find whole milk on Swiggy Instamart for my Mom Home New address. Show three options. Do not add anything to the cart.')), JSON.stringify({subject: 'whole milk', home: false, label: 'Mom Home New'}))
+assert.equal(chat.parseInstamartLookup('Find whole milk on Swiggy Instamart for my Mom Home New address and add it to my cart'), null)
+const readPrompt = 'Find milk on Swiggy Instamart for my Home address. Show me the prices. Do not add anything to my cart.'
+for (const text of ['Find milk on Instamart and add it to my cart', 'Find milk on Instamart. Then pay.', 'Find milk on Instamart or Blinkit']) {
+  assert.equal(chat.parseInstamartLookup(text), null, text)
+}
+addressList = [{id: 'office', addressLine: 'Fixture 1', addressTag: 'Work'}, {id: 'home', addressLine: 'Fixture 2', addressTag: 'Home'}]
+const readOnly = await say(readPrompt)
+assert.equal(readOnly.status, 'completed')
+assert.match(readOnly.text, /deliver.*Home[\s\S]*₹54[\s\S]*Nothing was added/)
+assert.match(readOnly.text, /\nPowered by Instamart\n/)
+assert.doesNotMatch(readOnly.text, /Reply \d|Fixture 2/)
+assert.deepEqual(calls.splice(0), ['get_addresses', 'search_products'])
+assert.equal(readOnly.mutated, false)
+assert.equal(tables.agent_runs.length, 0)
+assert.equal(await say('1'), null)
+addressList.push({id: 'second-home', addressLine: 'Fixture 3', addressCategory: 'Home'})
+assert.equal((await say(readPrompt)).status, 'paused')
+assert.deepEqual(calls.splice(0), ['get_addresses'])
+assert.equal(writes.length, 0)
+addressList = [{id: 'home', addressLine: 'Private street', addressTag: 'Home'}]
+
 // 2. Not connected: the connect link, nothing else, and no task or provider call.
 connected = false
 let reply = await say('Order milk on Swiggy Instamart')
@@ -162,7 +185,7 @@ assert.ok(reply && !/can't place orders/i.test(reply.text))
 assert.equal(reply.text, 'Instamart options for "milk" delivering to Home:\n'
   + 'Powered by Instamart\n' // Swiggy agreement 3.4 / brand guidelines: attribution with every result
   + '1. Amul Taaza Toned Milk — 1 litre — ₹54\n'
-  + '2. Nandini Toned Milk — 500 ml — price shown in the Swiggy app\n'
+  + '2. Nandini Toned Milk — 500 ml — ₹24\n'
   + '3. Akshayakalpa Organic Milk — 1 litre — ₹92.50\n\n'
   + 'Reply 1, 2 or 3 to add it to your Instamart cart. Nothing is ordered; you pay in the Swiggy app.')
 assert.deepEqual(calls, ['get_addresses', 'search_products'], 'listing options is read-only')
@@ -190,10 +213,12 @@ assert.deepEqual(writes[0], {addressId: 'home', items: [{spinId: 'bread', skuId:
 assert.equal(calls.filter(c => c === 'update_cart').length, 1)
 assert.equal(calls.at(-1), 'get_cart', 'outcome comes from provider readback')
 assert.equal(reply.status, 'completed'); assert.equal(reply.mutated, true)
-assert.match(reply.text, /^Instamart cart contents verified: Nandini Toned Milk — 500 ml, added quantity 1\./)
-assert.match(reply.text, /Provider payable total for the whole cart: ₹239\.00/)
-assert.match(reply.text, /No order was placed/)
-assert.match(reply.text, /Review and pay in the Swiggy app: https:\/\/www\.swiggy\.com\/instamart/)
+assert.match(reply.text, /^Added to your Instamart cart: Nandini Toned Milk — 500 ml\n/)
+assert.match(reply.text, /Cart total, as Swiggy shows it now: ₹239\n/)
+assert.match(reply.text, /No order has been placed/)
+// 4 Dec, owner's phone: the link is the last line, alone, so it is easy to tap; no internal ids or log wording.
+assert.match(reply.text, /\n\nOpen your Instamart cart:\nhttps:\/\/www\.swiggy\.com\/instamart$/)
+assert.doesNotMatch(reply.text, /verified|Provider|[0-9a-f]{8}-[0-9a-f]{4}-/)
 assert.match(reply.text, /^Powered by Instamart$/m, 'cart confirmation carries the attribution')
 assert.ok(leases.includes('commerce:swiggy:42'), 'same per-owner cart lease as the dashboard cart route')
 task = tables.agent_runs.at(-1)!
@@ -260,7 +285,12 @@ reply = await say('order paneer on instamart')
 assert.match(reply.text, /did not return a result I could verify.*outside its delivery area.*Nothing was added or ordered/s)
 searchMode = 'ok'
 tables.agent_runs.length = 0
+// 4 Dec production: with exactly one Home address it is used; with none or two, the person still chooses.
 addressList = [{id: 'home', addressLine: 'a', addressTag: 'Home'}, {id: 'office', addressLine: 'b', addressTag: 'Work'}]
+reply = await say('order milk on instamart')
+assert.match(reply.text, /^Instamart options for "milk" delivering to Home:/)
+tables.agent_runs.length = 0
+addressList = [{id: 'home', addressLine: 'a', addressTag: 'Home'}, {id: 'home2', addressLine: 'c', addressTag: 'Home'}, {id: 'office', addressLine: 'b', addressTag: 'Work'}]
 reply = await say('order milk on instamart')
 assert.match(reply.text, /more than one saved Swiggy address.*dashboard\/commerce\?run=/)
 assert.equal(tables.agent_runs.at(-1)!.metadata_json.state, 'waiting_address')

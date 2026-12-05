@@ -287,7 +287,10 @@ export async function polishAsks(picked: ScoredEmail[], polish: Polisher = defau
 export async function buildAttentionCard(actor: Pick<AgentActor, 'legacyTelegramId' | 'timezone'>, opts: { polish?: Polisher | null } = {}) {
   const telegramId = exactAttentionOwner(actor.legacyTelegramId)
   const [read, rules] = await Promise.all([readAttentionSources(telegramId), loadRules(telegramId)])
-  if (!read.connected) return { connected: false as const, text: `📬 Connect your email first and I'll tell you only what needs you.\n\nOpen https://app.askgogo.in/dashboard/settings/email to forward your mail or sign in with Google.`, pick: null }
+  if (!read.connected) {
+    const appUrl = (process.env.NEXT_PUBLIC_APP_URL || 'https://app.askgogo.in').replace(/\/$/, '')
+    return { connected: false as const, text: `📬 Connect your email first and I'll tell you only what needs you.\n\nOpen ${appUrl}/dashboard/settings/email to forward your mail or sign in with Google.`, pick: null }
+  }
   const pick: AttentionPick = pickAttention(read.emails, { rules, ownEmail: read.ownEmail, repliedSenders: read.repliedSenders })
   if (opts.polish !== null) await polishAsks(pick.picked, opts.polish || defaultPolisher)
   const text = formatAttentionCard(pick, { timezone: actor.timezone || 'Asia/Kolkata' })

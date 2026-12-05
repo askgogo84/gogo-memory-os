@@ -888,6 +888,8 @@ export async function queueRestaurantReservationResearch(params:{
   }
 
   const now=new Date().toISOString()
+  const requiresNotice = (globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT === '1' &&
+    (await import('./governed-model-call')).selectedModelOwner(tg).kind !== 'legacy'
   const{data:run,error}=await supabaseAdmin.from('agent_runs').insert({
     telegram_id:tg,
     type:'restaurant_reservation_research',
@@ -903,6 +905,7 @@ export async function queueRestaurantReservationResearch(params:{
     metadata_json:{
       plan_type:'restaurant_reservation_research',
       request_hash:requestHash,
+      ...(requiresNotice?{hachi_governance_required:true}:{}),
       request_schema_version:2,
       request_complete:true,
       ...(intent.availabilityOnly?{availability_only:true}:{}),

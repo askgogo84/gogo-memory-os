@@ -10,6 +10,7 @@ const { CommerceMcpError } = await import('../lib/commerce/mcp')
 assert.deepEqual(f.parseSwiggyFoodAsk('Order chicken biryani from Meghana Foods on Swiggy'), { dish: 'chicken biryani', restaurant: 'Meghana Foods', vegetarian: false })
 assert.deepEqual(f.parseSwiggyFoodAsk('find veg pizza on swiggy'), { dish: 'pizza', restaurant: null, vegetarian: true })
 assert.deepEqual(f.parseSwiggyFoodAsk('search Swiggy for masala dosa'), { dish: 'masala dosa', restaurant: null, vegetarian: false })
+assert.deepEqual(f.parseSwiggyFoodAsk('Find masala dosa on Swiggy. Show me the options. Do not order or pay.'), { dish: 'masala dosa', restaurant: null, vegetarian: false })
 assert.deepEqual(f.parseSwiggyFoodAsk('Can you get me non-veg thali from Nagarjuna on Swiggy?'), { dish: 'non-veg thali', restaurant: 'Nagarjuna', vegetarian: false })
 assert.deepEqual(f.parseSwiggyFoodAsk('order biryani from Meghana on Swiggy. Do not order or pay.'), { dish: 'biryani', restaurant: 'Meghana', vegetarian: false })
 assert.deepEqual(f.parseSwiggyFoodAsk('order from Meghana Foods on Swiggy'), { dish: null, restaurant: 'Meghana Foods', vegetarian: false })
@@ -21,6 +22,32 @@ for (const t of ['order milk on Instamart', 'book a table at Toit on Swiggy Dine
   'how much is biryani on swiggy', 'order groceries on swiggy', 'order medicines on swiggy', 'get me a cab on swiggy'])
   assert.equal(f.parseSwiggyFoodAsk(t), null, t)
 console.log('✓ food asks are recognised; Instamart, Dineout, order status and vague asks are not')
+
+const localFood = 'Find masala dosa on Swiggy near Rajajinagar, Bengaluru, PIN 560086. Show a few options and what prices and delivery fees you can verify. Do not change any cart, order, or pay.'
+assert.deepEqual(f.parseSwiggyFoodAsk(localFood), {dish: 'masala dosa', restaurant: null, vegetarian: false, pin: '560086'})
+const homeFood = 'Find masala dosa on Swiggy for my saved Home address. Show options. Do not order or pay.'
+assert.deepEqual(f.parseSwiggyFoodAsk(homeFood), {dish: 'masala dosa', restaurant: null, vegetarian: false, home: true})
+const liveHomeFood = 'Find three masala dosa options on Swiggy Food for my home address. Read only. Do not add anything to my cart, order, or pay.'
+assert.deepEqual(f.parseSwiggyFoodAsk(liveHomeFood), {dish: 'masala dosa', restaurant: null, vegetarian: false, home: true, limit: 3})
+assert.equal(f.parseSwiggyFoodAsk(liveHomeFood + ' Then order it.'), null)
+// 3 Dec: the owner's account had no Home tag, so a saved address can be named by its own label.
+const labelFood = 'Find three masala dosa options on Swiggy Food for my Mom Home New address. Read only. Do not add anything to my cart, order, or pay.'
+assert.deepEqual(f.parseSwiggyFoodAsk(labelFood), {dish: 'masala dosa', restaurant: null, vegetarian: false, label: 'Mom Home New', limit: 3})
+{
+  const picked: unknown[] = []
+  const reply = await f.trySwiggyFoodChat({telegramId: -3902574319362690, text: labelFood, explicitProvider: true}, {
+    enabled: () => true, token: async () => ({accessToken: 'fixture'}),
+    client: () => ({readTool: async (tool: string, args: any) => {
+      if (tool === 'get_addresses') return {addresses: [{id: 'w', addressLine: 'Synthetic office', addressTag: 'Work'}, {id: 'm', addressLine: 'Synthetic house', addressTag: 'Mom Home New', addressCategory: 'other'}], pagination: {hasMore: false}}
+      picked.push(args.addressId)
+      return {restaurants: [{id: '1', name: 'Dosa place 1', availabilityStatus: 'OPEN'}]}
+    }}),
+  })
+  assert.equal(reply.status, 'completed')
+  assert.deepEqual(picked, ['m'])
+  assert.match(reply.text, /delivering to your Mom Home New address/)
+}
+assert.equal(f.parseSwiggyFoodAsk(localFood + ' Then order it.'), null)
 
 // Matching and address choice.
 const R = (id: string, name: string) => ({ id, name, distanceKm: 2.34, deliveryMinutes: 31.6 })
@@ -48,7 +75,66 @@ function fakeClient(calls: string[], over: Record<string, any> = {}) {
 const deps = (calls: string[], over = {}) => ({ enabled: () => true, token: async () => ({ accessToken: 't' }), client: () => fakeClient(calls, over) })
 const OWNER = -3902574319362690
 {
+  const calls: string[] = []
+  const response = await f.trySwiggyFoodChat({telegramId: OWNER, text: liveHomeFood, explicitProvider: true}, {
+    enabled: () => true,
+    token: async () => ({accessToken: 'fixture'}),
+    client: () => ({
+      readTool: async (tool: string, args: unknown) => {
+        calls.push(tool)
+        if (tool === 'get_addresses') return { addresses: [
+          {id: 'work', addressLine: 'Synthetic office', addressTag: 'Work'},
+          {id: 'home', addressLine: 'Synthetic home', addressTag: 'Residence', addressCategory: 'home'},
+        ], pagination: {hasMore: false} }
+        assert.equal(tool, 'search_restaurants')
+        assert.deepEqual(args, {addressId: 'home', query: 'masala dosa'})
+        return {restaurants: [1, 2, 3, 4].map(id => ({id: String(id), name: `Dosa place ${id}`, availabilityStatus: 'OPEN'}))}
+      },
+    }),
+  })
+  assert.equal(response.status, 'completed')
+  assert.equal(response.mutated, false)
+  assert.match(response.text, /3\. Dosa place 3/)
+  assert.doesNotMatch(response.text, /Dosa place 4/)
+  assert.deepEqual(calls, ['get_addresses', 'search_restaurants'])
+}
+{
+  // 3 Dec live replay: an address book longer than one page, or with no single Home, must be read fully and explained.
+  const book = (pages: any[][]) => (calls: string[]) => ({
+    enabled: () => true, token: async () => ({accessToken: 'fixture'}),
+    client: () => ({readTool: async (tool: string, args: any) => {
+      calls.push(tool + (tool === 'get_addresses' ? ':' + args.page : ''))
+      if (tool === 'get_addresses') return {addresses: pages[args.page - 1] ?? [], pagination: {hasMore: args.page < pages.length}}
+      assert.deepEqual(args, {addressId: 'home', query: 'masala dosa'})
+      return {restaurants: [{id: '1', name: 'Dosa place 1', availabilityStatus: 'OPEN'}]}
+    }}),
+  })
+  const other = (n: number) => Array.from({length: n}, (_, i) => ({id: 'o' + i, addressLine: 'Synthetic other ' + i, addressCategory: 'other'}))
+  let calls: string[] = []
+  const paged = await f.trySwiggyFoodChat({telegramId: OWNER, text: liveHomeFood, explicitProvider: true}, book([other(10), [{id: 'home', addressLine: 'Synthetic home', addressCategory: 'home'}]])(calls))
+  assert.equal(paged.status, 'completed')
+  assert.deepEqual(calls, ['get_addresses:1', 'get_addresses:2', 'search_restaurants'])
+  calls = []
+  const twoHomes = await f.trySwiggyFoodChat({telegramId: OWNER, text: liveHomeFood, explicitProvider: true}, book([[{id: 'h1', addressLine: 'Synthetic home one', addressCategory: 'home'}, {id: 'h2', addressLine: 'Synthetic home two', addressCategory: 'home'}]])(calls))
+  assert.equal(twoHomes.status, 'blocked')
+  assert.match(twoHomes.text, /2 saved Swiggy addresses are labelled Home:[\s\S]*Synthetic home one[\s\S]*Synthetic home two[\s\S]*PIN/)
+  assert.deepEqual(calls, ['get_addresses:1'])
+  calls = []
+  const noHome = await f.trySwiggyFoodChat({telegramId: OWNER, text: liveHomeFood, explicitProvider: true}, book([other(2)])(calls))
+  assert.match(noHome.text, /None of your 2 saved Swiggy addresses is labelled Home\.[\s\S]*Nothing was added or ordered/)
+  calls = []
+  const endless = await f.trySwiggyFoodChat({telegramId: OWNER, text: liveHomeFood, explicitProvider: true}, book(Array.from({length: 9}, (_, p) => other(10).map(a => ({...a, id: p + a.id}))))(calls))
+  assert.match(endless.text, /more saved addresses than I can check \(50 read\)/)
+  assert.equal(calls.length, 5)
+}
+{
   assert.equal(await f.trySwiggyFoodChat({ telegramId: OWNER, text: 'order biryani from Meghana Foods on Swiggy' }, { enabled: () => false }), null, 'off: existing food search keeps it')
+  const disabled = await f.trySwiggyFoodChat({ telegramId: OWNER, text: homeFood, explicitProvider: true }, {
+    enabled: () => false,
+    token: async () => assert.fail('Disabled Swiggy must not read the token'),
+  })
+  assert.equal(disabled?.status, 'blocked')
+  assert.match(disabled?.text || '', /Swiggy Food access is disabled/)
   const calls: string[] = []
   const r = await f.trySwiggyFoodChat({ telegramId: OWNER, text: 'order biryani from Meghana Foods on Swiggy' }, deps(calls))
   assert.match(r.text, /^Meghana Foods on Swiggy, delivering to your Home address:\nPowered by Swiggy\n1\. Chicken Biryani \(has choices to pick in the app\)/)
@@ -58,8 +144,10 @@ const OWNER = -3902574319362690
 }
 {
   const calls: string[] = []
-  const r = await f.trySwiggyFoodChat({ telegramId: OWNER, text: 'find biryani on swiggy' }, deps(calls))
-  assert.match(r.text, /^Open now on Swiggy for "biryani", delivering to your Home address:\nPowered by Swiggy\n1\. Meghana Foods · 28 min · 1\.2 km/, 'values as Swiggy returned them')
+  const r = await f.trySwiggyFoodChat({ telegramId: OWNER, text: 'Find masala dosa on Swiggy. Show me the options. Do not order or pay.' }, deps(calls))
+  assert.match(r.text, /^Open now on Swiggy for "masala dosa", delivering to your Home address:\nPowered by Swiggy\n1\. Meghana Foods · 28 min · 1\.2 km/, 'values as Swiggy returned them')
+  assert.deepEqual(calls, ['get_addresses', 'search_restaurants'])
+  assert.equal(r.mutated, false)
   assert.doesNotMatch(r.text, /Closed Place/)
   const miss = await f.trySwiggyFoodChat({ telegramId: OWNER, text: 'order biryani from Truffles on Swiggy' }, deps([]))
   assert.match(miss.text, /I couldn't find Truffles open on Swiggy/); assert.match(miss.text, /Powered by Swiggy/)
@@ -94,16 +182,51 @@ const OWNER = -3902574319362690
 }
 console.log('✓ read-only search and menu with attribution, hand-off to the Swiggy app, honest failures')
 
+{
+  const calls: string[] = []
+  const r = await f.trySwiggyFoodChat({telegramId: OWNER, text: localFood}, deps(calls))
+  assert.equal(r.status, 'blocked')
+  assert.match(r.text, /could not verify one saved Swiggy address for PIN 560086/)
+  assert.deepEqual(calls, ['get_addresses'])
+  calls.length = 0
+  const matchingAddress = {id:'matching',addressLine:'Synthetic test address, 560086',addressTag:'Home'}
+  const allowed = await f.trySwiggyFoodChat({telegramId:OWNER,text:localFood},deps(calls,{
+    get_addresses:{addresses:[matchingAddress],pagination:{hasMore:false}},
+  }))
+  assert.equal(allowed.status,'completed')
+  assert.match(allowed.text,/Open now on Swiggy for "masala dosa"/)
+  assert.deepEqual(calls,['get_addresses','search_restaurants'])
+}
+
+{
+  const calls: string[] = []
+  const work = {id:'work',addressLine:'Synthetic office',addressTag:'Work'}
+  const blocked = await f.trySwiggyFoodChat({telegramId:OWNER,text:homeFood},deps(calls,{
+    get_addresses:{addresses:[work],pagination:{hasMore:false}},
+  }))
+  assert.equal(blocked.status,'blocked')
+  assert.match(blocked.text,/labelled Home/)
+  assert.deepEqual(calls,['get_addresses'])
+  const found = await f.trySwiggyFoodChat({telegramId:OWNER,text:homeFood},deps([],{
+    get_addresses:{addresses:[work,{id:'home',addressLine:'Synthetic delivery address',addressTag:'Home'}],pagination:{hasMore:false}},
+  }))
+  assert.equal(found.status,'completed')
+  assert.match(found.text,/your Home address/i)
+}
+
 // The MCP client still refuses any food cart or order tool.
 const mcp = readFileSync(new URL('../lib/commerce/mcp.ts', import.meta.url), 'utf8')
 assert.match(mcp, /food: \['get_addresses', 'search_restaurants', 'search_menu', 'get_restaurant_menu', 'get_food_cart'\]/)
 const mod = readFileSync(new URL('../lib/commerce/swiggy-food-chat.ts', import.meta.url), 'utf8')
 assert.doesNotMatch(mod, /supabaseAdmin|update_food_cart|place_food_order|\.insert\(|\.update\(/, 'no writes, no cart or order tools')
-// Both routes: after Instamart, gated on "swiggy" without Instamart/Dineout.
+// Literal discovery is offered before the broad model; rewritten text is still handled after Instamart.
 for (const p of ['../app/api/dashboard/chat/route.ts', '../app/api/webhooks/whatsapp/route.ts']) {
   const r = readFileSync(new URL(p, import.meta.url), 'utf8')
-  const i = r.indexOf('trySwiggyFoodChat('), j = r.indexOf('tryInstamartChat(')
-  assert.ok(i > j && j > 0, p + ': after Instamart')
-  assert.match(r, /\\bswiggy\\b\/i\.test\(text\) ?&& ?!\/\\b\(\?:instamart\|dineout\)\\b\/i\.test\(text\)/, p + ': gate')
+  const named = r.indexOf('const namedSwiggyFood')
+  const brain = r.indexOf('.runBrain(', named)
+  const instamart = r.indexOf('tryInstamartChat(', brain)
+  const rewritten = r.indexOf('await readNamedSwiggyFood(text)', instamart)
+  assert.ok(named > 0 && brain > named && instamart > brain && rewritten > instamart, p + ': exact provider takes precedence')
+  assert.match(r, /!\/\\bswiggy\\b\/i\.test\(request\) \|\| \/\\b\(\?:instamart\|dineout\)\\b\/i\.test\(request\)/, p + ': gate')
 }
-console.log('✓ no cart, order or database writes; both surfaces wired after Instamart')
+console.log('✓ no cart, order or database writes; both surfaces prioritize explicit Swiggy Food')

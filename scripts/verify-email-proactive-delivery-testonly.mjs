@@ -138,6 +138,7 @@ function harness(opts = {}) {
     decodeHtmlEntities: t => t,
     clean: (value,max) => String(value || '').slice(0,max || 500),
     ownerKey: s => s,
+    pulseGovernance: async () => 'legacy',
     localDay: () => '2026-11-02',
     randomUUID,
     Date, Set, String, Number, Promise, console
@@ -145,7 +146,7 @@ function harness(opts = {}) {
   const fn = vm.runInNewContext(compiled + '\n({sendProactiveEmailCard})',context,{timeout:1500}).sendProactiveEmailCard
   assert.equal(typeof fn,'function')
   return {
-    call: () => fn(OWNER,recipient,'Asia/Kolkata',{},true),
+    call: () => fn(OWNER,recipient,'Asia/Kolkata',{},true,'legacy'),
     history,activityWrites,queries,attempts,
     sends:()=>sendCount
   }

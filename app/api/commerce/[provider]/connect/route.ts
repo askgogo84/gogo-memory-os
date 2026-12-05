@@ -19,7 +19,7 @@ export async function POST(request: Request, context: {params: Promise<{provider
   if (session.surface !== 'web') return NextResponse.json({error: 'open_dashboard_to_connect'}, {status: 400})
   const provider = commerceProvider((await context.params).provider)
   if (!provider) return NextResponse.json({error: 'unknown_provider'}, {status: 404})
-  if (!commerceEnabled(provider)) return NextResponse.json({error: 'provider_approval_required'}, {status: 409})
+  if (!commerceEnabled(provider, session.telegramId)) return NextResponse.json({error: 'provider_approval_required'}, {status: 409})
   if (!hasVaultMasterKey()) return NextResponse.json({error: 'secure_storage_unavailable'}, {status: 503})
   try {
     const body = await request.text()

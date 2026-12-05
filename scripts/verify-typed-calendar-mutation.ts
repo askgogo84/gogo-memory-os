@@ -30,6 +30,7 @@ function value(row:any,key:string){return key.split(/->>?/).reduce((v,k)=>v?.[k]
    return Promise.resolve({data:mode==='update'&&!selected?null:copy(single?(rows[0]||null):rows),error:null}).then(resolve,reject)
   }catch(e){return Promise.reject(e).then(resolve,reject)}
  }}
+ q.is=(k:string,v:null)=>{filters.push((r:any)=>(value(r,k)??null)===v);return q}
  q.contains=()=>q; q.range=()=>q
  q.delete=()=>{mode='delete';return q}
  return q
@@ -52,6 +53,10 @@ globalThis.fetch=(async(url:any,opts:any={})=>{
 const run=(text:string,surface='whatsapp')=>tryTypedTimeRouting({actor,text,surface,messageId:'fixture-turn'})
 async function stage(text:string){const r=await run(text);assert.equal(r?.status,'waiting_approval',r?.text);assert.equal(patches,0);return r!}
 async function main(){try{
+ // An explicitly scoped request may not fall through to primary Calendar or reminders.
+ for(const text of ['Move A event called Same Brain Learning Test to 5 PM | work@example.test','Delete calendar event A event called Same Brain Learning Test | work@example.test','Move A event called Same Brain Learning Test to 5 PM | invalid']){
+  reset();const result=await run(text);assert.equal(result?.status,'paused');assert.equal(result?.capability,'calendar');assert.equal(db.agent_approvals.length,0);assert.equal(patches,0)
+ }
  // A/C/J: exact named identity, syntax variants and identical web/WhatsApp behavior.
  for(const surface of ['web','whatsapp','agent'])for(const text of ['Move Same Brain Learning Test to 4:30 PM','Reschedule Same Brain Learning Test to 5 PM','Change Same Brain Learning Test to 3 PM']){
   reset();const r=await run(text,surface);assert.equal(r?.status,'waiting_approval',text);assert.equal(db.agent_runs[0].metadata_json.draft.eventId,event.id);assert.equal(patches,0)

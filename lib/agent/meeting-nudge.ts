@@ -103,17 +103,19 @@ export async function processMeetingNudges(now = new Date(), limit = 30) {
     const ev = loop.evidence_json || {}
     const name = String(ev.meetingName || String(loop.title || '').replace(/^Prepare for\s+/i, '').replace(/\s+·\s+.*$/, '') || 'meeting').slice(0, 100)
     const message = meetingNudgeText({ name, startsAt: String(ev.startsAt || loop.due_at), meetLink: ev.meetLink, now: now.getTime(), tz })
-    const status = await deliverNotification({
-      key: `meeting-nudge/${loop.source_id}`, source: 'watch_alert', owner, channel: 'whatsapp', due: nowIso, deadline: Date.now() + 20_000,
-      prepare: async () => {},
-      // Recheck the exact loop, owner, recipient and latest calendar-topic consent.
-      // Earlier consent or phone data is not authority for a later outbound attempt.
-      ready: async () => {
+    const governance = async () => (globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT === '1'
+      ? (await import('./governed-model-call')).selectedModelOwner(tg).kind : 'legacy'
+    const selected = await governance()
+    if (selected === 'invalid') { skipped++; continue }
+    const ready = async () => {
         try {
           const { data: again, error: loopError } = await supabaseAdmin.from('agent_open_loops')
-            .select('status,due_at,telegram_id').eq('id', loop.id).eq('telegram_id', tg).maybeSingle()
+            .select('status,due_at,telegram_id,source_id,evidence_json,title').eq('id', loop.id).eq('telegram_id', tg).maybeSingle()
           if (loopError || canonicalMeetingOwner(again?.telegram_id)?.id !== tg ||
             again?.status !== 'active' || String(again.due_at) !== String(loop.due_at)) return false
+          if (selected === 'governed' && (again.source_id !== loop.source_id || again.title !== loop.title ||
+              JSON.stringify(again.evidence_json) !== JSON.stringify(loop.evidence_json) ||
+              !(Date.parse(String(again.due_at)) > Date.now()) || !mayVolunteer('meeting_nudge'))) return false
           const [currentUser, currentPrefs] = await Promise.all([
             verifiedMeetingRecipient(tg),
             getAlertPreferences(tg).catch(() => null),
@@ -125,10 +127,27 @@ export async function processMeetingNudges(now = new Date(), limit = 30) {
           }).format(new Date()))
           return !isQuietHour(currentPrefs, hour)
         } catch { return false }
-      },
-      accepted: async () => { await recordCostEvent({ telegramId: tg, category: 'whatsapp_outbound', metadata: { source: 'meeting_nudge' } }).catch(() => {}) },
-      send: async token => String((await sendWhatsApp(recipient, message, null, token))?.sid || ''),
-    }).catch(() => 'failed')
+      }
+    const key = `meeting-nudge/${loop.source_id}`
+    let status: string
+    if (selected === 'governed') {
+      if (!loop.source_id) { skipped++; continue }
+      const { deliverProactiveWhatsApp } = await import('./proactive-whatsapp-delivery')
+      status = await deliverProactiveWhatsApp({ key, source: 'watch_alert', owner: tg, phone: recipient,
+        text: message, purpose: { reminderTemplate: 'plain' }, ready }).catch(() => 'failed')
+    } else {
+      status = await deliverNotification({ key, source: 'watch_alert', owner, channel: 'whatsapp', due: nowIso,
+        deadline: Date.now() + 20_000, prepare: async () => {}, ready,
+        accepted: async () => { await recordCostEvent({ telegramId: tg, category: 'whatsapp_outbound', metadata: { source: 'meeting_nudge' } }).catch(() => {}) },
+        send: async token => {
+          if (await governance() !== 'legacy') {
+            const { GovernedWhatsAppBlocked } = await import('@/lib/services/delivery-state')
+            throw new GovernedWhatsAppBlocked('meeting_governance_changed')
+          }
+          return String((await sendWhatsApp(recipient, message, null, token))?.sid || '')
+        },
+      }).catch(() => 'failed')
+    }
     if (['provider_accepted', 'delivered', 'read', 'sent'].includes(String(status))) sent++
   }
   return { checked: (data || []).length, sent, skipped }

@@ -23,7 +23,21 @@ export async function deliverRunOutcomeNotice(runId:string, ownerId:string, rend
   const rpc=async(name:string,args:Record<string,unknown>)=>{const {data,error}=await db.rpc(name,args);if(error)throw Error(name+'_failed');return data}
   const key='run_outcome/'+runId+'/whatsapp'
   let run:RunOutcomeLike,phone='',timezone='',text='',quiet:{quietStart:number;quietEnd:number}=DEFAULT_ALERT_PREFERENCES
-  const status=await deliverNotification({key,source:'run_outcome',owner,channel:'whatsapp',due:new Date(0).toISOString(),deadline:Date.now()+20_000,
+  let governedRequest: ReturnType<typeof import('./governed-whatsapp-delivery').governedOutcomeMessage> = null
+  const deadline=Date.now()+20_000
+  const policyRequired=(record:RunOutcomeLike)=>record.metadata_json?.hachi_notice_required===true||record.metadata_json?.hachi_governance_required===true
+  const governanceSelected=async()=>{
+    if (!policyRequired(run)&&process.env.GOGO_HACHI_ENFORCEMENT!=='1') return false
+    const selected=(await import('./governed-model-call')).selectedModelOwner(ownerId)
+    if(selected.kind==='invalid'||policyRequired(run)&&selected.kind!=='governed')throw Error('run_notice_governance_unavailable')
+    return selected.kind==='governed'
+  }
+  const ready=async()=>{
+    const {data:fresh,error}=await db.from('users').select('telegram_id,whatsapp_id,access_status').eq('telegram_id',ownerId).maybeSingle()
+    if(error)throw Error('run_notice_final_owner_unavailable')
+    return !!fresh&&String(fresh.telegram_id??'')===ownerId&&String(fresh.whatsapp_id||'').trim()===phone&&fresh.access_status!=='blocked'&&!await isSuppressed(owner,phone)
+  }
+  const status=await deliverNotification({key,source:'run_outcome',owner,channel:'whatsapp',due:new Date(0).toISOString(),deadline,
     claim:token=>rpc('claim_run_outcome_delivery',{p_key:key,p_owner:owner,p_token:token}),
     prepare:async token=>{
       const [record,user]=await Promise.all([
@@ -39,30 +53,30 @@ export async function deliverRunOutcomeNotice(runId:string, ownerId:string, rend
         const prefs=await db.from('user_alert_preferences').select('check_every_minutes,topics,quiet_start,quiet_end').eq('telegram_id',ownerId).maybeSingle()
         if(!prefs.error&&prefs.data)quiet=normaliseAlertPreferences(prefs.data,true)
       }catch{}
-      if(!deps.send){
+      if(await governanceSelected()){
+        const {governedOutcomeMessage}=await import('./governed-whatsapp-delivery')
+        governedRequest=governedOutcomeMessage(phone,text,token)
+        if(!governedRequest)throw Error('run_notice_governed_request_invalid')
+      }else if(!deps.send){
         const callback=new URL(deliveryCallbackUrl(String(process.env.TWILIO_STATUS_CALLBACK_URL||'').trim(),token))
         if(callback.protocol!=='https:'||callback.username||callback.password)throw Error('run_notice_callback_invalid')
       }
     },
     deferUntil:async()=>runOutcomeQuietUntil(timezone,deps.now?deps.now():new Date(),quiet),
-    ready:async()=>{
-      // Preparation does not confer permission to deliver later. Check the exact
-      // owner and the same recipient again immediately before the ledger begin.
-      // The existing begin_run_outcome_delivery SQL additionally fences recipient
-      // changes, STOP and outcome snapshot atomically with the send intent.
-      const {data:fresh,error}=await db.from('users')
-        .select('telegram_id,whatsapp_id,access_status')
-        .eq('telegram_id',ownerId).maybeSingle()
-      if(error)throw Error('run_notice_final_owner_unavailable')
-      if(!fresh||String(fresh.telegram_id??'')!==ownerId
-        ||!String(fresh.whatsapp_id||'').trim()
-        ||String(fresh.whatsapp_id).trim()!==phone
-        ||fresh.access_status==='blocked')return false
-      return !await isSuppressed(owner,phone)
-    },
+    ready: async () => (!governedRequest || await (await import('./governed-whatsapp-delivery')).governedTaskOutcomeAllowed(ownerId)) && await ready(),
     begin:token=>rpc('begin_run_outcome_delivery',{p_key:key,p_token:token,p_target:phone,p_snapshot:runOutcomeSnapshot(run)}),
     accepted:async()=>{try{await rpc('reconcile_run_outcome_notice_flags',{p_limit:10})}catch{console.error('RUN_NOTICE_COMPAT_ACK_FAILED')}},
     send:async token=>{
+      if(governedRequest){
+        const {sendGovernedOutcomeMessage}=await import('./governed-whatsapp-delivery')
+        return sendGovernedOutcomeMessage({owner:ownerId,to:phone,text,token,request:governedRequest,authorize:async()=>{
+          if(Date.now()>=deadline||runOutcomeQuietUntil(timezone,deps.now?deps.now():new Date(),quiet)||!await ready())return false
+          const {data:fresh,error}=await db.from('agent_runs').select('id,telegram_id,status,title,summary,error,metadata_json').eq('id',runId).eq('telegram_id',ownerId).maybeSingle()
+          return !error&&!!fresh&&String(fresh.telegram_id??'')===ownerId&&fresh.metadata_json?.outcome_notice_requested===true&&
+            JSON.stringify(runOutcomeSnapshot(fresh))===JSON.stringify(runOutcomeSnapshot(run))&&Date.now()<deadline
+        }})
+      }
+      if(await governanceSelected())throw Error('run_notice_governance_changed')
       const result=deps.send ? await deps.send(phone,text,token) : await (await import('@/lib/whatsapp')).sendWhatsApp(phone,text,undefined,token)
       return String((result as {sid?:unknown}|null)?.sid||'')
     },

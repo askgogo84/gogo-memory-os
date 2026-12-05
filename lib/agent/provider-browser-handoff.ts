@@ -4,7 +4,7 @@ import { ensureBrowserRuntime, SANDBOX_WORKDIR } from './secure-browser-bootstra
 import { resolveBrowserProxy, proxyAllowlistHost } from './browser-proxy'
 import { browserPageAllowlist } from './browser-page-network'
 import {ensurePersistentCommerceBrowser} from './persistent-commerce-browser'
-import {ensureManagedBrowser,managedBrowserEnabled,managedLiveViewUrl,releaseManagedSessionById} from './managed-browser'
+import {ensureManagedBrowser,managedBrowserEnabled,releaseManagedSessionById} from './managed-browser'
 
 export async function cancelBrowserHandoffReservation(userId:string,token:string){
   const {sandbox}=await getPersistentBrowserSandbox(userId,{bootstrap:false})
@@ -72,7 +72,7 @@ if(!launched&&ready===token){launched=true;if(JSON.parse(Buffer.from(options,'ba
   // keepAlive: a human takeover must survive the agent's CDP disconnect while the
   // person completes OTP / live view (keep-alive.md). Teardown (/release, cancel,
   // resume) and the orphan sweep guarantee the session is released afterwards.
-  managed=await ensureManagedBrowser(sandbox,name,params.originalUrl||params.url,true)
+  managed=await ensureManagedBrowser(sandbox,name,params.originalUrl||params.url,true,params.userId)
   if(params.keepAlive&&!managed)await ensurePersistentCommerceBrowser(sandbox,params.originalUrl||params.url)
   if(managed){
     await sandbox.writeFiles([{path:`${SANDBOX_WORKDIR}/managed-handoff-env`,content:Buffer.from(JSON.stringify({token,values:managed.env}))}])
@@ -93,7 +93,7 @@ while(Date.now()<deadline){try{const r=await fetch('http://127.0.0.1:${BROWSER_H
   const base=String(domain).startsWith('http')?String(domain):`https://${domain}`
   const q=encodeURIComponent(token)
   // The real browser for the human step, when the provider offers it (best effort).
-  const liveViewUrl=managed?.env?.GOGO_BROWSER_SESSION_ID?await managedLiveViewUrl(managed.env.GOGO_BROWSER_SESSION_ID):null
+  const liveViewUrl=await managed?.liveViewUrl()??null
   if(managed)console.log('BROWSER_HANDOFF_LIVE_VIEW:',JSON.stringify({available:Boolean(liveViewUrl)}))
   return {sandboxName:name,token,liveViewUrl,managedSessionId:managed?.env?.GOGO_BROWSER_SESSION_ID||null,takeoverUrl:`${base}/?token=${q}`,stateUrl:`${base}/state?token=${q}`,agentActionUrl:`${base}/agent-action?token=${q}`,releaseUrl:`${base}/release?token=${q}`}
   }catch(error){

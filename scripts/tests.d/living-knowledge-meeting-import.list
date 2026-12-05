@@ -1,0 +1,1 @@
+node scripts/verify-living-knowledge-meeting-import.mjs

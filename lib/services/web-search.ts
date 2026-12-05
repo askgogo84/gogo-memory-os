@@ -1,4 +1,6 @@
-﻿export type WebSearchResult = {
+﻿import { requiresGovernedProviderBoundary } from '@/lib/agent/governed-run-context'
+
+export type WebSearchResult = {
   title: string
   snippet: string
   url: string
@@ -15,7 +17,7 @@ async function searchWithTavily(query: string): Promise<WebSearchResult[]> {
     return []
   }
 
-  const res = await fetch('https://api.tavily.com/search', {
+  const init:RequestInit={
     method: 'POST',
     headers: {
       'Content-Type': 'application/json'
@@ -29,7 +31,11 @@ async function searchWithTavily(query: string): Promise<WebSearchResult[]> {
       include_answer: false
     }),
     cache: 'no-store',
-  })
+  }
+  const url='https://api.tavily.com/search'
+  const res=requiresGovernedProviderBoundary()
+    ?await import('../agent/governed-search-call').then(m=>m.governedSearchFetch('tavily.basic.v1',url,init))
+    :await fetch(url,init)
 
   if (!res.ok) {
     const text = await res.text()
@@ -59,6 +65,7 @@ export async function searchWeb(query: string): Promise<string> {
       .map((r, i) => `${i + 1}. ${r.title}\n${r.snippet}\nSource: ${r.url}`)
       .join('\n\n')
   } catch (err: any) {
+    if(err instanceof Error&&err.name==='GovernedModelError')throw err
     console.error('searchWeb failed:', err)
     return ''
   }

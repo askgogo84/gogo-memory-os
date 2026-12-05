@@ -46,7 +46,7 @@ export function displayPhone(e164: string) {
   return d.length === 10 ? `+91 ${d.slice(0, 5)} ${d.slice(5)}` : String(e164 || '')
 }
 
-export type CallCommand = { kind: 'test'; number?: string } | { kind: 'book'; text: string } | { kind: 'approve' } | { kind: 'affirm' } | { kind: 'redial' } | { kind: 'decline' }
+export type CallCommand = { kind: 'test'; number?: string } | { kind: 'invalid-test-number' } | { kind: 'book'; text: string } | { kind: 'approve' } | { kind: 'affirm' } | { kind: 'redial' } | { kind: 'decline' }
 
 export const CALL_ASK_VERBS = 'book|reserve|schedule|reschedule|cancel|confirm|ask|enquire|inquire|check|find\\s+out|request|make|fix|get|tell|inform|let\\s+them\\s+know'
 const CALL_ASK = new RegExp(`^(?:please\\s+)?(?:call|phone|ring)\\s+(?!me\\b)(?:up\\s+)?(.{2,80}?)\\s+(?:and|to)\\s+(${CALL_ASK_VERBS})\\b`, 'i')
@@ -92,13 +92,30 @@ function callLanguageRequest(raw: string) {
   return { request:raw.slice(0,match.index).trim(), language:match[1].toLowerCase(), directive:match[0] }
 }
 
+export function draftSelfAudioCall(raw: string): string | null {
+  const [request, ...qualifiers] = raw.trim().split(/(?<=[.!?;])\s+/)
+  const selfAudioDraft = /^(?:please\s+)?(?:draft|preview|write)\s+(?:a\s+)?(?:short\s+)?(?:audio\s+)?test call (?:plan|script)\s+(?:to|for)\s+my\s+(?:own\s+)?(?:linked\s+)?(?:phone|number)(?:\s+(?:asking|to ask)\s+(?:only\s+)?(?:whether|if)\s+the\s+audio\s+is\s+clear)?[.!?]?$/i
+  const draftOnly = /^(?:show (?:me )?(?:the plan|it)(?: in this chat)?|draft only|(?:do not|don't|never) call(?:, schedule a call, or contact anyone)?)[.!?]?$/i
+  if (!selfAudioDraft.test(request) || qualifiers.some(clause=>!draftOnly.test(clause))) return null
+  return 'Test call draft for your linked phone: “Hi, this is an AskGogo audio test. Can you hear me clearly?” Wait for the answer, thank the person and end the call. Nothing has been scheduled or dialed.'
+}
+
 export function parseCallCommand(raw: string): CallCommand | null {
   // The lead-in is dropped only for a new call request. "Can you call them?" is a question, never the yes to a shown plan.
   const led = callLead(raw)
   const t = String(raw || '').trim()
   const testText = callLanguageRequest(t)?.request ?? t
-  const test = testText.match(/^(?:(?:do\s+a\s+)?test\s+call(?:\s+me)?|call\s+me\s+(?:to|for\s+a)\s+test|make\s+a\s+test\s+call)(?:\s+(?:on|at|to)\s+([+\d][\d\s-]{8,16}))?[.!]?$/i)
-  if (test) { const n = test[1] ? indianPhoneFrom(test[1]) : null; return n ? { kind: 'test', number: n } : { kind: 'test' } }
+  if (/^test\s+call\s+me\s+on\s+my\s+linked\s+test\s+number[.!?]\s*show\s+the\s+plan\s+first\s+and\s+wait\s+for\s+approval[.!]?$/i.test(testText)) return { kind: 'test' }
+  const test = testText.match(/^(?:(?:do\s+a\s+)?test\s+call(?:\s+me)?|call\s+me\s+(?:to|for\s+a)\s+test|make\s+a\s+test\s+call)(?:\s+(?:on|at|to)\s+([+\d][\d \t-]{0,24}))?[.!]?$/i)
+  if (test) {
+    if (!test[1]) return { kind: 'test' }
+    const number = indianPhoneFrom(test[1])
+    const rawDigits = test[1].replace(/[^\d]/g, '')
+    const national = number?.slice(3)
+    return number && (rawDigits === '91' + national || (!test[1].startsWith('+') && (rawDigits === national || rawDigits === '0' + national)))
+      ? { kind: 'test', number }
+      : { kind: 'invalid-test-number' }
+  }
   if (/^(?:yes[,!]?\s*)?(?:(?:please\s+)?(?:go\s+ahead\s+and\s+)?call(?:\s+them|\s+now)?|place\s+the\s+call|yes,?\s*call)[.!]?$/i.test(t) && /\bcall\b/i.test(t) && !/\bagain\b/i.test(t)) return { kind: 'approve' }
   // A bare yes only approves when Gogo's latest message is the call plan (checked in tryVoiceCall).
   if (/^(?:yes|yeah|yep|yup|ok|okay|sure|go\s+ahead|do\s+it|please\s+do|haan|ha)(?:\s+please)?[.!]*$/i.test(t)) return { kind: 'affirm' }
@@ -124,6 +141,7 @@ export type CallPlan = {
   /** 'general' = any ask other than a restaurant table. `opening` is the first thing said; `details` is what may be shared. */
   kind?: 'table' | 'general'; opening?: string; details?: string
   callLanguage?: CallLanguage; voiceAgentId?: string
+  governedCall?: import('./governed-voice').VoiceBinding
 }
 
 /** 9 am to 9 pm India time for an Indian number (GOGO_CALL_HOURS="9-21" to change). Another country's number has no
@@ -147,8 +165,9 @@ export function callPlanText(p: CallPlan) {
     '*CALL PLAN · NEEDS YOUR YES*',
     ...(p.callLanguage ? [`Call language: ${p.callLanguage} (Sarvam via Bolna). The script below is shown in English.`] : []),
     `To: ${p.venue} · ${displayPhone(p.to)}${p.source ? ` (${p.source})` : ''}`,
-    `From: ${displayPhone(DEFAULT_FROM_NUMBER)}`,
+    `From: ${displayPhone(p.governedCall?.from||DEFAULT_FROM_NUMBER)}`,
     `"Hi, I'm an AI assistant from AskGogo, calling for ${p.guestName}. ${p.opening || ''}"`,
+    ...(p.governedCall?['Maximum call duration: '+p.governedCall.maxSeconds+' seconds.']:[]),
     `What I'll do: ${p.purpose}`,
     `Details I may share: ${p.details || 'only what is above'}.`,
     `Name given on the call: ${p.guestName} (add "under the name …" to change it).`,
@@ -161,9 +180,10 @@ export function callPlanText(p: CallPlan) {
     '*CALL PLAN · NEEDS YOUR YES*',
     ...(p.callLanguage ? [`Call language: ${p.callLanguage} (Sarvam via Bolna). The script below is shown in English.`] : []),
     `To: ${p.venue} · ${displayPhone(p.to)}${p.source ? ` (${p.source})` : ''}`,
-    `From: ${displayPhone(DEFAULT_FROM_NUMBER)}`,
+    `From: ${displayPhone(p.governedCall?.from||DEFAULT_FROM_NUMBER)}`,
     script,
     p.test ? '' : `Seating: ${p.seating}. Booking name: ${p.guestName} (add "under the name …" to change it).`,
+    ...(p.governedCall?[p.governedCall.contact?'Contact number, only if asked: '+displayPhone(p.governedCall.contact):'I will not share your contact number.', 'Maximum call duration: '+p.governedCall.maxSeconds+' seconds.']:[]),
     "Won't pay, share card details or agree to a deposit on the call.",
   ].filter(Boolean).join('\n')
   return `${body}\n\nReply *yes call* to place it, or *no* to skip.`
@@ -332,9 +352,13 @@ export async function ensureCallAgent(fetchImpl: typeof fetch = fetch, kind: 'ta
   return (cachedAgentId = id)
 }
 
+export function voiceWireBody(plan:CallPlan,agentId:string,contactNumber:string){
+  return { agent_id:agentId,recipient_phone_number:plan.to,from_phone_number:plan.governedCall?.from||String(process.env.BOLNA_FROM_NUMBER||DEFAULT_FROM_NUMBER),user_data:plan.kind==='general'?{venue:plan.venue,guest_name:plan.guestName,purpose:plan.purpose,opening:plan.opening||'',details:plan.details||'only what is in the task',timezone:'Asia/Kolkata'}:{venue:plan.venue,guest_name:plan.guestName,party_size:String(plan.partySize||2),date_label:plan.dateLabel,time_label:plan.timeLabel,flex_window:plan.flexWindow,seating:plan.seating,contact_number:plan.callLanguage?'':contactNumber,purpose:plan.purpose,timezone:'Asia/Kolkata'}}
+}
 export async function placeCall(plan: CallPlan, contactNumber: string, fetchImpl: typeof fetch = fetch, owner?: string) {
   let agentId: string
-  if (plan.callLanguage !== undefined || plan.voiceAgentId !== undefined) {
+  if(plan.governedCall){if(fetchImpl===fetch)throw Error('governed_voice_boundary_required');agentId=plan.governedCall.agentId}
+  else if (plan.callLanguage !== undefined || plan.voiceAgentId !== undefined) {
     const { sarvamCallProfile } = await import('./voice-call-language')
     const profile = sarvamCallProfile(owner,plan.callLanguage,plan.kind ?? 'table')
     if (!profile || profile !== plan.voiceAgentId) throw Error('localized_call_profile_unavailable')
@@ -342,19 +366,7 @@ export async function placeCall(plan: CallPlan, contactNumber: string, fetchImpl
   } else {
     agentId = await ensureCallAgent(fetchImpl, plan.kind === 'general' ? 'general' : 'table')
   }
-  const res = await bolna('/call', { method: 'POST', body: {
-    agent_id: agentId,
-    recipient_phone_number: plan.to,
-    from_phone_number: String(process.env.BOLNA_FROM_NUMBER || DEFAULT_FROM_NUMBER),
-    // A general call is given only what is on its approved card; no table fields.
-    user_data: plan.kind === 'general'
-      ? { venue: plan.venue, guest_name: plan.guestName, purpose: plan.purpose, opening: plan.opening || '', details: plan.details || 'only what is in the task', timezone: 'Asia/Kolkata' }
-      : {
-      venue: plan.venue, guest_name: plan.guestName, party_size: String(plan.partySize || 2), date_label: plan.dateLabel,
-      time_label: plan.timeLabel, flex_window: plan.flexWindow, seating: plan.seating,
-      contact_number: plan.callLanguage ? '' : contactNumber, purpose: plan.purpose, timezone: 'Asia/Kolkata',
-    },
-  } }, fetchImpl)
+  const res = await bolna('/call', { method:'POST',body:voiceWireBody(plan,agentId,plan.governedCall?.contact??contactNumber) },fetchImpl)
   const executionId = String(res?.execution_id || '')
   if (!executionId) throw new Error('bolna_call_no_execution')
   return executionId
@@ -673,6 +685,9 @@ export async function compileCallAsk(ask: string, venue: string, guestName = 'my
 export async function tryVoiceCall(params: { actor: Actor; text: string; surface: 'web' | 'whatsapp' }): Promise<Reply | null> {
   const tg = params.actor.legacyTelegramId
   let cmd = parseCallCommand(params.text)
+  if (cmd?.kind === 'invalid-test-number') {
+    return { text:'Enter a complete Indian phone number for the test call, or say “test call me” to use your WhatsApp number. No call was planned.', handledBy:'voice-call' }
+  }
   const numberFollowup = !cmd ? await confirmedGeneralCallNumberRequest(String(tg),params.text) : null
   if (numberFollowup) cmd = { kind: 'book', text: numberFollowup }
   if (!cmd) {
@@ -718,17 +733,36 @@ export async function tryVoiceCall(params: { actor: Actor; text: string; surface
       if (!profile || profile !== plan.voiceAgentId) return { text:'The voice profile for that plan is unavailable or has changed. Ask for a fresh plan. Nothing was called.',handledBy:'voice-call' }
     }
     const contact = params.actor.whatsappId ? '+' + String(params.actor.whatsappId).replace(/\D/g, '') : ''
+    const env=(globalThis as any).process?.env||{}
+    const governed=env.GOGO_HACHI_ENFORCEMENT==='1'&&String(env.GOGO_HACHI_PERSONAL_OWNERS||'').split(',').map((s:string)=>s.trim()).includes(String(tg))
+    if(plan.governedCall&&!governed)return {text:'That call plan was approved under a different calling policy. Nothing was called. A new reviewed plan is required.',handledBy:'voice-call'}
+    let placementFetch:typeof fetch=fetch
+    if(governed){
+      const gv=await import('./governed-voice'),provider=await import('./governed-provider-call')
+      if(!plan.governedCall||!await gv.voiceBindingStillValid(String(tg),plan,String(process.env.BOLNA_FROM_NUMBER||DEFAULT_FROM_NUMBER),params.actor.whatsappId))return {text:'The reviewed call profile or plan has changed. Ask for a fresh call plan; nothing was called.',handledBy:'voice-call'}
+      const approvedHash=String(state?.payload?.approvalHash||'')
+      const expectedBody=JSON.stringify(voiceWireBody(plan,plan.governedCall.agentId,plan.governedCall.contact))
+      const authorize=()=>gv.approvedVoiceRunAuthority(String(tg),params.actor.userId,plan,approvedHash,async()=>{
+        const latest=await fs.getLatestFollowupState(tg,PLAN_STATE)
+        return latest?.payload?.approvalHash===approvedHash&&voicePlanHash(String(tg),latest.payload.plan||{})===approvedHash&&!callingHoursProblem(plan.to,new Date())&&voiceCallsEnabled()
+      })
+      const guardedFetch=(async(input,init)=>{
+        if(typeof input!=='string'||!init)throw Error('voice_provider_shape_invalid')
+        return provider.governedVoiceFetch({operation:'bolna.call.v1',owner:String(tg),url:input,init,expectedBody,authorize})
+      }) as typeof fetch
+      placementFetch=guardedFetch
+    }
     const placement = await beginApprovedVoiceCall({ owner: String(tg), plan,
       approvedPlanHash: String(state?.payload?.approvalHash || ''),
       shownText: await latestAssistantText(tg), expectedText: callPlanText(plan), surface: params.surface,
-      db: supabaseAdmin, place: () => placeCall(plan, contact, fetch, String(tg)) })
+      db: supabaseAdmin, place:()=>placeCall(plan,contact,placementFetch,String(tg)) })
     if (placement.status === 'outcome_unknown') return { text: `The call to ${plan.venue} may have started, but I couldn't confirm its status. I haven't repeated it. Check the task before trying again.`, handledBy: 'voice-call' }
-    if (placement.status === 'rejected') return { text: `The calling provider rejected this attempt to ${plan.venue}. Nothing was called or booked. Ask for a fresh call plan to try again.`, handledBy: 'voice-call' }
+    if (placement.status === 'rejected') return { text: placement.reason==='governed_dispatch_denied'?'The call was blocked by the current approval, policy or budget. Nothing was called.':`The calling provider rejected this attempt to ${plan.venue}. Nothing was called or booked. Ask for a fresh call plan to try again.`, handledBy: 'voice-call' }
     if (placement.status === 'blocked') return { text: placement.reason === 'call_already_attempted' || placement.reason === 'previous_call_requires_reconciliation'
       ? `That call has already been attempted or still needs its outcome checked. I won't call again until that is resolved.`
       : `I couldn't safely start that call. Ask for a fresh call plan and approve the exact details again. Nothing new was called.`, handledBy: 'voice-call' }
     await fs.saveFollowupState(tg, PLAN_STATE, { plan, approvalHash: state.payload.approvalHash }).catch(() => {})
-    return { text: `📞 Calling ${plan.venue} now from ${displayPhone(String(process.env.BOLNA_FROM_NUMBER || DEFAULT_FROM_NUMBER))}. I'll message you here with what they said, usually within 2–3 minutes.`, handledBy: 'voice-call' }
+    return { text: governed?`📞 The calling provider accepted the request to ${plan.venue}. Check Activity for the recorded outcome. No booking is confirmed yet.`:`📞 Calling ${plan.venue} now from ${displayPhone(String(process.env.BOLNA_FROM_NUMBER || DEFAULT_FROM_NUMBER))}. I'll message you here with what they said, usually within 2–3 minutes.`, handledBy: 'voice-call' }
   }
 
   // 21 Nov live: at 9:05 pm a full call plan was shown and refused only after the yes. Every call that can be placed
@@ -792,9 +826,15 @@ export async function tryVoiceCall(params: { actor: Actor; text: string; surface
         return {text:`To call ${callee} I need their number. Please resend the entire request with the business number. Nothing was called.`,handledBy:'voice-call'}
       }
       const hit = { phone: general.phone, source: known ? known.source : 'the number you gave' }
-      const brief = await compileCallAsk(general.ask, general.venue, guestName)
+      const selectedForPlan=(globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT==='1'&&String((globalThis as any).process?.env?.GOGO_HACHI_PERSONAL_OWNERS||'').split(',').map((s:string)=>s.trim()).includes(String(tg))
+      const brief = selectedForPlan?fallbackCallBrief(general.ask,guestName):await compileCallAsk(general.ask, general.venue, guestName)
       plan = { ...voiceProfile, venue: general.venue, to: hit.phone, source: hit.source, guestName, partySize: null, date: null, dateLabel: '', timeLabel: '', flexWindow: '', seating: '',
         purpose: brief.task, opening: brief.opening, details: brief.details, kind: 'general', test: false, redials: 0, createdAt: now }
+      if((globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT==='1'&&String((globalThis as any).process?.env?.GOGO_HACHI_PERSONAL_OWNERS||'').split(',').map((s:string)=>s.trim()).includes(String(tg))){
+        const bound=await import('./governed-voice').then(m=>m.bindReviewedVoicePlan(String(tg),plan,params.actor.whatsappId,String(process.env.BOLNA_FROM_NUMBER||DEFAULT_FROM_NUMBER))).catch(()=>null)
+        if(!bound)return {text:'Calling is not ready for your governed account: the configured call profile or price could not be verified. Nothing was called.',handledBy:'voice-call'}
+        plan=bound
+      }
       if (named?.[1]) await rememberBookingName(tg, named[1]).catch(() => {})
       await fs.saveFollowupState(tg, PLAN_STATE, { plan, approvalHash: voicePlanHash(String(tg), plan) })
       // The number supplied in a follow-up only generated a plan; it was never itself permission to dial.
@@ -827,6 +867,11 @@ export async function tryVoiceCall(params: { actor: Actor; text: string; surface
       purpose: `Book a table for ${intent.partySize || 2} people at ${intent.restaurant}.`, test: false, redials: 0, createdAt: now, startClock: start }
   }
   // Review (PR #1533): a name is remembered only once a plan showing it exists, never from a request that was refused.
+  if((globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT==='1'&&String((globalThis as any).process?.env?.GOGO_HACHI_PERSONAL_OWNERS||'').split(',').map((s:string)=>s.trim()).includes(String(tg))){
+        const bound=await import('./governed-voice').then(m=>m.bindReviewedVoicePlan(String(tg),plan,params.actor.whatsappId,String(process.env.BOLNA_FROM_NUMBER||DEFAULT_FROM_NUMBER))).catch(()=>null)
+        if(!bound)return {text:'Calling is not ready for your governed account: the configured call profile or price could not be verified. Nothing was called.',handledBy:'voice-call'}
+        plan=bound
+      }
   if (named?.[1]) await rememberBookingName(tg, named[1]).catch(() => {})
   await fs.saveFollowupState(tg, PLAN_STATE, { plan, approvalHash: voicePlanHash(String(tg), plan) })
   return { text: callPlanText(plan), handledBy: 'voice-call-plan' }
@@ -890,7 +935,19 @@ export async function processVoiceCalls(deps: { send: (to: string, text: string)
       continue
     }
     let exec: any
-    try { exec = await getExecution(String(meta.execution_id)) } catch (err: any) { console.error('VOICE_CALL_READ_FAILED:', run.id, String(err?.message || err).slice(0, 160)); continue }
+    const env=(globalThis as any).process?.env||{}
+    const governed=env.GOGO_HACHI_ENFORCEMENT==='1'&&String(env.GOGO_HACHI_PERSONAL_OWNERS||'').split(',').map((s:string)=>s.trim()).includes(owner)
+    if(plan?.governedCall&&!governed){
+      await supabaseAdmin.from('agent_runs').update({status:'outcome_unknown',summary:'The approved call requires reconciliation because its calling policy changed. It was not repeated.',metadata_json:{...meta,outcome_state:'unknown',reconciliation_required:true},updated_at:new Date().toISOString()}).eq('id',run.id).eq('telegram_id',owner).eq('status','running').is('metadata_json->>result_claim',null)
+      continue
+    }
+    try {
+      exec=governed?await import('./governed-voice').then(m=>m.governedVoiceStatus(owner,String(run.id),String(meta.execution_id))):await getExecution(String(meta.execution_id))
+    } catch (err: any) {
+      console.error('VOICE_CALL_READ_FAILED:',run.id,String(err?.message||err).slice(0,160))
+      if(governed&&Date.now()-Date.parse(String(run.started_at))>20*60_000)await supabaseAdmin.from('agent_runs').update({status:'outcome_unknown',summary:'The approved call outcome requires reconciliation. No repeat call was placed.',metadata_json:{...meta,outcome_state:'unknown',reconciliation_required:true},updated_at:new Date().toISOString()}).eq('id',run.id).eq('telegram_id',owner).eq('status','running').is('metadata_json->>result_claim',null)
+      continue
+    }
     const status = String(exec?.status || '')
     const tooOld = Date.now() - Date.parse(String(run.started_at)) > 20 * 60_000
     if (!TERMINAL.has(status) && !tooOld) continue
@@ -900,7 +957,7 @@ export async function processVoiceCalls(deps: { send: (to: string, text: string)
     if (claimError || !claimed) continue
     const transcript = String(exec?.transcript || '')
     let outcome: CallOutcome | null = null
-    if (status === 'completed' && transcript && !plan.test) {
+    if (!governed && status === 'completed' && transcript && !plan.test) {
       // 21 Oct live: Mercury spent its whole 300-token budget on reasoning and returned nothing, so a finished
       // call read as "couldn't read a clear answer". Claude Haiku reads it; Mercury (bigger budget) is the fallback.
       const prompt = plan.kind === 'general'
@@ -908,8 +965,11 @@ export async function processVoiceCalls(deps: { send: (to: string, text: string)
         : `Read this restaurant booking phone call transcript. Reply with JSON only: {"booked": true only if the restaurant clearly confirmed a table, "confirmed_time": "8:00 pm" or null, "staff_name": name or null, "callback_time": when they asked to be called back or null, "notes": one short plain sentence on what happened; if a recorded phone menu answered and no person came on, say exactly that}.\nRequested: table for ${plan.partySize} ${plan.dateLabel} at ${plan.timeLabel}.\nTranscript:\n${transcript.slice(-6000)}`
       try {
         const { default: Anthropic } = await import('@anthropic-ai/sdk')
-        const res: any = await new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY }).messages.create({ model: 'claude-haiku-4-5', max_tokens: 400, messages: [{ role: 'user', content: prompt }] })
-        outcome = parseOutcome(String(res?.content?.[0]?.text || ''))
+        const client=new Anthropic({apiKey:process.env.ANTHROPIC_API_KEY})
+        const request={model:'claude-haiku-4-5',max_tokens:400,messages:[{role:'user' as const,content:prompt}]}
+        const res=await client.messages.create(request)
+        const first = res.content[0]
+        outcome = first && 'text' in first ? parseOutcome(first.text) : null
       } catch (err: any) { console.error('VOICE_CALL_OUTCOME_CLAUDE_FAILED:', String(err?.message || err).slice(0, 120)) }
       if (!outcome) {
         const { askMercury } = await import('@/lib/services/mercury')
@@ -917,18 +977,24 @@ export async function processVoiceCalls(deps: { send: (to: string, text: string)
         outcome = parseOutcome(r?.text || '')
       }
     }
+    // A model interpretation alone is not an independent booking confirmation.
+    // Keep a selected call's outcome unresolved rather than save a booking or
+    // invite a redial when the provider supplies no verified booking receipt.
+    const governedOutcomeUnverified=governed&&status==='completed'&&!plan.test
     let saved = { saved: false, reminderScheduled: false }
     // A general call (room, appointment, enquiry) is reported, never written to My bookings as a table.
     if (status === 'completed' && outcome?.booked && !plan.test && plan.kind !== 'general') saved = await recordPhoneBooking(owner, String(meta.execution_id), plan, outcome).catch((err: any) => { console.error('VOICE_CALL_RECORD_FAILED:', run.id, String(err?.message || err).slice(0, 160)); return { saved: false, reminderScheduled: false } })
-    const outcomeUncertain = !TERMINAL.has(status) || (status !== 'completed' && Boolean(transcript.trim()))
+    const outcomeUncertain = governedOutcomeUnverified || !TERMINAL.has(status) || (status !== 'completed' && Boolean(transcript.trim()))
     const text = !outcomeUncertain ? callResultText(plan, status, outcome, transcript.split('\n').filter(Boolean).slice(-1)[0]?.slice(0, 160) || '', saved.saved, saved.reminderScheduled) : `I couldn't confirm the outcome of the call to ${plan.venue}. I haven't repeated it. Check the task before trying again.`
     const at = new Date().toISOString()
     const { data: finalized, error: finalizeError } = await supabaseAdmin.from('agent_runs').update({ status: outcomeUncertain ? 'outcome_unknown' : status === 'completed' ? 'completed' : 'failed', progress: 100, summary: text.slice(0, 500), completed_at: at, updated_at: at,
-      metadata_json: { ...meta, result_claim: resultClaim, result_claimed_at: new Date().toISOString(), final_status: status, outcome, booking_saved: saved.saved, reminder_scheduled: saved.reminderScheduled, reconciliation_required: outcomeUncertain, recording_url: exec?.telephony_data?.recording_url || null } }).eq('id', run.id).eq('telegram_id', String(run.telegram_id)).eq('status', 'running').eq('metadata_json->>result_claim', resultClaim).select('id').maybeSingle()
+      metadata_json: { ...meta, result_claim: resultClaim, result_claimed_at: new Date().toISOString(), final_status: status, outcome, booking_saved: saved.saved, reminder_scheduled: saved.reminderScheduled, reconciliation_required: outcomeUncertain, ...(governed&&!plan.test?{outcome_notice_requested:true,hachi_notice_required:true}:{}), recording_url: exec?.telephony_data?.recording_url || null } }).eq('id', run.id).eq('telegram_id', String(run.telegram_id)).eq('status', 'running').eq('metadata_json->>result_claim', resultClaim).select('id').maybeSingle()
     if (finalizeError || !finalized) continue
     const { data: user } = await supabaseAdmin.from('users').select('whatsapp_id,telegram_id').eq('telegram_id', ownerKey).maybeSingle()
     const ownUser = user && (user.telegram_id == null || String(user.telegram_id) === owner) ? user : null
-    try { if (ownUser?.whatsapp_id) await deps.send(String(ownUser.whatsapp_id), text) } catch {}
+    // Selected accounts must not bypass the priced delivery boundary via a
+    // raw WhatsApp SDK send. Result is durable in Activity/conversation.
+    try { if (!governed&&ownUser?.whatsapp_id) await deps.send(String(ownUser.whatsapp_id), text) } catch {}
     await supabaseAdmin.from('conversations').insert({ telegram_id: ownerKey, role: 'assistant', content: text })
     done++
   }

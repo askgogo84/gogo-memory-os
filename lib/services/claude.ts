@@ -1,4 +1,5 @@
 import Anthropic from '@anthropic-ai/sdk'
+import { requiresGovernedProviderBoundary } from '@/lib/agent/governed-run-context'
 import { askMercury, mercuryWebAnswersEnabled } from './mercury'
 import OpenAI from 'openai'
 // Per-user gate (21 Nov): the switch, the key, the production approval AND the person served being in GOGO_SARVAM_USERS.
@@ -7,6 +8,7 @@ import { sarvamEnabled } from './sarvam-gate'
 import { redactSecretShapedText } from '@/lib/bot/memory-redaction'
 import {selectContentWorkflow, contentWorkflowPrompt} from '@/lib/agent/content-workflows'
 import { SONNET_MODEL, forModel, textOf } from '@/lib/services/model-ids'
+import { currentPetrolAnswer } from '@/lib/bot/handlers/web-answer'
 
 export interface Message {
   role: 'user' | 'assistant'
@@ -20,9 +22,17 @@ const client = new Anthropic({
 const openai = process.env.OPENAI_API_KEY ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY }) : null
 const OPENAI_FALLBACK_MODEL = process.env.OPENAI_FALLBACK_MODEL || 'gpt-4o-mini'
 
+// Existing SDK behavior is unchanged outside the exact selected owner canary.
+const isGovernanceError=(e:unknown)=>e instanceof Error&&e.name==='GovernedModelError'
+async function completeAnthropic(params:Anthropic.MessageCreateParamsNonStreaming){
+  if(!requiresGovernedProviderBoundary())return client.messages.create(params)
+  const g=await import('@/lib/agent/governed-model-call')
+  return g.governedModelCall(params.model,guarded=>guarded?client.messages.create(params,{maxRetries:0,timeout:25_000}):client.messages.create(params),value=>value)
+}
+
 async function askOpenAiFallback(params:{system?:string;messages:Message[];maxTokens:number}){
   if(!openai) throw new Error('openai_fallback_not_configured')
-  const response=await openai.chat.completions.create({
+  const request:OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming={
     model:OPENAI_FALLBACK_MODEL,
     max_tokens:params.maxTokens,
     temperature:0.3,
@@ -30,7 +40,10 @@ async function askOpenAiFallback(params:{system?:string;messages:Message[];maxTo
       ...(params.system?[{role:'system' as const,content:params.system}]:[]),
       ...params.messages.map(m=>({role:m.role,content:m.content})),
     ],
-  })
+  }
+  const response=requiresGovernedProviderBoundary()
+    ?await import('@/lib/agent/governed-model-call').then(g=>g.governedModelCall<OpenAI.Chat.Completions.ChatCompletion>(OPENAI_FALLBACK_MODEL,guarded=>guarded?openai!.chat.completions.create(request,{maxRetries:0,timeout:25_000}):openai!.chat.completions.create(request),value=>g.openAICompatibleReceipt(value)))
+    :await openai.chat.completions.create(request)
   return response.choices?.[0]?.message?.content?.trim()||''
 }
 
@@ -184,11 +197,11 @@ ${workflow ? contentWorkflowPrompt(workflow) : ''}`
       const r = await sarvamChat({ model: 'sarvam-105b-conversations', maxTokens, timeoutMs: 12000,
         messages: [{ role: 'system', content: systemPrompt }, ...messages] })
       return finishChatReply(userMessage, r.text, preferenceBlock)
-    } catch (e: any) { console.error('SARVAM_DIALOGUE_FALLBACK:', String(e?.code || 'provider_error').slice(0, 50)) }
+    } catch (e: any) { if(isGovernanceError(e))throw e;console.error('SARVAM_DIALOGUE_FALLBACK:', String(e?.code || 'provider_error').slice(0, 50)) }
   }
 
   try{
-    const response = await client.messages.create(forModel({
+    const response = await completeAnthropic(forModel({
       model: SONNET_MODEL,
       max_tokens: maxTokens,
       system: systemPrompt,
@@ -196,6 +209,7 @@ ${workflow ? contentWorkflowPrompt(workflow) : ''}`
     }))
     return finishChatReply(userMessage, textOf(response.content), preferenceBlock)
   }catch(error:any){
+    if(isGovernanceError(error))throw error
     console.error('ANTHROPIC_FREEFORM_FAILED_FALLING_BACK:',providerErrorSummary(error))
     return finishChatReply(userMessage, await askOpenAiFallback({system:systemPrompt,messages,maxTokens}), preferenceBlock)
   }
@@ -227,13 +241,14 @@ RULES — follow every one:
 FORMATTING: Delivered over WhatsApp (no markdown). Never emit [text](url); write any URL bare. Keep it concise (2-5 sentences).`
 
   try {
-    const response = await client.messages.create(forModel({
+    const response = await completeAnthropic(forModel({
       model: SONNET_MODEL,
       max_tokens: 900,
       messages: [{ role: 'user', content: prompt }],
     }))
     return textOf(response.content)
   } catch (error: any) {
+    if(isGovernanceError(error))throw error
     console.error('ANTHROPIC_FLIGHT_STATUS_FAILED_FALLING_BACK:', providerErrorSummary(error))
     return await askOpenAiFallback({ messages: [{ role: 'user', content: prompt }], maxTokens: 900 })
   }
@@ -362,6 +377,8 @@ export async function askClaudeWithContext(
   context: string,
   userName: string
 ): Promise<string> {
+  const petrol = currentPetrolAnswer(userMessage, context)
+  if (petrol) return petrol
   // 15 Oct live: on Jailer 2's release day Gogo called it "in the future" because the prompt had no date.
   const prompt=`You are AskGogo, a helpful AI assistant for ${userName}. Answer the user's question using the web search results provided below.
 
@@ -374,7 +391,9 @@ ${context}
 
 Provide a clear, concise answer based on these results. Cite sources when relevant. If the results don't fully answer the question, say so. You only read these results: never say you booked, reserved, ordered, paid for, sent or scheduled anything.
 
-BREVITY (19 Oct: long replies confused users): start with the direct answer in the first line (the number, the fact, or yes/no). Keep the whole reply under 8 short lines unless the user asked for a list or detail. Never open with "Based on the search results" or similar. If sources disagree, give the most-reported figure and the range in one line ("₹111.68/litre; sources range ₹110.89–₹111.68"), not a source-by-source breakdown. Cite at most two links. No closing advice paragraph unless it changes what the user should do.
+BREVITY (19 Oct: long replies confused users): start with the direct answer in the first line (the number, the fact, or yes/no). Keep the whole reply under 8 short lines unless the user asked for a list or detail. Never open with "Based on the search results" or similar. Cite at most two links. No closing advice paragraph unless it changes what the user should do.
+
+DATED RATES: for a request like today's city petrol price, use only a source that explicitly associates the quoted amount with the requested product, place, unit, and date. Put its own link next to its amount. Do not combine a prior-day amount or an undated search excerpt with a current date from another result. If current sources disagree, give up to two separately attributed rates and say they differ. If none supports the requested date, say you could not verify it.
 
 NEWS: for "latest" or "news" questions, list only items the results show as recent (dated within the last 7 days, using each result's "published" date or a date in its text), newest first, one line each with its date. Never present an item more than a month old as latest news. If the results contain nothing recent, say that plainly in one line. If results carry no dates at all, lead with the items that look most recent (one short line each) and add one short line that their dates could not be confirmed.
 
@@ -400,16 +419,17 @@ FINANCIAL DATA: Any card point or cashback balance mentioned by the user is SELF
       const r = await sarvamChat({ model: 'sarvam-105b', maxTokens: 1500, timeoutMs: 12000,
         messages: [{ role: 'user', content: prompt }] })
       return finishWebAnswer(userMessage, r.text, context)
-    } catch (e: any) { console.error('SARVAM_WEB_ANSWER_FALLBACK:', String(e?.code || 'provider_error').slice(0, 50)) }
+    } catch (e: any) { if(isGovernanceError(e))throw e;console.error('SARVAM_WEB_ANSWER_FALLBACK:', String(e?.code || 'provider_error').slice(0, 50)) }
   }
   try{
-    const response = await client.messages.create(forModel({
+    const response = await completeAnthropic(forModel({
       model: SONNET_MODEL,
       max_tokens: 1500,
       messages:[{role:'user',content:prompt}],
     }))
     return finishWebAnswer(userMessage, textOf(response.content), context)
   }catch(error:any){
+    if(isGovernanceError(error))throw error
     console.error('ANTHROPIC_CONTEXT_FAILED_FALLING_BACK:',providerErrorSummary(error))
     return finishWebAnswer(userMessage, await askOpenAiFallback({messages:[{role:'user',content:prompt}],maxTokens:1500}), context)
   }

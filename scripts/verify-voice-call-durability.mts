@@ -130,14 +130,26 @@ await check('actual chat entry cannot call when task persistence fails', async (
   assert.equal(providerCalls, 0, 'no provider effect before durable owner-bound intent')
   assert.doesNotMatch(reply.text, /Calling .* now/)
 })
-function processHarness(status='completed') {
+function processHarness(status='completed', governed=false) {
+  let modelCalls=0, modelLoads=0
   const h = fakeDb(), exports:any={}, p={...plan(),test:true,date:new Date(Date.now()+3*86400_000).toISOString().slice(0,10)}
   h.rows.push({id:'call-run',telegram_id:'123',type:'voice_call',status:'running',started_at:new Date().toISOString(),metadata_json:{plan:p,execution_id:'inert-execution'}})
-  const mocks:any={'node:crypto':crypto,'@/lib/supabase-admin':{supabaseAdmin:h.db},'./voice-call-execution':execution,'./policy':policy,'@anthropic-ai/sdk':{__esModule:true,default:class {messages={create:async()=>({content:[{text:JSON.stringify({booked:true,confirmed_time:'8:00 pm',staff_name:'Fixture'})}]})}}}}
+  const mocks:any={'node:crypto':crypto,'@/lib/supabase-admin':{supabaseAdmin:h.db},'./voice-call-execution':execution,'./policy':policy,'./governed-voice':{governedVoiceStatus:async()=>({status,transcript:'inert transcript'})},'@anthropic-ai/sdk':{__esModule:true,default:class {messages={create:async()=>{modelCalls++;return {content:[{text:JSON.stringify({booked:true,confirmed_time:'8:00 pm',staff_name:'Fixture'})}]}}}}}}
   runInNewContext(ts.transpileModule(readFileSync('lib/agent/voice-call.ts','utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,
-    {exports,require:(name:string)=>{if(!(name in mocks))throw Error('Unexpected '+name);return mocks[name]},console,Date,Intl,URL,AbortSignal,process:{env:{BOLNA_API_KEY:'inert'}},fetch:async()=>new Response(JSON.stringify({status,transcript:'inert transcript'}))})
-  return {...h,voice:exports}
+    {exports,require:(name:string)=>{if(name==='@anthropic-ai/sdk'||name==='@/lib/services/mercury')modelLoads++;if(!(name in mocks))throw Error('Unexpected '+name);return mocks[name]},console,Date,Intl,URL,AbortSignal,process:{env:{BOLNA_API_KEY:'inert',...(governed?{GOGO_HACHI_ENFORCEMENT:'1',GOGO_HACHI_PERSONAL_OWNERS:'123'}:{})}},fetch:async()=>new Response(JSON.stringify({status,transcript:'inert transcript'}))})
+  return {...h,voice:exports,modelCalls:()=>modelCalls,modelLoads:()=>modelLoads}
 }
+await check('governed terminal call has no paid synthesis, raw send, or booking result',async()=>{
+  const h=processHarness('completed',true);h.rows[0].metadata_json.plan.test=false;let sends=0
+  await h.voice.processVoiceCalls({send:async()=>{sends++}})
+  assert.equal(h.modelCalls(),0)
+  assert.equal(h.modelLoads(),0)
+  assert.equal(sends,0)
+  assert.equal(h.other.life_events.length,0)
+  assert.equal(h.rows[0].status,'outcome_unknown')
+  assert.equal(h.rows[0].metadata_json.outcome_notice_requested,true)
+  assert.equal(h.rows[0].metadata_json.hachi_notice_required,true)
+})
 await check('concurrent terminal pollers report exactly once with an owner-bound result claim',async()=>{
   const h=processHarness();let sends=0
   await Promise.all([h.voice.processVoiceCalls({send:async()=>{sends++}}),h.voice.processVoiceCalls({send:async()=>{sends++}})])

@@ -58,7 +58,9 @@ const calendarToken = new URL(calendarLink!).searchParams.get('token') || ''
 assert.equal(calendar.verifyCalendarConnectToken(calendarToken), telegramId)
 assert.equal(calendar.verifyCalendarConnectToken(`${calendarToken}tampered`), null)
 const calendarAuth = new URL(calendar.getAuthUrl(telegramId))
-assert.match(String(calendarAuth.searchParams.get('scope') || ''), /calendar\.events/)
+const calendarScopes = ['https://www.googleapis.com/auth/calendar.events', 'https://www.googleapis.com/auth/calendar.calendars.readonly']
+assert.deepEqual(calendarAuth.searchParams.get('scope')?.split(' '), calendarScopes)
+assert.deepEqual(new URL(calendar.getAuthUrl(-telegramId)).searchParams.get('scope')?.split(' '), calendarScopes)
 const calendarState = calendarAuth.searchParams.get('state') || ''
 assert.equal(calendar.consumeCalendarOauthState(calendarState), telegramId)
 assert.equal(calendar.consumeCalendarOauthState(`${calendarState}tampered`), null)
@@ -87,6 +89,60 @@ assert.equal(gmail.buildGmailConnectUrl(0), null)
 assert.equal(gmail.buildGmailConnectUrl(Number.NaN), null)
 assert.equal(calendar.buildCalendarConnectUrl(0), null)
 
+
+// Verify both real Google helpers remain bound to the explicit staging origin.
+const priorOrigin = process.env.GOGO_GOOGLE_OAUTH_ORIGIN
+const priorFetch = globalThis.fetch
+try {
+  const stagingOrigin = 'https://askgogo-hachi-staging.example.test'
+  process.env.GOGO_GOOGLE_OAUTH_ORIGIN = stagingOrigin
+  for (const [provider,connect,authorize,consume,exchange,productionState] of [
+    ['calendar',calendar.buildCalendarConnectUrl,calendar.getAuthUrl,calendar.consumeCalendarOauthState,calendar.exchangeCode,calendarState],
+    ['gmail',gmail.buildGmailConnectUrl,gmail.getGmailAuthUrl,gmail.consumeGmailOauthState,gmail.exchangeGmailCode,oauthState],
+  ] as const) {
+    assert.equal(new URL(connect(telegramId)!).origin,stagingOrigin)
+    const request=new URL(authorize(telegramId)!)
+    const redirect=stagingOrigin+'/api/'+provider+'/callback'
+    assert.equal(request.searchParams.get('redirect_uri'),redirect)
+    assert.equal(consume(request.searchParams.get('state')!),telegramId)
+    assert.equal(consume(productionState),null,'staging must not accept production state even with the same fixture key')
+    globalThis.fetch=(async(url,init)=>{
+      assert.equal(String(url),'https://oauth2.googleapis.com/token')
+      assert.equal(new URLSearchParams(String(init?.body)).get('redirect_uri'),redirect)
+      return Response.json({access_token:'fixture-only',refresh_token:'fixture-only'})
+    }) as typeof fetch
+    assert.equal((await exchange('fixture-code'))?.access_token,'fixture-only')
+  }
+  process.env.GOGO_GOOGLE_OAUTH_ORIGIN='https://app.askgogo.in/'
+  assert.equal(gmail.buildGmailConnectUrl(telegramId),null)
+  assert.equal(calendar.buildCalendarConnectUrl(telegramId),null)
+} finally {
+  globalThis.fetch = priorFetch
+  if (priorOrigin===undefined) delete process.env.GOGO_GOOGLE_OAUTH_ORIGIN
+  else process.env.GOGO_GOOGLE_OAUTH_ORIGIN=priorOrigin
+}
+
+// Dashboard sign-in and connection callbacks must stay on the same staging host.
+process.env.NEXT_PUBLIC_SUPABASE_URL ||= 'https://fixture.supabase.test'
+process.env.SUPABASE_SERVICE_ROLE_KEY ||= 'fixture-only'
+const dashboard=await import('../lib/dashboard/google-login')
+const originalOrigin=process.env.GOGO_GOOGLE_OAUTH_ORIGIN
+const dashboardFetch=globalThis.fetch
+try {
+  process.env.GOGO_GOOGLE_OAUTH_ORIGIN='https://hachi-staging.example.test'
+  const expected='https://hachi-staging.example.test/api/dashboard/google/callback'
+  assert.equal(new URL(dashboard.buildGoogleDashboardAuthUrl('fixture-state')).searchParams.get('redirect_uri'),expected)
+  globalThis.fetch=(async(input,init)=>{
+    assert.equal(String(input),'https://oauth2.googleapis.com/token')
+    assert.equal(new URLSearchParams(String(init?.body)).get('redirect_uri'),expected)
+    return Response.json({access_token:'dashboard-fixture'})
+  }) as typeof fetch
+  assert.equal(await dashboard.exchangeGoogleDashboardCode('fixture-code'),'dashboard-fixture')
+} finally {
+  globalThis.fetch=dashboardFetch
+  if(originalOrigin===undefined)delete process.env.GOGO_GOOGLE_OAUTH_ORIGIN
+  else process.env.GOGO_GOOGLE_OAUTH_ORIGIN=originalOrigin
+}
 
 // Composio Google consent is owner-bound. Exercise the ACTUAL transpiled GET
 // handler with inert session/provider mocks; no real OAuth, credentials or fetch.

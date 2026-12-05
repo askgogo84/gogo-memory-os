@@ -5,7 +5,7 @@ import {ensureManagedBrowser,managedBrowserEnabled} from './managed-browser'
 import { obscuraPilotEligible, type ObscuraRequest } from './obscura-public-read'
 import { tryObscuraPublicRead } from './obscura-pilot-runtime'
 import {ensurePersistentCommerceBrowser, COMMERCE_CDP_URL} from './persistent-commerce-browser'
-import { isLoginDestination, isLoginUrl, isBrowserLoginShell, isBrowserRegistrationBarrier, hasSignInEntry, isTitleOnlyObjective, verifiedBrowserAnswer, publicCromaProductUrl, browserEvidenceChoices, selectedBrowserEvidence, parseBrowserEvidenceResponse } from './browser-evidence'
+import { isLoginDestination, isLoginUrl, isBrowserLoginShell, isBrowserRegistrationBarrier, hasSignInEntry, isHeadingOnlyObjective, isTitleOnlyObjective, verifiedBrowserAnswer, publicCromaProductUrl, browserEvidenceChoices, selectedBrowserEvidence, parseBrowserEvidenceResponse } from './browser-evidence'
 import { blockedHostsLogLine } from './browser-blocked-hosts'
 import { completeAgentPlanPrompt, completeVisionPrompt } from './planner-provider'
 import { Sandbox } from '@vercel/sandbox'
@@ -890,8 +890,12 @@ async function model(page){
       if(!/^₹\s?\d/.test(price))price=price?rupee(price):'';
       return name&&price&&name.length>=6?{name:name.slice(0,300),price:price.slice(0,40)}:undefined;
     }catch{return undefined}})();
+    const primaryHeadings=openDialog?[]:Array.from(document.querySelectorAll('h1,[role="heading"][aria-level="1"]'))
+      .filter(el=>visible(el)&&!el.closest('[aria-hidden="true"],[inert]')&&getComputedStyle(el).opacity!=='0')
+      .map(el=>clean(el.innerText)).filter(Boolean);
+    const primaryHeading=primaryHeadings.length===1&&primaryHeadings[0].length<=300?primaryHeadings[0]:undefined;
     return {
-      url:location.href,title:document.title,
+      url:location.href,title:document.title,primaryHeading,
       ...(flightEvidence?{flightEvidence}:{}),
       ...(productEvidence?{productEvidence}:{}),
       ...(activeDialog?{activeDialog:clean(activeDialog.getAttribute('aria-label')||activeDialog.getAttribute('aria-labelledby')||'Public flight picker')}:{}),
@@ -1316,6 +1320,7 @@ async function instagramPublicRead(page,url,navTimeout){
     // Managed action waves run under the same owner lock and retain dynamic DOM.
     // Cross-request commerce resume additionally requires the task marker below.
     if((__env.GOGO_BROWSER_CDP_URL||payload.reservationPublicRead)&&!payload.keepAlive&&payload.reusePage){if(!page.url().startsWith('http'))throw new Error('browser_live_session_expired');reuse=true;}
+    if(payload.sameOriginResume&&(!reuse||new URL(page.url()).origin!==new URL(payload.url).origin))throw new Error('browser_live_session_expired');
     if(payload.keepAlive){
       const fs=require('fs');let active='';try{active=fs.readFileSync('${SANDBOX_WORKDIR}/commerce-active-task','utf8')}catch{}
       if(payload.reusePage){if(active!==payload.taskId||!page.url().startsWith('http'))throw new Error('browser_live_session_expired');reuse=true;}
@@ -1754,7 +1759,7 @@ export async function ensureBrowserSessionWindow(sandbox:any,keepAlive=false){
   if(remaining<window)await sandbox.extendTimeout(Math.ceil(window-remaining))
 }
 
-async function getComputer(userId:string,targetUrl:string,keepAlive=false,reservationPublicRead?:PublicReservationReadScope){
+async function getComputer(userId:string,targetUrl:string,keepAlive=false,reservationPublicRead?:PublicReservationReadScope,resumeSessionId?:string){
   const canonicalUserId=await canonicalBrowserOwnerId(userId)
   const name=userSandboxName(reservationPublicRead?canonicalUserId+':restaurant-public-read':canonicalUserId)
   const sandbox=await Sandbox.getOrCreate({
@@ -1767,7 +1772,7 @@ async function getComputer(userId:string,targetUrl:string,keepAlive=false,reserv
   // Extend only after ownership is acquired, before bootstrap or any page work.
   await ensureBrowserSessionWindow(sandbox,keepAlive)
   await ensureBrowserRuntime(sandbox,!reservationPublicRead&&managedBrowserEnabled()?{'*.browserbase.com':[]}: {})
-  if(!reservationPublicRead)managed=await ensureManagedBrowser(sandbox,name,targetUrl,keepAlive)
+  if(!reservationPublicRead)managed=await ensureManagedBrowser(sandbox,name,targetUrl,keepAlive,userId,resumeSessionId)
   if(reservationPublicRead||keepAlive&&!managed)await ensurePersistentCommerceBrowser(sandbox,targetUrl,reservationPublicRead)
   await sandbox.writeFiles([
     {path:`${SANDBOX_WORKDIR}/gogo-browser.js`,content:Buffer.from(BROWSER_SCRIPT)},
@@ -1879,10 +1884,10 @@ async function attemptVaultCode(params:{sandbox:any;url:string;code:string;manag
   return JSON.parse(lines[lines.length-1])
 }
 
-async function inspect(userId:string,url:string,keepAlive=false,taskId='',reusePage=false,readDeadline?:number,reservationPublicRead?:PublicReservationReadScope,reservationVenueOnly=false){
-  const {sandbox,name,releaseOwnerLock,managed}=await getComputer(userId,url,keepAlive,reservationPublicRead)
+async function inspect(userId:string,url:string,keepAlive=false,taskId='',reusePage=false,readDeadline?:number,reservationPublicRead?:PublicReservationReadScope,reservationVenueOnly=false,resumeSessionId?:string){
+  const {sandbox,name,releaseOwnerLock,managed}=await getComputer(userId,url,keepAlive,reservationPublicRead,resumeSessionId)
   try{
-  const payload=Buffer.from(JSON.stringify({url,mode:'read',actions:[],keepAlive,taskId,reusePage,readDeadline,reservationPublicRead:Boolean(reservationPublicRead),reservationVenueOnly})).toString('base64')
+  const payload=Buffer.from(JSON.stringify({url,mode:'read',actions:[],keepAlive,taskId,reusePage:reusePage||!!resumeSessionId,sameOriginResume:!!resumeSessionId,readDeadline,reservationPublicRead:Boolean(reservationPublicRead),reservationVenueOnly})).toString('base64')
   const result=await sandbox.runCommand({cmd:'bash',args:['-lc',`cd ${SANDBOX_WORKDIR} && node gogo-browser.js "$1"`,'--',payload],env:{...browserProxyEnv(url),...managed?.env}} as any)
   if(result.exitCode===124&&readDeadline!==undefined)throw new Error('browser_read_deadline')
   if(result.exitCode!==0)throw new Error(`secure_browser_read_failed:${safeText(await result.stderr(),700)}`)
@@ -2284,6 +2289,12 @@ export async function assessReadOutcome(objective:string,page:any,diagnose:(even
     (typeof detectHumanAuthGate==='function'&&detectHumanAuthGate(page).required)){
     diagnose({phase:'assessment',reason:'source_unusable'});return null
   }
+  if(isHeadingOnlyObjective(objective)){
+    const heading=typeof page.primaryHeading==='string'?safeText(page.primaryHeading,300):''
+    const body=safeText(page.text,18000)
+    if(!heading||detectProviderAccessBlock(page)||/^(?:loading|please wait|just a moment)(?:[.!…\s]|$)/i.test(heading)||!body.includes(heading))return null
+    return heading
+  }
   if(productLinkNeedsDetail(objective,page.url)){diagnose({phase:'assessment',reason:'needs_product_detail'});return null}
   if(/\b(?:link|url)\b/i.test(objective)&&!browserSourceUrl(page.url)){diagnose({phase:'assessment',reason:'source_unusable'});return null}
   // Google keeps selected airports, date, cabin and passenger count in ARIA
@@ -2492,7 +2503,8 @@ export async function tryObscuraBrowserRead(
   }
 }
 
-export async function runSecureBrowser(params:{userId:string;runId?:string;accountCreation?:boolean;providerBooking?:boolean;rehearsal?:boolean;slotCheck?:boolean;bookingPhone?:string|null;bookingOtp?:string|null;loginCode?:string|null;phoneLogin?:{number:string;telegramId:string}|null;url:string;objective:string;mode:BrowserMode;vaultCredentialId?:string|null;objectiveTrust?:TrustClass;reserveHumanHandoff?:boolean;reservePasswordHandoff?:boolean;keepAlive?:boolean;keepAliveOwner?:string;sessionTaskId?:string;resumePage?:boolean;recoverFlightSearch?:boolean;reservationPublicRead?:boolean;reservationVenueOnly?:boolean;restaurantReservationExecution?:boolean;readDeadline?:number;publicOnly?:boolean;googleDiningDiscovery?:{restaurant:string}}):Promise<SecureBrowserResult>{
+export async function runSecureBrowser(params:{userId:string;runId?:string;accountCreation?:boolean;providerBooking?:boolean;rehearsal?:boolean;slotCheck?:boolean;bookingPhone?:string|null;bookingOtp?:string|null;loginCode?:string|null;phoneLogin?:{number:string;telegramId:string}|null;url:string;objective:string;mode:BrowserMode;vaultCredentialId?:string|null;objectiveTrust?:TrustClass;reserveHumanHandoff?:boolean;reservePasswordHandoff?:boolean;keepAlive?:boolean;keepAliveOwner?:string;sessionTaskId?:string;resumePage?:boolean;resumeManagedSessionId?:string;recoverFlightSearch?:boolean;reservationPublicRead?:boolean;reservationVenueOnly?:boolean;restaurantReservationExecution?:boolean;readDeadline?:number;publicOnly?:boolean;googleDiningDiscovery?:{restaurant:string}}):Promise<SecureBrowserResult>{
+  if(params.resumeManagedSessionId&&(params.mode!=='read'||params.keepAlive||params.reservationPublicRead||params.publicOnly))throw new Error('browser_live_session_expired')
   if(params.reservationVenueOnly&&(!params.reservationPublicRead||!reserveXPublicVenueId(params.url)))throw new Error('restaurant_venue_read_scope_invalid')
   if(params.reservationPublicRead){
     if(params.mode!=='read'||params.keepAlive||params.resumePage||params.accountCreation||params.providerBooking||params.reserveHumanHandoff||params.reservePasswordHandoff)throw new Error('restaurant_public_read_scope_invalid')
@@ -2509,6 +2521,7 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
   if(typeof capabilityPaused==='function'){
     if(params.providerBooking===true&&capabilityPaused('booking'))throw new Error('capability_paused:booking')
     if(capabilityPaused('logged_in_browser')){
+      if(params.resumeManagedSessionId)throw new Error('capability_paused:logged_in_browser')
       if(params.providerBooking===true||params.accountCreation===true||(params.mode!=='read'&&String(params.vaultCredentialId||'').trim()))throw new Error('capability_paused:logged_in_browser')
       if(params.mode==='read'&&!params.publicOnly)params={...params,publicOnly:true,vaultCredentialId:null,phoneLogin:null}
     }
@@ -2519,7 +2532,7 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
   const readDeadline=params.mode==='read'?Math.min(Date.now()+(publicFlightRead?FLIGHT_READ_BUDGET_MS:READ_BUDGET_MS),Number.isFinite(params.readDeadline)?params.readDeadline!:Infinity):undefined
   // The optional public read shares the original read budget and has no
   // authority to intercept a saved login, handoff, booking or execution.
-  const obscuraResult=readDeadline!==undefined&&!params.googleDiningDiscovery&&!params.reservationPublicRead
+  const obscuraResult=readDeadline!==undefined&&!params.googleDiningDiscovery&&!params.reservationPublicRead&&!params.resumeManagedSessionId
     ? await tryObscuraBrowserRead(params,readDeadline):null
   if(obscuraResult)return obscuraResult
   const readDiagnostics:BrowserReadDiagnostic[]=[]
@@ -2547,7 +2560,7 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
     if(!['http:','https:'].includes(target.protocol))throw new Error('browser_url_not_http')
     if(params.keepAlive&&!params.sessionTaskId)throw new Error('persistent_browser_task_required')
     const reservationPublicRead=params.reservationPublicRead?reservationPublicReadScope(target.toString()):undefined
-    const first=await inspect(params.keepAlive?(params.keepAliveOwner||params.userId+':commerce'):params.userId,target.toString(),params.keepAlive,params.sessionTaskId,params.resumePage,readDeadline,reservationPublicRead,params.reservationVenueOnly)
+    const first=await inspect(params.keepAlive?(params.keepAliveOwner||params.userId+':commerce'):params.userId,target.toString(),params.keepAlive,params.sessionTaskId,params.resumePage,readDeadline,reservationPublicRead,params.reservationVenueOnly,params.resumeManagedSessionId)
     releaseOwnerLock=first.releaseOwnerLock
     activeSandbox=first.sandbox
     releaseManaged=first.managed?.release
@@ -2930,6 +2943,11 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
       if(params.googleDiningDiscovery){
         diningObservation=googleDiningObservation(page,params.googleDiningDiscovery.restaurant)
         if(diningObservation){readAnswer='Observed restaurant booking options on Google Maps. Availability and booking are not confirmed.';assessedReadPage=page;break}
+      }
+      if(params.mode==='read'&&!params.googleDiningDiscovery&&isHeadingOnlyObjective(params.objective)){
+        readAnswer=await withinReadBudget(readDeadline,()=>assessReadOutcome(params.objective,page,diagnose))
+        assessedReadPage=page
+        break
       }
       if(params.mode==='read'&&!params.googleDiningDiscovery&&wave>0&&(!flightProgress||flightProgress.rowSignals)){
         readAnswer=await withinReadBudget(readDeadline,()=>assessReadOutcome(params.objective,page,diagnose))

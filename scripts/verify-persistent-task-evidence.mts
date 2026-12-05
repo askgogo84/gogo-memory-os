@@ -11,7 +11,7 @@ import * as ttl from '../lib/agent/approval-ttl'
 import { redactSecretShapedText } from '../lib/bot/memory-redaction'
 const actor = {userId:'owner-a',legacyTelegramId:123,whatsappId:'inert-owner-a',name:'Fixture'}
 const task = (instruction:string) => ({tool:'tasks',title:instruction,instruction})
-function harness(instructions = ['List all open tasks','List all open tasks']) {
+function harness(instructions = ['List all open tasks','List all open tasks'], env:Record<string,string>={}) {
  const tables:any = {agent_runs:[],agent_steps:[],agent_activity:[],agent_approvals:[],agent_permissions:[],todos:[]}
  const queries:any[]=[]; let ids=0, fallback=0
  let fault:((table:string,op:string,value:any)=>any)|undefined
@@ -53,7 +53,7 @@ function harness(instructions = ['List all open tasks','List all open tasks']) {
  function load(file:string,extra:any={}) {
   const exports:any={}
   const source=ts.transpileModule(readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText
-  runInNewContext(source,{exports,Date,Promise,Set,Map,console,require:(id:string)=>{
+  runInNewContext(source,{exports,Date,Promise,Set,Map,console,process:{env},require:(id:string)=>{
    if(id in extra)return extra[id]
    if(id in common)return common[id]
    // Imported but uncalled functions must never do external work in this harness.
@@ -63,6 +63,8 @@ function harness(instructions = ['List all open tasks','List all open tasks']) {
  }
  const general=load('lib/agent/general-planner.ts')
  const runtime=load('lib/agent/autonomous-runtime.ts',{
+  './governed-run-context':{currentGovernedRun:()=>null,currentGovernedForeground:()=>null},
+  './governed-runtime':{openPersonalGovernedRuntime:async()=>null},
   '@/lib/metering/core':{runMeteredTask:(_owner:any,_trace:any,fn:any)=>fn()},
   './specialist-registry':{capabilityForSpecialist,selectSpecialistRoute:()=>({primary:'tasks',supporting:[]})},
   './run-notify':{notifyRunOutcome:async()=>{}},
@@ -111,6 +113,29 @@ await check('read failure retains queued checkpoint/backoff and blocks the succe
  assert.equal(next.status,'queued');assert.equal(next.output_json.runtime.attempt,0);assert.equal(h.tables.agent_runs[0].status,'running')
  h.setFault(undefined);first.output_json.runtime.retryAt=null;await h.resume();assert.equal(h.tables.agent_runs[0].status,'completed')
  assert.equal(h.fallback(),0)
+})
+await check('revocation after plan creation does not run a selected persistent task through the legacy handler',async()=>{
+ const env={GOGO_HACHI_ENFORCEMENT:'1',GOGO_HACHI_PERSONAL_OWNERS:'123'}
+ const h=harness(['List all open tasks','List all open tasks'],env)
+ h.setFault((table,op)=>{if(table==='agent_steps'&&op==='insert')env.GOGO_HACHI_ENFORCEMENT='0'})
+ await h.start()
+ assert.equal(h.tables.agent_runs[0].metadata_json.hachi_governance_required,true)
+ assert.equal(h.tables.agent_steps[0].output_json.runtime.governanceRequired,true)
+ assert.match(h.tables.agent_steps[0].error,/governed_worker_policy_unavailable/)
+ assert.equal(h.queries.filter(q=>q.table==='todos').length,0)
+})
+await check('a resumed run retains its previous governed claim across waves',async()=>{
+ const h=harness()
+ h.setFault((table,op)=>table==='todos'&&op==='read'?'inert read timeout':null)
+ await h.start()
+ const [first,next]=h.tables.agent_steps
+ first.status='completed';first.output_json.runtime.governanceRequired=true
+ h.setFault(undefined)
+ const before=h.queries.filter(q=>q.table==='todos').length
+ await h.resume()
+ assert.equal(next.output_json.runtime.governanceRequired,true)
+ assert.match(next.error,/governed_worker_policy_unavailable/)
+ assert.equal(h.queries.filter(q=>q.table==='todos').length,before)
 })
 await check('read attempts exhaust existing budget without mutation quarantine',async()=>{
  const h=harness();h.setFault((t,o)=>t==='todos'&&o==='read'?'inert read timeout':null);await h.start()

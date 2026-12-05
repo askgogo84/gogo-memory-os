@@ -1,3 +1,9 @@
+import { currentGovernedForeground, currentGovernedRun } from './governed-run-context'
+
+async function governedRead(operation:import('@/lib/agent/governed-connector-shapes').GoogleOperation,url:string,init:RequestInit={},owner?:string|number){
+  if((globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT!=='1'&&!currentGovernedRun()&&!currentGovernedForeground()?.governanceRequired)return fetch(url,init)
+  return (await import('@/lib/agent/governed-google-read')).governedGoogleFetch(operation,url,init,owner)
+}
 import {decodeHtmlEntities,formatEmailSnippet} from '@/lib/security/email-redaction'
 export {decodeHtmlEntities,formatEmailSnippet,redactEmailAuthSecrets} from '@/lib/security/email-redaction'
 import { supabaseAdmin } from '@/lib/supabase-admin'
@@ -16,6 +22,9 @@ const MAX_ATTACHMENT_MESSAGES = 3
 
 const STOP = new Set([
   'about','after','attached','attachment','attachments','before','brief','drive','email','emails','file','files','find','from','gmail','google','inbox','latest','message','messages','read','recent','search','show','the','this','with','workspace','unread','please','look','looking','need','meeting','document','documents','use','using',
+  // 5 Dec production: "Find the latest email from Vercel and summarise it" searched Gmail for the words "and" and
+  // "summarise" as well as the sender, so nothing matched. These are instructions to Gogo, not things in the mail.
+  'and','then','summarise','summarize','summarised','summarized','tell','what','says','said','for','that','have','has','any','did','you','can','could','newest','got','get','give',
 ])
 
 function clean(value: unknown, max = 1200) {
@@ -44,7 +53,7 @@ export function workspaceSearchTerms(input: string, maxTerms = 6) {
 // five newest messages of anyone. Returns the sender and the sentence without the "from X" clause.
 export function extractEmailSender(input: string): { sender: string | null; rest: string } {
   const raw = String(input || '').replace(/\s+/g, ' ').trim()
-  const m = raw.match(/\b(?:e-?mails?|mails?|messages?|notifications?|alerts?)\s+(?:sent\s+)?(?:from|by)\s+([A-Za-z0-9][A-Za-z0-9 .&'@_-]{0,40}?)(?=\s*(?:[?.!,;]|$|\b(?:about|regarding|with|containing|that|which|and|then|please|today|yesterday|last|this)\b))/i)
+  const m = raw.match(/\b(?:e-?mails?|mails?|messages?|notifications?|alerts?)\s+(?:sent\s+)?(?:from|by)\s+(?!(?:the\s+)?(?:last|past)\s+(?:2|two)\s+days\b)([A-Za-z0-9][A-Za-z0-9 .&'@_-]{0,40}?)(?=\s*(?:[?.!,;]|$|\b(?:about|regarding|with|containing|that|which|and|then|please|today|yesterday|last|this)\b))/i)
   if (!m) return { sender: null, rest: raw }
   const sender = m[1].replace(/\s+/g, ' ').trim().replace(/[()"\\]/g, '')
   if (!sender) return { sender: null, rest: raw }
@@ -128,7 +137,7 @@ function fixedWindowMailboxVerifier():MailboxVerifier {
       // Check the exact credential about to read messages; never reuse proof
       // from a different token or account, including after token refresh.
       proof=(async()=>{
-        const response=await fetch('https://gmail.googleapis.com/gmail/v1/users/me/profile',{
+        const response=await governedRead('google.gmail.read','https://gmail.googleapis.com/gmail/v1/users/me/profile',{
           headers:{Authorization:`Bearer ${token}`},cache:'no-store',redirect:'error',
         })
         if(!response.ok)return response
@@ -160,11 +169,15 @@ async function workspaceFetch(actor: AgentActor, url: string, init: RequestInit 
   // the Composio connection was never tried. Composio is now used when native is missing OR answers 401/403.
   let viaComposio:((url:string)=>Promise<Response>)|null=null
   if(url.startsWith('https://www.googleapis.com/drive/v3/')){
-    viaComposio=await composioDriveFor(actor)
+    // Unpriced Composio proxy requests must not bypass a selected owner's
+    // native connector budget. Existing non-canary fallback is unchanged.
+    const guarded=currentGovernedRun()||currentGovernedForeground()?.governanceRequired||
+      ((globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT==='1'&&await import('./governed-model-call').then(m=>m.modelGoverned(actor.legacyTelegramId)))
+    viaComposio=guarded?null:await composioDriveFor(actor)
     if(viaComposio){
       let native:any=null
       try{native=await credentials(actor)}catch{}
-      if(!native)return viaComposio(url)
+      if(!native&&!currentGovernedRun()&&!currentGovernedForeground()?.governanceRequired)return viaComposio(url)
     }
   }
   // Fixed-window scans must not reuse credentials captured by account discovery
@@ -191,18 +204,18 @@ async function workspaceFetch(actor: AgentActor, url: string, init: RequestInit 
   const run = async (accessToken:string) => {
     const profileFailure=verifyMailbox?await verifyMailbox(accessToken,creds.gmail_email):null
     if(profileFailure)return profileFailure
-    return fetch(url, {
-      ...init,
-      headers: { ...(init.headers || {}), Authorization:`Bearer ${accessToken}` },
-      cache:'no-store',
-    })
+    const request={...init,headers:{...(init.headers||{}),Authorization:`Bearer ${accessToken}`},cache:'no-store' as const}
+    if((globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT!=='1'&&!currentGovernedRun()&&!currentGovernedForeground()?.governanceRequired)return fetch(url,request)
+    const op=(await import('./governed-connector-shapes')).googleReadOperation(url)
+    if(!op)throw Error('workspace_connector_shape_unreviewed')
+    return governedRead(op,url,request,actor.legacyTelegramId)
   }
   let response = await run(token)
   if (response.status === 401 && creds.gmail_refresh_token) {
     token = await refreshForRead()
     response = await run(token)
   }
-  if ((response.status === 403 || response.status === 401) && viaComposio) return viaComposio(url)
+  if ((response.status === 403 || response.status === 401) && viaComposio && !currentGovernedRun() && !currentGovernedForeground()?.governanceRequired) return viaComposio(url)
   if (response.status === 403) {
     // 20 Nov: 123 of these in two days all read "workspace_scope_required", though a 403 is also a rate limit, a disabled
     // API or a Workspace admin block. The error thrown is unchanged; Google's own reason is logged so the next one can be told apart.
@@ -472,30 +485,32 @@ export function formatWorkspaceEmailAudit(result:{messages:any[];audit?:{days:nu
 }
 
 /** Gmail search operators for plain-language filters, and the words they replace. */
-export function gmailFiltersFor(input:string):{operators:string[];consumed:Set<string>}{
+export function gmailFiltersFor(input:string, attentionOnly=false):{operators:string[];consumed:Set<string>}{
   const t=String(input||'').toLowerCase()
   const operators:string[]=[],consumed=new Set<string>()
   const use=(re:RegExp,op:string,words:string[])=>{if(re.test(t)){operators.push(op);words.forEach(w=>consumed.add(w))}}
   use(/\bunread\b/,'is:unread',['unread'])
   use(/\b(?:important|priority)\b/,'is:important',['important','priority'])
+  if(attentionOnly&&!operators.includes('is:important'))operators.push('is:important')
   use(/\bstarred\b/,'is:starred',['starred'])
   if(/\btoday\b|\bthis morning\b/.test(t)){operators.push('newer_than:1d');['today','morning'].forEach(w=>consumed.add(w))}
   else if(/\byesterday\b/.test(t)){operators.push('newer_than:2d');consumed.add('yesterday')}
+  else if(/\b(?:last|past) (?:2|two) days\b/.test(t)){operators.push('newer_than:2d');['last','past','two','2','days','messages','message','search'].forEach(w=>consumed.add(w))}
   else if(/\bthis week\b|\blast 7 days\b|\bpast week\b/.test(t)){operators.push('newer_than:7d');['week','last','past','days'].forEach(w=>consumed.add(w))}
   if(operators.length){
     ;['summarise','summarize','summary','emails','email','mails','mail','inbox','gmail','my','from','all','new','recent','latest','show','read','check','list','what','are','any'].forEach(w=>consumed.add(w))
     if(!operators.some(o=>o.startsWith('in:')))operators.push('in:inbox')
     // A summary of what came in skips promotions and social mail unless asked (23 Oct live: the "unread today"
     // summary led with a Chrome-extension promo and a cricket ad).
-    if(/\b(?:summar|digest|what came in|need(?:s)? (?:my )?(?:attention|reply)|catch me up)/.test(t)&&!/\b(?:promo|promotion|offer|deal|sale|newsletter|social)/.test(t))operators.push('-category:promotions','-category:social')
+    if((attentionOnly||/\b(?:summar|digest|what came in|need(?:s)? (?:my )?(?:attention|reply)|catch me up)/.test(t))&&!/\b(?:promo|promotion|offer|deal|sale|newsletter|social)/.test(t))operators.push('-category:promotions','-category:social')
   }
   return {operators,consumed}
 }
 
-export async function searchWorkspaceEmails(actor:AgentActor, input:string, options:{missionText?:string;topic?:'meeting';includeMailbox?:boolean}={}) {
+export async function searchWorkspaceEmails(actor:AgentActor, input:string, options:{missionText?:string;topic?:'meeting';includeMailbox?:boolean;attentionOnly?:boolean;exactSubject?:string}={}) {
   const stepAudit=workspaceEmailAuditScope(input)
   const audit=stepAudit?(workspaceEmailAuditScope(options.missionText||'')||stepAudit):null
-  const exactSubject=String(input||'').match(/subject\s+["“]([^"”]{2,240})["”]/i)?.[1]?.trim()
+  const exactSubject=options.exactSubject||String(input||'').match(/subject\s+["“]([^"”]{2,240})["”]/i)?.[1]?.trim()
   // An explicit room identifier is the user's matching constraint, not a word
   // to discard after six generic terms such as "connected", "contain" or "link".
   const rooms=[...new Set([...String(input||'').matchAll(/(?:^|[\s(<])(?:https:\/\/)?meet\.google\.com\/([a-z]{3}-[a-z]{4}-[a-z]{3})(?=$|[\s.,;!?)}\]])/gi)].map(match=>match[1].toLowerCase()))]
@@ -507,7 +522,7 @@ export async function searchWorkspaceEmails(actor:AgentActor, input:string, opti
   const subjectQuery=exactSubject?`subject:"${exactSubject.replace(/"/g,'')}"`:''
   // "Summarise my unread emails from today" (23 Oct live): the words "unread"/"today" were searched as text and
   // nothing matched. They are Gmail filters, not keywords.
-  const filters=gmailFiltersFor(input)
+  const filters=gmailFiltersFor(input,options.attentionOnly)
   if(filters.operators.length){
     for(let i=terms.length-1;i>=0;i--)if(filters.consumed.has(terms[i].toLowerCase()))terms.splice(i,1)
   }
@@ -528,7 +543,7 @@ export async function searchWorkspaceEmails(actor:AgentActor, input:string, opti
   if(failed?.status==='rejected')throw failed.reason
   const candidates=settled.filter((x):x is PromiseFulfilledResult<any>=>x.status==='fulfilled').map(x=>x.value).filter(Boolean)
   const messages=audit?candidates.filter(hasEmailBillingEvidence):candidates
-  return {queryTerms:terms,messages,audit:audit?{days:audit.days,limit:audit.limit,hasMore:Boolean(data?.nextPageToken),inspected:candidates.length,excluded:candidates.length-messages.length}:null}
+  return {queryTerms:terms,messages,hasMore:Boolean(data?.nextPageToken),audit:audit?{days:audit.days,limit:audit.limit,hasMore:Boolean(data?.nextPageToken),inspected:candidates.length,excluded:candidates.length-messages.length}:null}
 }
 
 function contactName(person:any) {

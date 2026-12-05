@@ -14,10 +14,11 @@ const compiled = ts.transpileModule(source, {
 
 const DAY = 86_400_000
 const start = Date.parse('2026-11-04T06:00:00.000Z') // 11:30 IST
-function fixture({ inactive = false } = {}) {
+function fixture({ inactive = false, governed = false, optedIn = false, replyBeforeSend = false } = {}) {
   let clock = start
   let latestInbound = start - 4 * DAY
   let totalSends = 0
+  let governedSends = 0
   let insertAttempts = 0
   let generatedIds = 0
   let readerTarget = 1
@@ -34,8 +35,9 @@ function fixture({ inactive = false } = {}) {
         eq() { return this },
         gte() { return this },
         order() { return this },
-        limit() {
+        limit(n) {
           if (table === 'conversations') {
+            if(n===1) return this
             return Promise.resolve({ data: [{ telegram_id: '101', created_at: new Date(latestInbound).toISOString() }], error: null })
           }
           assert.equal(table, 'agent_activity')
@@ -50,6 +52,7 @@ function fixture({ inactive = false } = {}) {
           })
         },
         maybeSingle() {
+          if(table==='conversations')return Promise.resolve({data:{telegram_id:'101',created_at:new Date(latestInbound).toISOString()},error:null})
           assert.equal(table, 'users')
           return Promise.resolve({ data: { whatsapp_id: 'whatsapp:+15555550101', access_status: inactive ? 'blocked' : 'active' }, error: null })
         },
@@ -69,11 +72,22 @@ function fixture({ inactive = false } = {}) {
       return builder
     },
   }
-  const sandbox = { exports: {}, module: { exports: {} }, Date, Map, String, Number, Promise,
+  const sandbox = { exports: {}, module: { exports: {} }, Date: class extends Date {static now(){return clock}}, Map, String, Number, Promise,
+    process:{env:governed?{GOGO_HACHI_ENFORCEMENT:'1',GOGO_WHATSAPP_REENGAGE_OWNERS:optedIn?'101':''}:{}},
     console: { log() {} },
     require(name) {
       if (name === '@/lib/supabase-admin') return { supabaseAdmin: db }
       if (name === 'node:crypto') return { createHash }
+      if (name === './governed-model-call') return { selectedModelOwner: () => ({kind:'governed',owner:'101'}) }
+      if (name === './proactive-whatsapp-delivery') return {deliverProactiveWhatsApp:async request=>{
+        assert.equal(request.owner,'101')
+        assert.equal(request.purpose,'reengage-template')
+        assert.equal(request.phone,'whatsapp:+15555550101')
+        if(replyBeforeSend)latestInbound=clock
+        if(!await request.ready())return 'suppressed'
+        governedSends++
+        return 'provider_accepted'
+      }}
       throw new Error('unexpected import ' + name)
     },
   }
@@ -88,6 +102,7 @@ function fixture({ inactive = false } = {}) {
     setClock(v) { clock = v },
     setLatestInbound(v) { latestInbound = v },
     get sendCount() { return totalSends },
+    get governedCount() {return governedSends},
     get insertAttempts() { return insertAttempts },
     get claims() { return [...claims.values()] },
     async pass(sender = async () => ({ sid: 'synthetic-accepted' })) {
@@ -143,3 +158,15 @@ await blocked.pass()
 assert.equal(blocked.sendCount, 0, 'inactive/blocked recipients are not nudged')
 assert.equal(blocked.claims.length, 0)
 console.log('PASS: original reengagement uses atomic persisted UUID claim across concurrent workers, no unknown-outcome retry, exact owner/quiet-spell separation')
+
+const governed = fixture({ governed:true, optedIn:true })
+governed.setReaders(2)
+await Promise.all([governed.pass(),governed.pass()])
+assert.equal(governed.governedCount,1,'governed sender claims one quiet spell under concurrent scans')
+assert.equal(governed.sendCount,0,'governed sender never calls the legacy sender')
+const noConsent = fixture({governed:true})
+assert.equal((await noConsent.pass()).sent,0)
+assert.equal(noConsent.insertAttempts,0,'re-engagement requires exact owner opt-in before taking the claim')
+const returned = fixture({governed:true,optedIn:true,replyBeforeSend:true})
+assert.equal((await returned.pass()).sent,0,'a new inbound reply suppresses the stale re-engagement')
+assert.equal(returned.sendCount,0)

@@ -1,6 +1,6 @@
 // 11 Nov 2026: one pick by a fixed rule, named by its number in the list the person sees, and "book N" books it.
 import assert from 'node:assert/strict'
-const { chooseFlightPick, nonstopPremiumLimit } = await import('../lib/agent/flight-pick.ts')
+const { chooseFlightPick, limitFlightResultRows, nonstopPremiumLimit } = await import('../lib/agent/flight-pick.ts')
 const t = await import('../lib/agent/travel-browser-task.ts')
 const { flightBookingRequest, pickFlight } = await import('../lib/agent/flight-booking.ts')
 const { flightCardModel, flightCardCaption } = await import('../lib/agent/flight-card.ts')
@@ -45,6 +45,11 @@ assert.equal(flightBookingRequest('book my dentist'), null)
 assert.deepEqual(flightBookingRequest('book the best price'), { kind: 'cheapest' })
 // The card highlights the text's pick, or nothing; never a different flight.
 const cardOut = (flights: any[]) => flightCardModel({ inventoryType: 'browser-verified', context: { origin: { code: 'BLR' }, destination: { code: 'GOI' }, startDate: '2026-12-20', adults: 1 }, flights })
+const shortlist = limitFlightResultRows([...opts].reverse(), 2, false)
+assert.deepEqual(shortlist.map(f => f.airline), ['IndiGo', 'Akasa Air'])
+assert.equal(cardOut(shortlist)?.rows.length, 2)
+assert.doesNotMatch(t.formatBrowserFlightResult(context, shortlist, 'https://www.google.com/travel/flights?q=x'), /^3\./m)
+assert.equal(pickFlight(t.oneWayDisplayOrder(shortlist), {kind:'number', n:3}), null)
 const m1 = cardOut(opts)!
 assert.deepEqual(m1.rows.filter(r => r.pick).map(r => r.airline), ['Air India Express'])
 assert.equal(flightCardCaption(m1), "BLR → GOI · Sun 20 Dec: I'd pick Air India Express at 5:45 PM, non-stop for a little more. Details below.")

@@ -1,12 +1,14 @@
 // Swiggy Integration Agreement 3.4 / 4(iii) and Swiggy brand guidelines: every result, cart and confirmation that
 // shows Swiggy content carries the exact phrase for that service. Text-only channels (WhatsApp) still need the full
 // phrase with results and confirmations; a one-time footer is not enough. Never abbreviate, translate or reword.
-export type SwiggyService = 'food' | 'instamart' | 'dineout'
+export type SwiggyService = 'food' | 'instamart' | 'dineout' | 'scenes'
 
 const PHRASE: Record<SwiggyService, string> = {
   food: 'Powered by Swiggy',
   instamart: 'Powered by Instamart',
   dineout: 'Powered by Dineout',
+  // Not yet confirmed against Swiggy's brand guidelines (3 Dec): confirm the exact Scenes phrase before wider launch.
+  scenes: 'Powered by Swiggy Scenes',
 }
 
 export function poweredBy(service: SwiggyService): string {
