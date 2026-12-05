@@ -131,17 +131,41 @@ export class CommerceMcpClient {
     console.warn('INSTAMART_CHECKOUT_RESULT:', JSON.stringify({refused: out.refused, keys: out.data ? Object.keys(out.data).sort().slice(0, 24) : null}))
     return out
   }
-  async checkPaymentStatus(args: {paasId: string; orderId?: string}) {
-    if (this.provider !== 'swiggy' || this.server !== 'grocery') throw new CommerceMcpError('tool_not_allowed')
+  // Read-only. Kept off the generic food list on purpose, so only the order flow can ask how the person may pay.
+  async readFoodPaymentOptions(addressId: string) {
+    if (this.provider !== 'swiggy' || this.server !== 'food' || !addressId || addressId.length > 512) throw new CommerceMcpError('tool_not_allowed')
+    await this.initialize()
+    const out = this.orderData(await this.rpc('tools/call', {name: 'get_payment_options', arguments: {addressId}}))
+    if (out.refused || !out.data) throw new CommerceMcpError('provider_unavailable')
+    return out.data
+  }
+  // Food twin of placeInstamartOrder, used only by lib/commerce/food-order.ts. Same rules: one request, UPI only.
+  async placeFoodOrder(args: {addressId: string; intentApp?: string; qr?: boolean}) {
+    if (this.provider !== 'swiggy' || this.server !== 'food') throw new CommerceMcpError('tool_not_allowed')
+    if (!args.addressId || args.addressId.length > 512 || (args.intentApp !== undefined && (!args.intentApp || args.intentApp.length > 180)) || (args.intentApp && args.qr)) throw new CommerceMcpError('invalid_response')
+    await this.initialize()
+    const result = await this.rpc('tools/call', {name: 'place_food_order', arguments: {addressId: args.addressId, paymentMethod: 'UPI', ...(args.intentApp ? {intentApp: args.intentApp} : {}), ...(args.qr ? {generateUPIQR: true} : {})}})
+    const out = this.orderData(result)
+    console.warn('FOOD_ORDER_RESULT:', JSON.stringify({refused: out.refused, keys: out.data ? Object.keys(out.data).sort().slice(0, 24) : null}))
+    return out
+  }
+  // Food echoes addressId, cartId, lat and lng from its place-order reply (Swiggy docs); Instamart sends none of them.
+  private echo(args: {addressId?: string; cartId?: string; lat?: number; lng?: number}) {
+    if (this.server !== 'food') return {}
+    return {...(args.addressId && args.addressId.length <= 512 ? {addressId: args.addressId} : {}), ...(args.cartId && args.cartId.length <= 512 ? {cartId: args.cartId} : {}),
+      ...(Number.isFinite(args.lat) && Number.isFinite(args.lng) && Math.abs(args.lat!) <= 90 && Math.abs(args.lng!) <= 180 ? {lat: args.lat, lng: args.lng} : {})}
+  }
+  async checkPaymentStatus(args: {paasId: string; orderId?: string; addressId?: string; cartId?: string; lat?: number; lng?: number}) {
+    if (this.provider !== 'swiggy' || (this.server !== 'grocery' && this.server !== 'food')) throw new CommerceMcpError('tool_not_allowed')
     if (!args.paasId || args.paasId.length > 256 || (args.orderId !== undefined && (!args.orderId || args.orderId.length > 256))) throw new CommerceMcpError('invalid_response')
     await this.initialize()
-    return this.orderData(await this.rpc('tools/call', {name: 'check_payment_status', arguments: {paasId: args.paasId, ...(args.orderId ? {orderId: args.orderId} : {})}}))
+    return this.orderData(await this.rpc('tools/call', {name: 'check_payment_status', arguments: {paasId: args.paasId, ...(args.orderId ? {orderId: args.orderId} : {}), ...this.echo(args)}}))
   }
-  async confirmPaidOrder(args: {orderId: string; paasId: string; transactionId?: string}) {
-    if (this.provider !== 'swiggy' || this.server !== 'grocery') throw new CommerceMcpError('tool_not_allowed')
+  async confirmPaidOrder(args: {orderId: string; paasId: string; transactionId?: string; addressId?: string; cartId?: string; lat?: number; lng?: number}) {
+    if (this.provider !== 'swiggy' || (this.server !== 'grocery' && this.server !== 'food')) throw new CommerceMcpError('tool_not_allowed')
     if (!args.orderId || args.orderId.length > 256 || !args.paasId || args.paasId.length > 256 || (args.transactionId !== undefined && (!args.transactionId || args.transactionId.length > 256))) throw new CommerceMcpError('invalid_response')
     await this.initialize()
-    return this.orderData(await this.rpc('tools/call', {name: 'confirm_order', arguments: {orderId: args.orderId, paasId: args.paasId, ...(args.transactionId ? {transactionId: args.transactionId} : {})}}))
+    return this.orderData(await this.rpc('tools/call', {name: 'confirm_order', arguments: {orderId: args.orderId, paasId: args.paasId, ...(args.transactionId && this.server !== 'food' ? {transactionId: args.transactionId} : {}), ...this.echo(args)}}))
   }
   // Only lib/commerce/swiggy-dineout-book.ts calls this, once, after the person saw the summary and replied BOOK TABLE.
   // Free reservations only: no payment method, cart key or UPI field is ever sent, so a paid deal cannot be bought here.

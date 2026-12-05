@@ -133,7 +133,7 @@ export async function tryInstamartOrder(params: {telegramId: number | string; te
   const held = ask.kind === 'start' ? null : await (deps.latest || latestOrder)(owner).catch(() => null)
   // Each reply binds only to the message it answers.
   if (ask.kind === 'start' && !ask.named && !/Instamart cart/i.test(said)) return null
-  if (ask.kind === 'confirm' && (!held || held.offer.stage !== 'confirm' || !said.includes(ORDER_CONFIRM_NOTE) || now - Date.parse(held.offer.offeredAt) > ORDER_CONFIRM_TTL_MS)) return null
+  if (ask.kind === 'confirm' && (!held || held.offer.stage !== 'confirm' || !said.includes(ORDER_CONFIRM_NOTE) || !said.includes('Instamart, delivering') || now - Date.parse(held.offer.offeredAt) > ORDER_CONFIRM_TTL_MS)) return null
   if (ask.kind === 'paid' && (!held || held.offer.stage !== 'pending_payment' || now - Date.parse(held.offer.offeredAt) > ORDER_PAY_TTL_MS)) return null
   if (!(deps.enabled || (() => commerceEnabled('swiggy', owner)))()) return ask.kind === 'start' && !ask.named ? null : result('Swiggy cannot be used from AskGogo right now, so nothing was ordered.', 'blocked', false, held?.id || null)
   const token = await (deps.token || ((o: string) => readCommerceConnection(o, 'swiggy')))(owner).catch(() => null)

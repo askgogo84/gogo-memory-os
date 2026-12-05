@@ -490,9 +490,11 @@ async function handleChatPost(req: NextRequest) {
     }
     // 5 Dec (owner: order from chat with a payment link). "Place my Instamart order" shows the live cart; PLACE ORDER
     // and PAID bind only to the summary or payment message they answer. Typed text only, never voice.
-    if (/^\s*(?:place order|paid|i(?:'ve| have)? paid|payment (?:is )?done|done paying|i have made the payment|check (?:my |the )?payment|check\s*out|(?:please\s+)?(?:place|confirm|check\s*out|order|buy)\s+(?:(?:my|the|an?|this)\s+(?:(?:instamart|grocery|groceries)\s+)?(?:order|cart)(?:\s+(?:on|from|in)\s+instamart)?|it|this|these|them)(?:\s+now)?)\s*[.!]*\s*$/i.test(originalUserText)) {
+    if (/^\s*(?:place order|paid|i(?:'ve| have)? paid|payment (?:is )?done|done paying|i have made the payment|check (?:my |the )?payment|check\s*out|(?:please\s+)?(?:place|confirm|check\s*out|order|buy)\s+(?:(?:my|the|an?|this)\s+(?:(?:instamart|grocery|groceries|swiggy\s+food|food|swiggy)\s+)?(?:order|cart)(?:\s+(?:on|from|in)\s+instamart)?|it|this|these|them)(?:\s+now)?)\s*[.!]*\s*$/i.test(originalUserText)) {
       const orderReply: any = await import('@/lib/commerce/instamart-order').then((m: any) => typeof m?.tryInstamartOrder === 'function' ? m.tryInstamartOrder({telegramId: actor.legacyTelegramId, text: originalUserText, surface: 'web'}) : null)
         .catch((err: any) => { console.error('INSTAMART_ORDER_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+        || await import('@/lib/commerce/food-order').then((m: any) => typeof m?.tryFoodOrder === 'function' ? m.tryFoodOrder({telegramId: actor.legacyTelegramId, text: originalUserText, surface: 'web'}) : null)
+        .catch((err: any) => { console.error('FOOD_ORDER_FAILED:', String(err?.message || err).slice(0, 160)); return null })
       if (orderReply?.text) {
         await saveConversation(user.telegram_id,text,orderReply.text)
         return NextResponse.json(orderReply)
