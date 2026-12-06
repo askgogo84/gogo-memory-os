@@ -1780,6 +1780,27 @@ async function reconcileTravelExpiry(now:Date){
   return {expired,failed}
 }
 
+/**
+ * 6 Dec: Composio reported a new Gmail message for this person. Their inbox alert watcher runs now instead of at its
+ * next scheduled check (up to the 15-minute cron), so an urgent mail is flagged within a minute. Same watcher, same
+ * reading and quiet-hours rules; nothing new is read or stored. Bursts are coalesced: a watcher checked in the last two
+ * minutes is left alone, and the claim is compare-and-set on last_checked_at so the cron and this never both run it.
+ */
+export async function checkInboxWatcherNow(telegramId:string,now:Date=new Date()){
+  if(!/^-?\d{1,16}$/.test(telegramId))return 'skipped'
+  const {data,error}=await supabaseAdmin.from('agent_watchers').select('id, telegram_id, type, condition_json, last_state_json, active, next_check_at, last_checked_at')
+    .eq('telegram_id',telegramId).eq('type','email_triage').eq('active',true).order('last_checked_at',{ascending:false,nullsFirst:false}).limit(1).maybeSingle()
+  if(error||!data)return 'no_watcher'
+  const last=data.last_checked_at?Date.parse(String(data.last_checked_at)):0
+  if(Number.isFinite(last)&&now.getTime()-last<120_000)return 'recent'
+  let claim=supabaseAdmin.from('agent_watchers').update({last_checked_at:now.toISOString()}).eq('id',data.id).eq('active',true)
+  claim=data.last_checked_at?claim.eq('last_checked_at',data.last_checked_at):claim.is('last_checked_at',null)
+  const {data:claimed,error:claimError}=await claim.select('id').maybeSingle()
+  if(claimError||!claimed)return 'busy'
+  await processInboxTriageWatcher({...data,last_checked_at:now.toISOString()},now)
+  return 'checked'
+}
+
 export async function processDueAgentWatchers(limit = 40) {
   const now = new Date()
   const expirySweep=await reconcileTravelExpiry(now)

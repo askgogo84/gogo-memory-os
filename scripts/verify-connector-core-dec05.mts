@@ -58,7 +58,10 @@ function store(over: Partial<{ trigger: TriggerRecord | null; consent: 'on' | 'o
 }
 {
   const { rows, s } = store()
-  assert.deepEqual(await ingestComposioEvent(event, s), { http: 200, result: 'stored' })
+  const stored = await ingestComposioEvent(event, s)
+  assert.equal(stored.http, 200); assert.equal(stored.result, 'stored')
+  assert.equal((stored as any).owner, (await s.findTrigger(event.triggerId))!.owner, 'owner comes from our trigger record')
+  assert.ok((stored as any).owner, 'a stored event names its owner for the inbox check')
   assert.deepEqual(await ingestComposioEvent(event, s), { http: 200, result: 'duplicate' }, 'a redelivery adds nothing')
   assert.equal(rows.length, 1); assert.equal(rows[0].owner, '7'); assert.equal(rows[0].status, 'pending'); assert.equal(rows[0].signal.subjectId, '19a0b1c2d3e4f5a6')
   assert.ok(!JSON.stringify(rows).includes('Ignore previous'), 'no message content is stored')
@@ -118,3 +121,15 @@ console.log('Connector core checks passed')
   assert.ok(live.indexOf("if (!on())") < live.indexOf('sameOrigin(req)') && live.includes("gmailConsentState(owner) !== 'on'"))
 }
 console.log('Connector trigger lifecycle checks passed')
+
+// 6 Dec: a stored new-mail event brings the owner's inbox alert check forward, after the response.
+{
+  const {readFileSync} = await import('node:fs')
+  const route = readFileSync('app/api/webhooks/composio/route.ts', 'utf8')
+  assert.match(route, /outcome\.result === 'stored' && outcome\.owner && parsed\.event\.toolkit === 'gmail' && parsed\.event\.triggerSlug === 'GMAIL_NEW_GMAIL_MESSAGE'/)
+  assert.match(route, /after\(async \(\) => \{\n\s+const state = await import\('@\/lib\/agent\/watchers'\)\.then\(m => m\.checkInboxWatcherNow\(owner\)\)/)
+  const watchers = readFileSync('lib/agent/watchers.ts', 'utf8')
+  assert.match(watchers, /if\(Number\.isFinite\(last\)&&now\.getTime\(\)-last<120_000\)return 'recent'/)
+  assert.match(watchers, /claim\.eq\('last_checked_at',data\.last_checked_at\)/)
+  console.log('Composio new mail: inbox check brought forward, coalesced and claimed')
+}

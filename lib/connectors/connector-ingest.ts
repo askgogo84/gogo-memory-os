@@ -14,7 +14,7 @@ export type IngestStore = {
   touchTrigger: (triggerId: string, at: string) => Promise<void>
 }
 export type IngestOutcome =
-  | { http: 200; result: 'stored' | 'duplicate' | 'ignored'; reason?: string }
+  | { http: 200; result: 'stored' | 'duplicate' | 'ignored'; reason?: string; owner?: string }
   | { http: 403 | 404 | 409; result: 'rejected'; reason: 'unknown_trigger' | 'trigger_not_active' | 'account_mismatch' | 'toolkit_mismatch' | 'slug_mismatch' }
 
 export async function ingestComposioEvent(event: ComposioEvent, store: IngestStore, now: () => number = Date.now): Promise<IngestOutcome> {
@@ -40,5 +40,6 @@ export async function ingestComposioEvent(event: ComposioEvent, store: IngestSto
   }
   const saved = await store.saveEvent({ ...base, status: 'pending', ignoreReason: null, signal: routed.signal })
   if (saved === 'stored') await store.touchTrigger(trigger.triggerId, new Date(now()).toISOString()).catch(() => {})
-  return { http: 200, result: saved }
+  // The owner from our own trigger record, so the route can bring that person's inbox check forward.
+  return saved === 'stored' ? { http: 200, result: saved, owner: trigger.owner } : { http: 200, result: saved }
 }
