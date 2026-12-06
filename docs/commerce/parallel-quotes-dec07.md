@@ -1,0 +1,12 @@
+# Commerce comparison P0 — 7 December 2026
+Refs #1671, coordination #1623. Base main f5da0edd. #1524 and #1661 remain separate drafts.
+## Contract
+Same Brain resolves request -> server validates exact route/class or canonical basket and selected delivery context -> server-owned run/owner scope -> per-provider consent and contract registry -> parallel bounded read -> normalized INR paise with mandatory fees, source evidence and expiry -> coverage and lowest among comparable returned quotes only. Fixture and live modes cannot mix. No model-generated quotes.
+Existing main lib/commerce/evidence.ts and swiggy-read.ts enforce verified cart evidence and exact provider SKU matching. Future adapter must validate canonical cross-provider SKU equivalence and address mapping, not merely echo scope. Existing cart read must never mutate cart to obtain a total. Provider grant resolver must read authoritative state, not caller data; recheck before outbound request and after, honor AbortSignal. No guarantee of cancellation for noncompliant adapters. No adapter registered or route exposed in this slice.
+## Integration gates
+- Verify provider authorization and read-only schema, per owner consent/credential lease and source evidence. Never turn OAuth availability into claim of partner approval. Mobility: Uber/Ola/Rapido; grocery: Blinkit/Zepto/Instamart. All live comparison adapters remain unregistered.
+- Add preview-only fixture interface, then authorized staging routes with Hachi governance, rate limits, scope validation, consent revocation, evidence storage and RLS. No client-selected adapter/owner/mode.
+- #1661 has active checkout governance edits, #1524 has separate purchase and signed rewards advisory contracts. Reconcile on reviewed release lineage; no import from unmerged drafts, no direct booking/payment bypass. Existing cart verification stays intact.
+- CreditIQ advice separate from payable, no assumed issuer benefit. Exact approval + revalidation + durable dispatch claim + merchant readback before any write.
+## Test
+npx tsx scripts/verify-parallel-commerce-quotes.mts (fixture only). Registered as separate manifest. Repository exact/composed CI and independent review required; no production deployment/flags, migration or provider traffic.
