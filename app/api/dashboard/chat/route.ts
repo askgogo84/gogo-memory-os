@@ -524,7 +524,7 @@ async function handleChatPost(req: NextRequest) {
         return NextResponse.json(cartView)
       }
     }
-    if (/^(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+|pls\s+)?(?:(?:can|could|will)\s+you\s+)?(?:please\s+)?(?:order|buy|get|add|find|i\s|i')/i.test(originalUserText) && !/\b(?:swiggy|instamart|dineout|scenes|zomato|zepto|blinkit)\b/i.test(originalUserText)) {
+    if (/^(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+|pls\s+)?(?:(?:can|could|will)\s+you\s+)?(?:please\s+)?(?:order|buy|get|add|find|show\s+(?!(?:me\s+)?(?:my|all|the|our|your)\b)|i\s|i')/i.test(originalUserText) && !/\b(?:swiggy|instamart|dineout|scenes|zomato|zepto|blinkit)\b/i.test(originalUserText)) {
       const chooser: any = await import('@/lib/commerce/provider-choice').catch(() => null)
       const ready = typeof chooser?.defaultProviderReady === 'function' ? await chooser.defaultProviderReady(actor.legacyTelegramId) : false
       const kind = ready && typeof chooser?.classifyCommerceAsk === 'function' ? chooser.classifyCommerceAsk(originalUserText) : null

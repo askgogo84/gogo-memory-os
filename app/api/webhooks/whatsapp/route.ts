@@ -1247,7 +1247,7 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
         return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
       }
     }
-    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /^(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+|pls\s+)?(?:(?:can|could|will)\s+you\s+)?(?:please\s+)?(?:order|buy|get|add|find|i\s|i')/i.test(originalText) && !/\b(?:swiggy|instamart|dineout|scenes|zomato|zepto|blinkit)\b/i.test(originalText)) {
+    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /^(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+|pls\s+)?(?:(?:can|could|will)\s+you\s+)?(?:please\s+)?(?:order|buy|get|add|find|show\s+(?!(?:me\s+)?(?:my|all|the|our|your)\b)|i\s|i')/i.test(originalText) && !/\b(?:swiggy|instamart|dineout|scenes|zomato|zepto|blinkit)\b/i.test(originalText)) {
       const chooser: any = await import('@/lib/commerce/provider-choice').catch(() => null)
       const ready = typeof chooser?.defaultProviderReady === 'function' ? await chooser.defaultProviderReady(resolvedUser.telegramId) : false
       const kind = ready && typeof chooser?.classifyCommerceAsk === 'function' ? chooser.classifyCommerceAsk(originalText) : null

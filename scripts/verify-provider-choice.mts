@@ -48,3 +48,16 @@ assert.equal(tableSentence('I need a table for four at Bologna Indiranagar on Fr
 for (const text of ['Table for 2 please', 'table for the meeting room at the office', 'Table of contents for 2 chapters at the end'])
   assert.equal(tableSentence(text), null, text)
 console.log('6 Dec routing additions passed')
+// 6 Dec WhatsApp: "Show me biryani options near me" never reached classifyCommerceAsk; the route's entry gate
+// listed order|buy|get|add|find only, so it went to web search. Both routes' gates now let "show" through.
+{
+  const {readFileSync} = await import('node:fs')
+  for (const route of ['app/api/webhooks/whatsapp/route.ts', 'app/api/dashboard/chat/route.ts'])
+    assert.match(readFileSync(route, 'utf8'), /\(\?:order\|buy\|get\|add\|find\|show\\s\+\(\?!\(\?:me\\s\+\)\?\(\?:my\|all\|the\|our\|your\)\\b\)\|i\\s\|i'\)\/i\.test\(/, route)
+  // "Show my calendar", "Show my watches" and the like stay with their own features.
+  const gate = /^(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+|pls\s+)?(?:(?:can|could|will)\s+you\s+)?(?:please\s+)?(?:order|buy|get|add|find|show\s+(?!(?:me\s+)?(?:my|all|the|our|your)\b)|i\s|i')/i
+  assert.ok(gate.test('Show me biryani options near me'))
+  assert.ok(gate.test('show pizza places'))
+  for (const t of ['Show my Calendar today', 'Show my watches', 'Show all reminders', 'show the latest news', 'Show me all my Google Calendar events for 25 October 2026', 'show me my reminders']) assert.ok(!gate.test(t), t)
+  console.log('Entry gates admit "show me <dish>"')
+}
