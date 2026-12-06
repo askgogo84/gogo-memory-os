@@ -143,3 +143,16 @@ assert.deepEqual(dineoutTimeAndGuests('slots at Toit Indiranagar'), {})
   assert.deepEqual(pickDineoutTimes(day, {minutes: 300}, 3).length, 3, 'nothing within two hours: a spread of the day instead')
 }
 console.log('Dineout live-layout slots, asked time and party size passed')
+{ // 6 Dec: a venue Dineout does not list is marked notFound, so a default table ask can go to the venue's own page.
+  const none = await ask('Table for 2 at Toit Indiranagar tonight at 8pm on Dineout', {client: () => ({readTool: (async () => ({restaurants: []})) as CommerceMcpClient['readTool']})})
+  assert.equal(none?.notFound, true, 'no Dineout results for a named venue')
+  const other = await ask('Table for 2 at Toit Indiranagar tonight at 8pm on Dineout', {client: () => ({readTool: (async () => ({restaurants: [{id: 'x', name: 'Example Kitchen', locality: 'Indiranagar'}]})) as CommerceMcpClient['readTool']})})
+  assert.equal(other?.status, 'blocked')
+  assert.equal(other?.notFound, true, 'results, but none is the venue')
+  assert.equal((await ask(query, {client: () => ({readTool: (async () => ({restaurants: []})) as CommerceMcpClient['readTool']})}))?.notFound, undefined, 'a cuisine search with no results stays a reply')
+  const found = await ask('Check slots at Example Kitchen in Indiranagar, Bengaluru on 2026-12-04 on Swiggy Dineout')
+  assert.equal(found?.notFound, undefined)
+  for (const route of ['app/api/dashboard/chat/route.ts', 'app/api/webhooks/whatsapp/route.ts'])
+    assert.match((await import('node:fs')).readFileSync(route, 'utf8'), /if \(outing\?\.text && !\(table && outing\.notFound\)\)/, route)
+  console.log('Dineout not-found hands a default table ask to the venue page')
+}

@@ -549,7 +549,8 @@ async function handleChatPost(req: NextRequest) {
           ? import('@/lib/commerce/swiggy-dineout-chat').then((m: any) => m.trySwiggyDineoutChat({telegramId: actor.legacyTelegramId, text: table}))
           : import('@/lib/commerce/swiggy-scenes-chat').then((m: any) => m.trySwiggyScenesChat({telegramId: actor.legacyTelegramId, text: scene}))).catch((err: any) => { console.error('SWIGGY_OUTING_FAILED:', String(err?.message || err).slice(0, 160)); return null })
         : null
-      if (outing?.text) {
+      // A table ask that never named Dineout, for a venue Dineout does not list, continues to the venue's own page.
+      if (outing?.text && !(table && outing.notFound)) {
         await saveConversation(user.telegram_id,text,outing.text)
         return NextResponse.json(outing)
       }

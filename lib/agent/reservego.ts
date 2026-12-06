@@ -34,6 +34,24 @@ function blockedRestaurantPageHost(hostname: string): boolean {
     || host.endsWith('.home.arpa')
 }
 
+// 6 Dec live: "Table for 2 at Toit Indiranagar tonight at 8pm" found toit.in/bangalore-reservation. That page embeds
+// ReserveGo, but production never fetches a discovered venue page (SSRF, below), so the widget stayed hidden and the
+// cloud browser spent its whole budget on the 3-step widget. Venue pages whose embedded outlet has been observed are
+// listed here, keyed by host and path, so the read goes straight to the public times feed. Same outlet as the
+// 19 Oct fixture in scripts/verify-reservego-feed.mts.
+const KNOWN_EMBEDDED_OUTLETS: Record<string, string> = {
+  'toit.in/bangalore-reservation': '63c18b9791da76efde2d82ec',
+}
+export function knownEmbeddedReservego(url: string): {outletId: string; widgetUrl: string} | null {
+  try {
+    const u = new URL(url)
+    if (u.protocol !== 'https:' || u.username || u.password || u.port) return null
+    const key = u.hostname.toLowerCase().replace(/^www\./, '') + u.pathname.toLowerCase().replace(/\/+$/, '')
+    const outletId = KNOWN_EMBEDDED_OUTLETS[key]
+    return outletId ? {outletId, widgetUrl: `https://widget.reservego.co/reserveOutlets/${outletId}?source=9`} : null
+  } catch { return null }
+}
+
 /** Recognize verified ReserveGo widget links without reading any provider site. */
 // Production MUST NOT directly fetch an arbitrary discovered restaurant URL: it can
 // point at private networks or redirect to an internal service (SSRF). The caller
@@ -42,7 +60,7 @@ function blockedRestaurantPageHost(hostname: string): boolean {
 export async function findReservegoWidget(url: string, fetcher?: typeof fetch): Promise<{outletId: string; widgetUrl: string} | null> {
   const direct = reservegoOutletId(url)
   if (direct) return {outletId: direct, widgetUrl: url}
-  if (!fetcher) return null
+  if (!fetcher) return knownEmbeddedReservego(url)
   try {
     const u = new URL(url)
     if (u.protocol !== 'https:' || u.username || u.password || u.port || blockedRestaurantPageHost(u.hostname)) return null

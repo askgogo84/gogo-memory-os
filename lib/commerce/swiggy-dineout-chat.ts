@@ -6,7 +6,9 @@ import {withSwiggyAttribution} from './swiggy-attribution'
 import {readDineoutRestaurants, readDineoutSlots} from './swiggy-read'
 import {resolveIndiaPlace} from '../agent/india-locality'
 
-type DineoutResult = {text: string; handledBy: 'swiggy-dineout-chat'; status: 'completed' | 'blocked'; capability: 'commerce'; risk: 'low'; mutated: false}
+// notFound: no Dineout listing matched the venue. A table ask that never named Dineout then goes to the venue's own
+// booking page instead (6 Dec: Toit Indiranagar is not on Dineout).
+type DineoutResult = {text: string; handledBy: 'swiggy-dineout-chat'; status: 'completed' | 'blocked'; capability: 'commerce'; risk: 'low'; mutated: false; notFound?: true}
 const discoveryExample = 'Find Italian restaurants in Indiranagar, Bengaluru on Swiggy Dineout'
 const slotExample = 'Check slots at <restaurant> in Indiranagar, Bengaluru on YYYY-MM-DD on Swiggy Dineout'
 const dineoutUrl = 'https://www.swiggy.com/dineout'
@@ -145,7 +147,7 @@ export async function trySwiggyDineoutChat(input: {telegramId: string | number; 
     const neighbourhood = normalized(ask.area.split(',')[0])
     const local = found.filter(row => (' ' + normalized(row.locality) + ' ').includes(' ' + neighbourhood + ' '))
     const restaurants = ask.date || !local.length ? found : local
-    if (!restaurants.length) return result(withSwiggyAttribution('Dineout returned no matching restaurants near ' + ask.area + '.', 'dineout'))
+    if (!restaurants.length) return {...result(withSwiggyAttribution('Dineout returned no matching restaurants near ' + ask.area + '.', 'dineout')), ...(ask.date ? {notFound: true as const} : {})}
     if (ask.date) {
       // 4 Dec production: "Bologna" did not match "Bologna Italian Restaurant". An exact name wins; otherwise a short
       // name is accepted only when it is the start of exactly one result, preferring the named neighbourhood. Two or
@@ -155,7 +157,7 @@ export async function trySwiggyDineoutChat(input: {telegramId: string | number; 
       const starts = (rows: typeof restaurants) => rows.filter(row => (normalized(row.name) + ' ').startsWith(wanted + ' '))
       const matches = exact.length ? exact : starts(local).length ? starts(local) : starts(restaurants)
       if (matches.length > 1) return result(withSwiggyAttribution('More than one Dineout restaurant matches "' + ask.query + '":\n' + matches.slice(0, 5).map(row => row.name + ' · ' + row.locality).join('\n') + '\n\nSay which one, with its full name.', 'dineout'), 'blocked')
-      if (matches.length !== 1) return result(withSwiggyAttribution('I could not identify one exact Dineout restaurant. Try its full name and locality.', 'dineout'), 'blocked')
+      if (matches.length !== 1) return {...result(withSwiggyAttribution('I could not identify one exact Dineout restaurant. Try its full name and locality.', 'dineout'), 'blocked'), notFound: true}
       const restaurant = matches[0]
       venue = restaurant.name
       const slots = await readDineoutSlots(client, restaurant.id, ask.date, point.lat, point.lng)

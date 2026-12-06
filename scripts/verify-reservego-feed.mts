@@ -52,3 +52,10 @@ assert.ok(fast > 0 && fast < browser, 'feed read runs before the browser read')
 assert.match(src, /RESERVEGO_FEED_FAILED/, 'feed failure falls back to the browser read')
 assert.match(src, /reservego\\\.co\(\?:m\)\?\$/, 'widget.reservego.co counts as first party')
 process.stdout.write('ReserveGo feed: outlet discovery, slot parsing (open/full/closed/fee), errors, wired before the browser read.\n')
+
+// 6 Dec live: Toit's own page (no fetcher in production) now maps to its observed ReserveGo outlet.
+for (const page of ['https://toit.in/bangalore-reservation', 'https://www.toit.in/bangalore-reservation/', 'https://TOIT.in/Bangalore-Reservation'])
+  assert.deepEqual(await rg.findReservegoWidget(page), {outletId: OUTLET, widgetUrl: WIDGET}, page)
+for (const page of ['http://toit.in/bangalore-reservation', 'https://toit.in/mumbai-reservation', 'https://toit.in.evil.example/bangalore-reservation', 'https://toit.in:8443/bangalore-reservation'])
+  assert.equal(await rg.findReservegoWidget(page), null, page)
+console.log('ReserveGo known venue pages: Toit Bengaluru reads the feed without a browser.')
