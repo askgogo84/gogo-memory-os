@@ -140,7 +140,7 @@ async function moveTickets(owner: string, held: Held, offer: TicketOffer, status
   return true
 }
 /** The city of the Swiggy Home address, read from the Food server (Scenes has no address tool). */
-async function swiggyHomeCity(accessToken: string): Promise<string | null> {
+export async function swiggyHomeCity(accessToken: string): Promise<string | null> {
   const book = await readSwiggyAddressBook(new CommerceMcpClient('swiggy', 'food', accessToken))
   const home = book.addresses.length === 1 ? book.addresses[0] : book.addresses.find(row => row.category === 'Home' || /^home$/i.test(row.label.trim()))
   return home ? resolveIndiaPlace(home.addressLine).city || null : null

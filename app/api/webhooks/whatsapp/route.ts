@@ -1210,6 +1210,19 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
         return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
       }
     }
+    // 6 Dec (owner: one flow for a trip). "Plan a trip to Goa next weekend": live hotels (BOOK n), live fares as a
+    // follow-up, things to do and weather in one reply. Nothing is booked here. Typed text only.
+    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /^\s*(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+|can you\s+|could you\s+)?(?:help me\s+)?(?:plan|organi[sz]e|arrange)\s+(?:a\s+|my\s+|our\s+|me\s+a\s+|us\s+a\s+)?(?:short\s+|quick\s+|family\s+|weekend\s+)?(?:trip|getaway|holiday|vacation|break)\s+to\s/i.test(originalText)) {
+      const tripReply: any = await import('@/lib/agent/trip-planner').then(async (m: any) => typeof m?.tryPlanTrip === 'function' ? m.tryPlanTrip({
+        actor: await resolveAgentActor({ telegramId: String(resolvedUser.telegramId), whatsappId: resolvedUser.whatsappId || from, surface: 'whatsapp' }), surface: 'whatsapp', text: originalText}) : null)
+        .catch((err: any) => { console.error('TRIP_PLAN_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+      if (tripReply?.text) {
+        await saveConversation(resolvedUser.telegramId, 'user', text)
+        await saveConversation(resolvedUser.telegramId, 'assistant', tripReply.text)
+        await sendWhatsAppMessage(from, tripReply.text)
+        return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
+      }
+    }
     // 6 Dec (owner: all use cases live). "BOOK 2" after a live hotel list: prebook that offer and send the private
     // payment link. Binds only to the hotel list it answers; otherwise the module returns nothing. Typed text only.
     if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /^\s*book\s+(?:hotel\s+|option\s+|#)?[1-5]\s*[.!]*\s*$/i.test(originalText)) {

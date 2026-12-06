@@ -57,9 +57,16 @@ type Deps = {
   save?: (owner: string, booking: HotelBooking, surface: string) => Promise<string | null>
 }
 
+/** The newest of the last three assistant messages that offered hotels to book (a trip plan's flight fares can arrive
+ *  after its hotel list), or the latest message when none did. */
 async function lastAssistantText(owner: string) {
-  const {data} = await supabaseAdmin.from('conversations').select('content').eq('telegram_id', owner).eq('role', 'assistant').order('created_at', {ascending: false}).limit(1).maybeSingle()
-  return String(data?.content || '')
+  const {data} = await supabaseAdmin.from('conversations').select('content').eq('telegram_id', owner).eq('role', 'assistant').order('created_at', {ascending: false}).limit(3)
+  const rows = (data || []).map(row => String(row.content || ''))
+  return rows.find(offersHotels) || rows[0] || ''
+}
+/** Pure. A message that offered live hotels to book: a hotel list, or a trip plan that contains one. */
+export function offersHotels(text: string) {
+  return text.includes(HOTEL_BOOK_NOTE) && (/^Hotels in /.test(text) || /^Trip to /.test(text))
 }
 async function latestHotelSearch(owner: string) {
   const {data, error} = await supabaseAdmin.from('agent_runs').select('id,metadata_json').eq('telegram_id', owner).eq('type', 'travel_research')
@@ -88,7 +95,7 @@ export async function tryHotelBooking(params: {telegramId: string | number; surf
   if (!n || !/^-?\d{1,16}$/.test(owner)) return null
   // BOOK <n> binds only to the hotel list it answers.
   const said = await (deps.lastAssistant || lastAssistantText)(owner).catch(() => '')
-  if (!said.includes(HOTEL_BOOK_NOTE) || !/^Hotels in /.test(said)) return null
+  if (!offersHotels(said)) return null
   const search = await (deps.latestSearch || latestHotelSearch)(owner).catch(() => null)
   const meta = search?.metadata
   const now = (deps.now || Date.now)()
