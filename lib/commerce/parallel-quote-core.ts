@@ -76,6 +76,8 @@ export async function compareQuotes(input:{
     if(adapters.has(adapter.provider)) throw new Error('duplicate_quote_adapter')
     adapters.set(adapter.provider,adapter)
   }
+  // Keep private grant snapshots separate from the returned quotes.
+  const checkedGrants=new Map<Provider,Consent>()
   const results=await Promise.all(input.providers.map(async(p):Promise<Result>=>{
     const a=adapters.get(p)
     if(!a||a.mode!==input.mode) return {provider:p,status:'unconfigured'}
@@ -94,7 +96,9 @@ export async function compareQuotes(input:{
         if(controller.signal.aborted) return {provider:p,status:'timeout'}
         if(!validConsent(current,scope,p,now())||current.grantId!==snapshot.grantId)
           return {provider:p,status:'consent_required'}
-        return normalize(raw,scope,p,input.mode,now())
+        const result=normalize(raw,scope,p,input.mode,now())
+        if(result.status==='quoted') checkedGrants.set(p,Object.freeze({...current}))
+        return result
       }
       const deadline=new Promise<Result>(resolve=>{
         timer=setTimeout(()=>{controller.abort();resolve({provider:p,status:'timeout'})},timeoutMs)
@@ -103,10 +107,37 @@ export async function compareQuotes(input:{
     }catch{return {provider:p,status:'provider_error'}}
     finally{if(timer!==undefined)clearTimeout(timer)}
   }))
-  // A quick quote can expire while another provider is still responding.
+  // A fast provider can be revoked while another provider is still responding.
+  // Recheck all successful reads concurrently, with a separate bounded publication window.
+  // This is not an atomic revocation fence; a future live publisher must enforce that at dispatch.
+  const publishGrants=new Map<Provider,Consent>()
+  const rechecked=await Promise.all(results.map(async(r):Promise<Result>=>{
+    if(r.status!=='quoted') return r
+    const before=checkedGrants.get(r.provider)
+    if(!before||before.expiresAt<=now()) return {provider:r.provider,status:'consent_required'}
+    let timer:ReturnType<typeof setTimeout>|undefined
+    try {
+      const check=async():Promise<Result>=>{
+        const current=await input.consent(scope.owner,r.provider,scope.service)
+        if(!validConsent(current,scope,r.provider,now())||current.grantId!==before.grantId)
+          return {provider:r.provider,status:'consent_required'}
+        publishGrants.set(r.provider,Object.freeze({...current,expiresAt:Math.min(before.expiresAt,current.expiresAt)}))
+        return r
+      }
+      return await Promise.race([check(),new Promise<Result>(resolve=>{
+        timer=setTimeout(()=>resolve({provider:r.provider,status:'timeout'}),timeoutMs)
+      })])
+    }catch{return {provider:r.provider,status:'provider_error'}}
+    finally{if(timer!==undefined)clearTimeout(timer)}
+  }))
   const finalTime=now()
-  const fresh:Result[]=results.map(r=>r.status==='quoted'&&r.quote.expiresAt<=finalTime?
-    {provider:r.provider,status:'stale'}:r)
+  const fresh:Result[]=rechecked.map(r=>{
+    if(r.status!=='quoted') return r
+    const grant=publishGrants.get(r.provider)
+    if(!grant||grant.expiresAt<=finalTime) return {provider:r.provider,status:'consent_required'}
+    if(r.quote.expiresAt<=finalTime) return {provider:r.provider,status:'stale'}
+    return r
+  })
   const ranked=fresh.flatMap(r=>r.status==='quoted'?[r.quote]:[]).sort((a,b)=>
     a.payablePaise-b.payablePaise||a.provider.localeCompare(b.provider))
   return {
