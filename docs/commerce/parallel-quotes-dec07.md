@@ -10,3 +10,8 @@ Existing main lib/commerce/evidence.ts and swiggy-read.ts enforce verified cart 
 - CreditIQ advice separate from payable, no assumed issuer benefit. Exact approval + revalidation + durable dispatch claim + merchant readback before any write.
 ## Test
 npx tsx scripts/verify-parallel-commerce-quotes.mts (fixture only). Registered as separate manifest. Repository exact/composed CI and independent review required; no production deployment/flags, migration or provider traffic.
+
+## Offline preview slice (7 Dec)
+- `/dashboard/commerce-preview` is available only on Vercel preview, with `COMMERCE_COMPARE_FIXTURE_PREVIEW=on` and exact numeric owner membership in `COMMERCE_COMPARE_FIXTURE_OWNERS` (comma-separated). Default deny on every other deployment, missing flags, unlisted or unauthenticated owner. No settings have been applied.
+- Authenticated server page, no new API or mutation; four fixed scenarios: full mobility coverage, partial grocery coverage, simulated denied consent, mismatched basket. No personal route, user merchant ID or token; fixed synthetic scope and grants; projected display fields only; no external traffic. GET only renders a deterministic simulation, not a live read or action. Preview auth still needs an isolated signed-in browser acceptance; static route checks do not establish that.
+- Run `npx tsx scripts/verify-parallel-commerce-preview.mts`; manifest added. Prior exact e635ef78 CI 47692188673 and composed CI 47692188585 successful; new head must independently pass. Keep preview env unset until review; never enable live flags from this gate. Preview page intentionally not linked in global navigation. Production financial confirmation review remains independently blocked in #1661 and not addressed here.
