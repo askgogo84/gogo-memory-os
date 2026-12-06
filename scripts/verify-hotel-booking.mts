@@ -80,3 +80,31 @@ assert.match(src, /payment: \{method: 'TRANSACTION_ID', transactionId: b\.transa
 for (const route of ['app/api/dashboard/chat/route.ts', 'app/api/webhooks/whatsapp/route.ts'])
   assert.ok(readFileSync(route, 'utf8').includes("import('@/lib/agent/hotel-booking')"), route)
 console.log('Hotel booking: BOOK n prebooks the shown offer, private link last, Nuitée card form, book once on return')
+
+// 6 Dec: cancelling a booked hotel — ask shows the cost, only CANCEL HOTEL answering it sends one PUT.
+{
+  assert.equal(hb.parseHotelCancel('cancel my hotel'), 'ask')
+  assert.equal(hb.parseHotelCancel('Cancel my hotel booking in Goa'), 'ask')
+  assert.equal(hb.parseHotelCancel('CANCEL HOTEL'), 'confirm')
+  assert.equal(hb.parseHotelCancel('cancel my flight'), null)
+  const booked = {...saved, stage: 'booked', bookingId: 'BK1', checkin: '2030-01-10', checkout: '2030-01-12', refundable: true, cancelBy: '2030-01-08 23:59:00', price: 9150, currency: 'INR'}
+  let row: any = {id: 'run-b', updatedAt: 'u1', booking: booked}, calls: any[] = [], said = ''
+  const cdeps = (over: any = {}) => ({key: 'k', now: () => NOW, latestBooked: async () => row, lastAssistant: async () => said,
+    move: async (r: any, b: any) => { row = b.stage === 'booked' ? {...row, booking: b} : null; r.updatedAt = 'moved'; return true },
+    fetchImpl: (async (url: string, init: any) => { calls.push({url, method: init.method}); return new Response(JSON.stringify({data: {status: 'CANCELLED', refundAmount: 9150}}), {status: 200}) }) as any, ...over})
+  const ask = await hb.tryHotelCancel({telegramId: '42', text: 'cancel my hotel'}, cdeps())
+  assert.match(ask!.text, /^Cancel this hotel\?[\s\S]*Booking ID: BK1\nFree cancellation until 2030-01-08 23:59:00 \(provider time\), so you should get a full refund of ₹9,150\.\n\nReply CANCEL HOTEL to confirm\. Nothing is cancelled yet\.$/)
+  assert.equal(calls.length, 0, 'asking never cancels')
+  assert.equal(await hb.tryHotelCancel({telegramId: '42', text: 'CANCEL HOTEL'}, cdeps()), null, 'CANCEL HOTEL binds only to the ask')
+  said = ask!.text
+  const done = await hb.tryHotelCancel({telegramId: '42', text: 'CANCEL HOTEL'}, cdeps())
+  assert.match(done!.text, /^Hotel cancelled ✅[\s\S]*Cancelled without charges; refund ₹9,150\./)
+  assert.deepEqual(calls, [{url: 'https://book.liteapi.travel/v3.0/bookings/BK1?timeout=20', method: 'PUT'}])
+  row = {id: 'run-b', updatedAt: 'u2', booking: {...booked, refundable: false, cancelBy: null}}
+  assert.match((await hb.tryHotelCancel({telegramId: '42', text: 'cancel my hotel'}, cdeps()))!.text, /non-refundable: cancelling frees the room but you will not get your money back/)
+  row = {id: 'run-b', updatedAt: 'u3', booking: booked}; said = (await hb.tryHotelCancel({telegramId: '42', text: 'cancel my hotel'}, cdeps()))!.text
+  const refused = await hb.tryHotelCancel({telegramId: '42', text: 'CANCEL HOTEL'}, cdeps({fetchImpl: (async () => new Response(JSON.stringify({error: {code: 40901}}), {status: 409})) as any}))
+  assert.match(refused!.text, /did not accept the cancellation[\s\S]*stays booked/)
+  assert.equal(row?.booking?.stage, 'booked', 'a refused cancellation puts the booking back')
+  console.log('Hotel cancel: ask shows the cost, CANCEL HOTEL sends one PUT, refusals keep the booking')
+}

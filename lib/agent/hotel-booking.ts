@@ -18,7 +18,7 @@ const money = (amount: number, currency: string) => currency === 'INR' ? '₹' +
 
 export type Shown = {n: number; offerId: string; hotelId: string; hotel: string; room: string; board: string; total: number; currency: string; refundable: boolean; cancelBy: string | null}
 export type HotelBooking = {
-  stage: 'awaiting_payment' | 'booking' | 'booked' | 'failed' | 'unknown'
+  stage: 'awaiting_payment' | 'booking' | 'booked' | 'failed' | 'unknown' | 'cancelled'
   token_hash: string
   createdAt: string
   sandbox: boolean
@@ -205,4 +205,67 @@ async function notifyOwner(owner: string, text: string) {
   const {sendWhatsAppMessage} = await import('@/lib/channels/whatsapp')
   await sendWhatsAppMessage(phone, text)
   await supabaseAdmin.from('conversations').insert({telegram_id: owner, role: 'assistant', content: text}).then(() => {}, () => {})
+}
+
+// ── Cancelling a booked hotel (6 Dec) ─────────────────────────────────────────────────────────────────────────────
+// "cancel my hotel" shows the booking and what cancelling costs; only "CANCEL HOTEL", answering that message, sends
+// the one cancellation request (PUT /bookings/{id}). A non-refundable booking is cancelled only after the person has
+// been told it gives no refund.
+export const HOTEL_CANCEL_NOTE = 'Reply CANCEL HOTEL to confirm'
+export function parseHotelCancel(text: string): 'ask' | 'confirm' | null {
+  const value = String(text || '').trim().replace(/[.!]+$/, '')
+  if (/^cancel hotel$/i.test(value)) return 'confirm'
+  if (/^(?:please\s+)?cancel\s+(?:my|the)\s+(?:hotel|stay)(?:\s+booking)?(?:\s+(?:in|at)\s+[\p{L} .'-]{2,60})?$/iu.test(value)) return 'ask'
+  return null
+}
+async function latestAssistantText(owner: string) {
+  const {data} = await supabaseAdmin.from('conversations').select('content').eq('telegram_id', owner).eq('role', 'assistant').order('created_at', {ascending: false}).limit(1).maybeSingle()
+  return String(data?.content || '')
+}
+async function latestBookedHotel(owner: string) {
+  const {data, error} = await supabaseAdmin.from('agent_runs').select('id,updated_at,metadata_json').eq('telegram_id', owner).eq('type', 'hotel_booking')
+    .eq('metadata_json->hotel_booking->>stage', 'booked').order('started_at', {ascending: false, nullsFirst: false}).limit(1).maybeSingle()
+  const booking = (data?.metadata_json as any)?.hotel_booking as HotelBooking | undefined
+  return error || !data?.id || !booking?.bookingId ? null : {id: String(data.id), updatedAt: String(data.updated_at), booking}
+}
+export async function tryHotelCancel(params: {telegramId: string | number; text: string}, deps: {key?: string; fetchImpl?: typeof fetch; now?: () => number
+  lastAssistant?: (owner: string) => Promise<string>; latestBooked?: (owner: string) => Promise<{id: string; updatedAt: string; booking: HotelBooking} | null>
+  move?: typeof moveHotelBooking} = {}): Promise<HotelBookResult | null> {
+  const kind = parseHotelCancel(params.text)
+  const owner = String(params.telegramId || '')
+  if (!kind || !/^-?\d{1,16}$/.test(owner)) return null
+  const row = await (deps.latestBooked || latestBookedHotel)(owner).catch(() => null)
+  if (!row) return kind === 'ask' ? result('I could not find a hotel you booked through me. Bookings made elsewhere are cancelled with that site or the hotel.', 'blocked') : null
+  const b = row.booking
+  const today = new Date((deps.now || Date.now)() + 330 * 60_000).toISOString().slice(0, 10)
+  if (b.checkin <= today) return result(`${b.hotel} starts ${b.checkin}, so it can no longer be cancelled here. Contact the hotel directly. Booking ID: ${b.bookingId}`, 'blocked', row.id)
+  const freeUntil = b.refundable && b.cancelBy && b.cancelBy.slice(0, 10) >= today
+  const terms = freeUntil ? `Free cancellation until ${b.cancelBy} (provider time), so you should get a full refund of ${money(b.price, b.currency)}.`
+    : b.refundable ? 'The free cancellation window has passed; cancelling may carry a charge, and the refund (if any) is set by the hotel.'
+    : 'This booking is non-refundable: cancelling frees the room but you will not get your money back.'
+  if (kind === 'ask') return result([`Cancel this hotel?`, b.hotel, b.room, `${b.checkin} to ${b.checkout}`, `Booking ID: ${b.bookingId}`, terms, '', HOTEL_CANCEL_NOTE + '. Nothing is cancelled yet.'].join('\n'), 'paused', row.id)
+  const said = await (deps.lastAssistant || latestAssistantText)(owner).catch(() => '')
+  if (!said.includes(HOTEL_CANCEL_NOTE) || !said.includes(String(b.bookingId))) return null
+  const move = deps.move || moveHotelBooking
+  if (!await move(row, {...b, stage: 'cancelled'}, 'completed', 'Cancellation sent for booking ' + b.bookingId)) return result('That cancellation was already sent. Check your WhatsApp for the result.', 'blocked', row.id)
+  let http = 0, data: any = null, code: unknown = null
+  try {
+    const res = await (deps.fetchImpl || fetch)(`${BOOK_BASE}/bookings/${encodeURIComponent(String(b.bookingId))}?timeout=20`, {method: 'PUT', headers: {'X-API-Key': String(deps.key ?? process.env.LITEAPI_KEY ?? ''), accept: 'application/json'}, signal: AbortSignal.timeout(30_000)})
+    http = res.status
+    const body = await res.json().catch(() => null)
+    data = body?.data ?? body; code = body?.error?.code ?? null
+  } catch (error: any) { code = String(error?.name || 'error').slice(0, 40) }
+  const status = clean(data?.status, 40).toUpperCase()
+  if (http >= 200 && http < 300 && (status === 'CANCELLED' || status === 'CANCELLED_WITH_CHARGES' || http === 204)) {
+    const refund = Number(data?.refundAmount ?? data?.refund?.amount)
+    return result([`Hotel cancelled ✅`, b.hotel, `${b.checkin} to ${b.checkout}`, `Booking ID: ${b.bookingId}`,
+      status === 'CANCELLED_WITH_CHARGES' ? 'Cancelled with charges' + (Number.isFinite(refund) && refund > 0 ? `; refund ${money(refund, b.currency)}` : '; no refund') + '.'
+        : 'Cancelled without charges' + (Number.isFinite(refund) && refund > 0 ? `; refund ${money(refund, b.currency)}` : '') + '. Refunds usually reach your card in 5–10 working days.'].join('\n'), 'paused', row.id)
+  }
+  // Not cancelled: put the booking back as booked so it can be tried again.
+  await move(row, b, 'completed', 'Cancellation not accepted; booking stays confirmed.').catch(() => false)
+  console.warn('LITEAPI_CANCEL_NOT_DONE:', JSON.stringify({http, code, status: status || null}))
+  const busy = code === 40906 || code === '40906'
+  return result(busy ? `The hotel is updating this booking right now, so it was not cancelled yet. It stays confirmed. Say "cancel my hotel" again in a few minutes.`
+    : `The hotel did not accept the cancellation, so ${b.hotel} stays booked and nothing was refunded. Booking ID: ${b.bookingId}`, 'blocked', row.id)
 }

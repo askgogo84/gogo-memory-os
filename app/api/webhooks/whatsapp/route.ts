@@ -1223,6 +1223,17 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
         return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
       }
     }
+    // 6 Dec: "cancel my hotel" shows the cost of cancelling; only CANCEL HOTEL, answering it, cancels. Typed text only.
+    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /^\s*(?:(?:please\s+)?cancel\s+(?:my|the)\s+(?:hotel|stay)\b|cancel\s+hotel\s*[.!]*\s*$)/i.test(originalText)) {
+      const cancelReply: any = await import('@/lib/agent/hotel-booking').then((m: any) => typeof m?.tryHotelCancel === 'function' ? m.tryHotelCancel({telegramId: resolvedUser.telegramId, text: originalText}) : null)
+        .catch((err: any) => { console.error('HOTEL_CANCEL_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+      if (cancelReply?.text) {
+        await saveConversation(resolvedUser.telegramId, 'user', text)
+        await saveConversation(resolvedUser.telegramId, 'assistant', cancelReply.text)
+        await sendWhatsAppMessage(from, cancelReply.text)
+        return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
+      }
+    }
     // 6 Dec (owner: all use cases live). "BOOK 2" after a live hotel list: prebook that offer and send the private
     // payment link. Binds only to the hotel list it answers; otherwise the module returns nothing. Typed text only.
     if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /^\s*book\s+(?:hotel\s+|option\s+|#)?[1-5]\s*[.!]*\s*$/i.test(originalText)) {
