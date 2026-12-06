@@ -1,5 +1,5 @@
 // Read-only Swiggy Scenes discovery: events, live music, comedy, parties near a named area.
-// No cart, order or payment tool is reachable from here (see READ_TOOLS in mcp.ts).
+// No cart, order or payment tool is reachable from here; buying tickets is lib/commerce/scenes-tickets.ts.
 import {searchPlaces} from '../agent/places-search'
 import {readCommerceConnection} from './connection-store'
 import {CommerceMcpClient, CommerceMcpError} from './mcp'
@@ -47,7 +47,7 @@ export async function trySwiggyScenesChat(input: {telegramId: string | number; t
 } = {}): Promise<ScenesResult | null> {
   if (!/^(?:please\s+)?(?:find|search for|show me|list|what)\b/i.test(input.text.trim()) || !/\b(?:on|using|via)\s+(?:swiggy\s+)?scenes\b/i.test(input.text)) return null
   const ask = parseScenesAsk(input.text)
-  if (!ask) return result('For Swiggy Scenes, name the kind of event and the area and city. Try: ' + example + '. I can look up events but not book tickets.', 'blocked')
+  if (!ask) return result('For Swiggy Scenes, name the kind of event and the area and city. Try: ' + example + '. To buy tickets, say: book 2 tickets for <event name>.', 'blocked')
   if (!(deps.enabled ?? (() => commerceEnabled('swiggy', input.telegramId)))()) return result('Swiggy Scenes access is disabled for this AskGogo account.', 'blocked')
   const owner = String(input.telegramId)
   if (!/^-?\d{1,16}$/.test(owner)) return null
@@ -100,13 +100,13 @@ export async function trySwiggyScenesChat(input: {telegramId: string | number; t
           if (name && clean(row?.eventId, 80) && cityNames.some(alias => where.includes(' ' + alias + ' '))) suggestions.push([name, location].filter(Boolean).join(' · '))
         }
         if (suggestions.length) return result(withSwiggyAttribution('Scenes matches for "' + ask.query + '" in ' + (city.city || ask.area) + '\n' + suggestions.join('\n')
-          + '\n\nDates and prices are shown in the Swiggy app under Scenes. I can look these up but not book tickets. Nothing was booked.', 'scenes'))
+          + '\n\nTo see shows and buy tickets, say: book 2 tickets for <event name>. Nothing was booked.', 'scenes'))
       }
     }
     if (!listed.length) return result(withSwiggyAttribution('Scenes returned no events near ' + ask.area + '.', 'scenes'))
     const rows = listed.slice(0, 6).map(event => [event.name, [event.venue, event.area].filter(Boolean).join(', '), event.date, event.price].filter(Boolean).join(' · '))
     const note = matched ? '' : '\n\nNothing matched "' + ask.query + '" exactly, so these are the events Scenes lists nearby.'
-    return result(withSwiggyAttribution(heading + '\n' + rows.join('\n') + note + '\n\nI can look these up but not book tickets; book in the Swiggy app under Scenes. Nothing was booked.', 'scenes'))
+    return result(withSwiggyAttribution(heading + '\n' + rows.join('\n') + note + '\n\nTo buy tickets, say: book 2 tickets for <event name>. Nothing was booked.', 'scenes'))
   } catch (error) {
     if (error instanceof CommerceMcpError && error.reason === 'reauth_required') return result('Reconnect your Swiggy account to search Scenes: ' + connectLink, 'blocked')
     console.warn('SCENES_READ_FAILED:', JSON.stringify({stage, reason: error instanceof CommerceMcpError ? error.reason : error instanceof Error && /^commerce_[a-z_]+$/.test(error.message) ? error.message : error instanceof Error ? error.name : 'unknown'}))

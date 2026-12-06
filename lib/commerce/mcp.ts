@@ -15,8 +15,9 @@ const READ_TOOLS: Record<CommerceProvider, Partial<Record<CommerceServer, readon
     // Dineout reads only. book_table, create_cart and payment tools are deliberately absent: a booking needs its own
     // durable, explicitly approved executor (like instamart-cart) before any write exists.
     dineout: ['search_restaurants_dineout', 'get_restaurant_details', 'get_available_slots', 'get_booking_status'],
-    // Scenes (events) reads only. create_event_cart, place_event_order, confirm_order and payment tools are absent.
-    scenes: ['discover_events', 'get_events_collection', 'search_events', 'get_event_details', 'list_event_shows'],
+    // Scenes (events) reads. The ticket cart, payment options and order tools are reachable only through the dedicated
+    // methods below, used by lib/commerce/scenes-tickets.ts after the person picked a show and replied BOOK TICKETS.
+    scenes: ['discover_events', 'get_events_collection', 'search_events', 'get_event_details', 'list_event_shows', 'get_event_booking_status'],
   },
   zepto: {}, // Populate only after the authenticated provider catalogue/schema is verified.
 }
@@ -156,16 +157,44 @@ export class CommerceMcpClient {
       ...(Number.isFinite(args.lat) && Number.isFinite(args.lng) && Math.abs(args.lat!) <= 90 && Math.abs(args.lng!) <= 180 ? {lat: args.lat, lng: args.lng} : {})}
   }
   async checkPaymentStatus(args: {paasId: string; orderId?: string; addressId?: string; cartId?: string; lat?: number; lng?: number}) {
-    if (this.provider !== 'swiggy' || (this.server !== 'grocery' && this.server !== 'food')) throw new CommerceMcpError('tool_not_allowed')
+    if (this.provider !== 'swiggy' || (this.server !== 'grocery' && this.server !== 'food' && this.server !== 'scenes')) throw new CommerceMcpError('tool_not_allowed')
     if (!args.paasId || args.paasId.length > 256 || (args.orderId !== undefined && (!args.orderId || args.orderId.length > 256))) throw new CommerceMcpError('invalid_response')
     await this.initialize()
     return this.orderData(await this.rpc('tools/call', {name: 'check_payment_status', arguments: {paasId: args.paasId, ...(args.orderId ? {orderId: args.orderId} : {}), ...this.echo(args)}}))
   }
   async confirmPaidOrder(args: {orderId: string; paasId: string; transactionId?: string; addressId?: string; cartId?: string; lat?: number; lng?: number}) {
-    if (this.provider !== 'swiggy' || (this.server !== 'grocery' && this.server !== 'food')) throw new CommerceMcpError('tool_not_allowed')
+    if (this.provider !== 'swiggy' || (this.server !== 'grocery' && this.server !== 'food' && this.server !== 'scenes')) throw new CommerceMcpError('tool_not_allowed')
     if (!args.orderId || args.orderId.length > 256 || !args.paasId || args.paasId.length > 256 || (args.transactionId !== undefined && (!args.transactionId || args.transactionId.length > 256))) throw new CommerceMcpError('invalid_response')
     await this.initialize()
     return this.orderData(await this.rpc('tools/call', {name: 'confirm_order', arguments: {orderId: args.orderId, paasId: args.paasId, ...(args.transactionId && this.server !== 'food' ? {transactionId: args.transactionId} : {}), ...this.echo(args)}}))
+  }
+  // 6 Dec (owner: all use cases live). Event tickets, used only by lib/commerce/scenes-tickets.ts. The cart is created
+  // after the person picked one show and ticket type; the order is sent once, after the summary and BOOK TICKETS; paid
+  // tickets are UPI only (the person pays in their own UPI app). Field names are logged, never values.
+  async createEventCart(args: {venueId: string; showId: number; ticketId: string; showTime: number; guestCount: number; latitude: number; longitude: number}) {
+    if (this.provider !== 'swiggy' || this.server !== 'scenes') throw new CommerceMcpError('tool_not_allowed')
+    if (!args.venueId || args.venueId.length > 256 || !args.ticketId || args.ticketId.length > 256 || !Number.isSafeInteger(args.showId) || !Number.isSafeInteger(args.showTime) || args.showTime * 1000 <= Date.now()
+      || !Number.isSafeInteger(args.guestCount) || args.guestCount < 1 || args.guestCount > 20 || !Number.isFinite(args.latitude) || !Number.isFinite(args.longitude) || Math.abs(args.latitude) > 90 || Math.abs(args.longitude) > 180) throw new CommerceMcpError('invalid_response')
+    await this.initialize()
+    const out = this.orderData(await this.rpc('tools/call', {name: 'create_event_cart', arguments: {...args}}))
+    console.warn('SCENES_CART_RESULT:', JSON.stringify({refused: out.refused, keys: out.data ? Object.keys(out.data).sort().slice(0, 16) : null, mode: typeof out.data?.checkoutMode === 'string' ? out.data.checkoutMode.slice(0, 20) : null}))
+    return out
+  }
+  async readEventPaymentOptions(cartKey: string) {
+    if (this.provider !== 'swiggy' || this.server !== 'scenes' || !cartKey || cartKey.length > 512) throw new CommerceMcpError('tool_not_allowed')
+    await this.initialize()
+    const out = this.orderData(await this.rpc('tools/call', {name: 'get_payment_options', arguments: {cartKey}}))
+    if (out.refused || !out.data) throw new CommerceMcpError('provider_unavailable')
+    return out.data
+  }
+  async placeEventOrder(args: {cartKey: string; free?: {venueId: string; showId: number; ticketId: string; showTime: number; guestCount: number; latitude: number; longitude: number}; intentApp?: string; qr?: boolean}) {
+    if (this.provider !== 'swiggy' || this.server !== 'scenes') throw new CommerceMcpError('tool_not_allowed')
+    if (!args.cartKey || args.cartKey.length > 512 || (args.free && (args.intentApp || args.qr)) || (!args.free && !args.intentApp && !args.qr) || (args.intentApp !== undefined && (!args.intentApp || args.intentApp.length > 180)) || (args.intentApp && args.qr)) throw new CommerceMcpError('invalid_response')
+    await this.initialize()
+    const call = args.free ? {cartKey: args.cartKey, paymentMethod: 'FREE', ...args.free} : {cartKey: args.cartKey, paymentMethod: 'UPI', ...(args.intentApp ? {intentApp: args.intentApp} : {}), ...(args.qr ? {generateUPIQR: true} : {})}
+    const out = this.orderData(await this.rpc('tools/call', {name: 'place_event_order', arguments: call}))
+    console.warn('SCENES_ORDER_RESULT:', JSON.stringify({refused: out.refused, keys: out.data ? Object.keys(out.data).sort().slice(0, 24) : null}))
+    return out
   }
   // Only lib/commerce/swiggy-dineout-book.ts calls this, once, after the person saw the summary and replied BOOK TABLE.
   // Free reservations only: no payment method, cart key or UPI field is ever sent, so a paid deal cannot be bought here.

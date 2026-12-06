@@ -493,6 +493,16 @@ async function handleChatPost(req: NextRequest) {
         return NextResponse.json(foodPick)
       }
     }
+    // 6 Dec (owner: all use cases live). Event tickets: "book 2 tickets for <event>", then a show number, BOOK TICKETS
+    // and PAID, each bound only to the step Gogo just showed; otherwise the module returns nothing.
+    if (/^\s*(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+)?(?:(?:can|could)\s+you\s+)?(?:book|buy|get(?:\s+me)?)\s+(?:\d{1,2}|an?|one|two|three|four|five|six|seven|eight|nine|ten)\s+tickets?\s+(?:for|to)\s|^\s*book\s+(?:the\s+)?tickets?\s*[.!]*\s*$|^\s*(?:option\s+|number\s+|#)?\d{1,2}\s*[.!]*\s*$|^\s*(?:paid|i(?:'ve| have)? paid|payment (?:is )?done|done paying|check (?:my |the )?payment)\s*[.!]*\s*$/i.test(originalUserText)) {
+      const ticketReply: any = await import('@/lib/commerce/scenes-tickets').then((m: any) => typeof m?.tryEventTickets === 'function' ? m.tryEventTickets({telegramId: actor.legacyTelegramId, text: originalUserText, surface: 'web'}) : null)
+        .catch((err: any) => { console.error('EVENT_TICKETS_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+      if (ticketReply?.text) {
+        await saveConversation(user.telegram_id,text,ticketReply.text)
+        return NextResponse.json(ticketReply)
+      }
+    }
     // 5 Dec (owner: order from chat with a payment link). "Place my Instamart order" shows the live cart; PLACE ORDER
     // and PAID bind only to the summary or payment message they answer. Typed text only, never voice.
     if (/^\s*(?:place order|paid|i(?:'ve| have)? paid|payment (?:is )?done|done paying|i have made the payment|check (?:my |the )?payment|check\s*out|(?:please\s+)?(?:place|confirm|check\s*out|order|buy)\s+(?:(?:my|the|an?|this)\s+(?:(?:instamart|grocery|groceries|swiggy\s+food|food|swiggy)\s+)?(?:order|cart)(?:\s+(?:on|from|in)\s+instamart)?|it|this|these|them)(?:\s+now)?)\s*[.!]*\s*$/i.test(originalUserText)) {

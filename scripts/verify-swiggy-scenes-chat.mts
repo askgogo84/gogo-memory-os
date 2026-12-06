@@ -26,7 +26,7 @@ const music = await run('Find live music events in Indiranagar, Bengaluru on Swi
 assert.equal(music?.status, 'completed')
 assert.deepEqual(calls, [['discover_events', {latitude: 12.97, longitude: 77.64}], ['get_events_collection', {collectionIdentifier: 'col-music', latitude: 12.97, longitude: 77.64}]])
 assert.match(music!.text, /^Music events near Indiranagar, Bengaluru\nPowered by Swiggy Scenes\nExample Indie Gig · Example Club, Indiranagar · Sun, 6 Dec · ₹750/)
-assert.match(music!.text, /not book tickets;[\s\S]*Nothing was booked\.$/)
+assert.match(music!.text, /To buy tickets, say: book 2 tickets for <event name>\. Nothing was booked\.$/)
 assert.equal(music!.mutated, false)
 
 calls.length = 0
