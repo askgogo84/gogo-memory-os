@@ -68,7 +68,10 @@ export function parseSwiggyFoodAsk(text: string): FoodAsk | null {
     ? m[1]?.match(/^(one|two|three|four|five|[1-5])\s+(.+?)\s+options?$/i)
     : null
   const limit = counted ? OPTION_COUNTS[counted[1].toLowerCase()] ?? Number(counted[1]) : undefined
-  const dishText = counted?.[2] ?? m[1]
+  // 6 Dec WhatsApp: "Show me biryani options near me" searched the whole phrase and listed a bakery first. Delivery is
+  // always to the saved address, so "near me" and words like options/places/restaurants are not part of the dish.
+  const dishText = (counted?.[2] ?? m[1])?.replace(/\s+(?:near\s+(?:me|here|my\s+(?:place|home|house))|around\s+(?:me|here)|nearby|close\s+by)$/i, '')
+    .replace(/\s+(?:options?|places?|restaurants?|joints?|spots?|outlets?|shops?)$/i, '').trim()
   const dish = cleanPart(vegetarian ? dishText?.replace(/\b(?:pure\s+)?(?:veg|vegetarian)\b/ig, '').replace(/\s+/g, ' ').trim() : dishText)
   const restaurant = cleanPart(m[2])
   if (!dish && !restaurant) return null

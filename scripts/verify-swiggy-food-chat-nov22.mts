@@ -230,3 +230,11 @@ for (const p of ['../app/api/dashboard/chat/route.ts', '../app/api/webhooks/what
   assert.match(r, /!\/\\bswiggy\\b\/i\.test\(request\) \|\| \/\\b\(\?:instamart\|dineout\)\\b\/i\.test\(request\)/, p + ': gate')
 }
 console.log('✓ no cart, order or database writes; both surfaces prioritize explicit Swiggy Food')
+
+// 6 Dec WhatsApp: "Show me biryani options near me" searched the whole phrase; a bakery came first.
+{
+  const {parseSwiggyFoodAsk: parse} = await import('../lib/commerce/swiggy-food-chat')
+  for (const [text, dish] of [['Show me biryani options near me on Swiggy', 'biryani'], ['Find biryani restaurants near me on Swiggy', 'biryani'], ['find pizza places nearby on Swiggy', 'pizza'], ['order veg biryani on Swiggy', 'biryani'], ['order chicken roll on Swiggy', 'chicken roll']] as const)
+    assert.equal(parse(text)?.dish, dish, text)
+  console.log('Dish words: "options near me" and similar are dropped')
+}
