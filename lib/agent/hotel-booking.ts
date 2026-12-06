@@ -63,7 +63,8 @@ async function lastAssistantText(owner: string) {
 }
 async function latestHotelSearch(owner: string) {
   const {data, error} = await supabaseAdmin.from('agent_runs').select('id,metadata_json').eq('telegram_id', owner).eq('type', 'travel_research')
-    .eq('metadata_json->>plan_type', 'live_hotel_research').order('created_at', {ascending: false}).limit(1).maybeSingle()
+    .eq('metadata_json->>plan_type', 'live_hotel_research').order('started_at', {ascending: false, nullsFirst: false}).limit(1).maybeSingle()
+  if (error) console.warn('HOTEL_SEARCH_READ_FAILED:', JSON.stringify({code: error.code || null, message: String(error.message || '').slice(0, 120)}))
   return error || !data?.id ? null : {id: String(data.id), metadata: data.metadata_json}
 }
 async function accountFor(owner: string) {
@@ -91,7 +92,12 @@ export async function tryHotelBooking(params: {telegramId: string | number; surf
   const search = await (deps.latestSearch || latestHotelSearch)(owner).catch(() => null)
   const meta = search?.metadata
   const now = (deps.now || Date.now)()
-  if (!meta || !Array.isArray(meta.shown) || !meta.query || now - Date.parse(String(meta.shown_at || '')) > HOTEL_PICK_TTL_MS) return result('That hotel list has expired. Ask me for hotels again and I will check live rates. Nothing was booked.', 'blocked', search?.id || null)
+  const age = meta ? now - Date.parse(String(meta.shown_at || '')) : NaN
+  if (!meta || !Array.isArray(meta.shown) || !meta.query || !(age <= HOTEL_PICK_TTL_MS)) {
+    console.warn('HOTEL_BOOK_NO_LIST:', JSON.stringify({search: Boolean(search), shown: Array.isArray(meta?.shown), query: Boolean(meta?.query), ageMin: Number.isFinite(age) ? Math.round(age / 60_000) : null}))
+    return result(Number.isFinite(age) && age > HOTEL_PICK_TTL_MS ? 'That hotel list has expired. Ask me for hotels again and I will check live rates. Nothing was booked.'
+      : 'I could not find the hotel list to book from. Ask me for hotels again and reply BOOK with the number. Nothing was booked.', 'blocked', search?.id || null)
+  }
   const pick = (meta.shown as Shown[]).find(row => row.n === n)
   if (!pick?.offerId) return result('Pick one of the numbers from the list. Nothing was booked.', 'blocked', search!.id)
   const key = deps.key ?? process.env.LITEAPI_KEY

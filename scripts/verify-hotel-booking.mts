@@ -55,6 +55,9 @@ assert.equal(saved.stage, 'awaiting_payment')
 // Binding and expiry
 assert.equal(await hb.tryHotelBooking({telegramId: '42', text: 'BOOK 2'}, deps({lastAssistant: async () => 'Something else'})), null, 'BOOK binds only to a hotel list')
 assert.match((await hb.tryHotelBooking({telegramId: '42', text: 'BOOK 2'}, deps({now: () => NOW + 31 * 60_000})))!.text, /expired/)
+assert.match((await hb.tryHotelBooking({telegramId: '42', text: 'BOOK 2'}, deps({latestSearch: async () => null})))!.text, /could not find the hotel list/, '6 Dec: a missing list is not called expired')
+assert.match((await hb.tryHotelBooking({telegramId: '42', text: 'BOOK 2'}, deps({latestSearch: async () => ({id: 'old', metadata: {plan_type: 'live_hotel_research', query: {}}})})))!.text, /could not find the hotel list/, 'an older search without saved options')
+assert.match(readFileSync('lib/agent/hotel-booking.ts', 'utf8'), /order\('started_at', \{ascending: false, nullsFirst: false\}\)/, 'newest search first, by the start time every insert sets')
 const sold = await hb.tryHotelBooking({telegramId: '42', text: 'BOOK 1'}, deps({fetchImpl: (async () => new Response(JSON.stringify({error: {code: 4002}}), {status: 400})) as any}))
 assert.match(sold!.text, /could not hold that room[\s\S]*not charged/)
 
