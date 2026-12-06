@@ -1208,10 +1208,10 @@ export async function tryRunRestaurantReservation(params:{actor:AgentActor;surfa
   // 19 Oct live: a failed read said "I found Toit here: <EazyDiner>" plus a retry invitation. One line, the booking link, nothing promised.
   const reserveXUnverified='I could not verify that the ReserveX page belongs to the requested restaurant branch. No reservation or approval was created.'
   const unreadable=()=>publicReserveXVenue(provider.url)?paused(reserveXUnverified):safeFallback(reservationUnreadableReply({restaurant:intent.restaurant,url:provider.url}))
-  if(slotMode){
-    // Fast path: read the ReserveGo widget's own public times feed instead of driving the widget in a browser.
-    const reservego:any=await import('./reservego').catch(()=>null)
-    const widget=typeof reservego?.findReservegoWidget==='function'?await reservego.findReservegoWidget(provider.url).catch(()=>null):null
+  // Fast path: read the ReserveGo widget's own public times feed instead of driving the widget in a browser. Used for a
+  // known widget link up front, and (6 Dec) for a widget the browser's first look finds embedded in the venue page.
+  const reservego:any=slotMode?await import('./reservego').catch(()=>null):null
+  const readFeed=async(widget:{outletId:string;widgetUrl:string}|null):Promise<any>=>{
     const fetchReservegoSlots=reservego?.fetchReservegoSlots
     if(widget&&typeof fetchReservegoSlots==='function'){
       try{
@@ -1235,6 +1235,12 @@ export async function tryRunRestaurantReservation(params:{actor:AgentActor;surfa
         console.error('RESERVEGO_FEED_FAILED:',safe(error?.message||error,120))
       }
     }
+    return null
+  }
+  if(slotMode){
+    const known=typeof reservego?.findReservegoWidget==='function'?await reservego.findReservegoWidget(provider.url).catch(()=>null):null
+    const fed=await readFeed(known)
+    if(fed)return fed
   }
   // Booking engine (20 Oct live: District 6 on Zomato burned 3 minutes on a phone-login wall and ended "couldn't
   // read"). Apps like District/Zomato/EazyDiner only show tables to a signed-in account, and Gogo never bypasses
@@ -1277,11 +1283,16 @@ export async function tryRunRestaurantReservation(params:{actor:AgentActor;surfa
   const inspectProvider=(candidate:ReservationProvider,publicOnly=false)=>runSecureBrowser({
       userId:params.actor.userId,
       url:candidate.url,
-      mode:'read',readDeadline,...(publicReserveXVenue(candidate.url)?{publicOnly:true,reservationPublicRead:true,reservationVenueOnly:true}:publicOnly?{publicOnly:true}:{}),
+      mode:'read',readDeadline,...(slotMode?{stopAtReservegoWidget:true}:{}),...(publicReserveXVenue(candidate.url)?{publicOnly:true,reservationPublicRead:true,reservationVenueOnly:true}:publicOnly?{publicOnly:true}:{}),
       objective:publicReserveXVenue(candidate.url)?reserveXVenueReadObjective:slotMode?slotReadObjective(intent):`Read only the live reservation state and booking-release rules for ${intent.restaurant}. Determine whether bookings are open, sold out, or scheduled to open later. Capture any explicit next-open date and recurring release weekday/time. Do not sign in, fill personal details, reserve, submit, pay, or change anything.`,
     })
   try{
     inspected=await inspectProvider(provider)
+    // 6 Dec: the venue page embeds a ReserveGo widget. Read its public times feed; nothing was clicked.
+    if(slotMode&&inspected.reservegoWidgetUrl&&typeof reservego?.findReservegoWidget==='function'){
+      const fed=await readFeed(await reservego.findReservegoWidget(inspected.reservegoWidgetUrl).catch(()=>null))
+      if(fed)return fed
+    }
   }catch(error:any){
     if(error?.message==='browser_handoff_in_use')return{runId:'',status:'paused' as const,capability:'browser' as const,risk:'low' as const,handledBy:'restaurant-reservation' as const,text:await (await import('./browser-auth-notice')).browserHandoffInUseReply(params.actor.legacyTelegramId)}
     console.error('RESTAURANT_SLOT_READ_FAILED:',safe(error?.message||error,160))

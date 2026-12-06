@@ -74,7 +74,7 @@ function makeDb(seed:Record<string,any[]>={},faults:{competingClaim?:boolean;inv
 }
 
 type Browser=(p:any)=>Promise<any>
-function loadReservation(opts:{search:(q:string)=>any[];browser:Browser;db?:ReturnType<typeof makeDb>;calendarIncomplete?:boolean;calendarWindows?:any[];reserveGoFetch?:typeof fetch;reserveGoSlots?:(id:string,date:string)=>Promise<{slots:string[];feeSlots:string[]}>}){
+function loadReservation(opts:{search:(q:string)=>any[];browser:Browser;db?:ReturnType<typeof makeDb>;calendarIncomplete?:boolean;calendarWindows?:any[];reserveGoFetch?:typeof fetch;reserveGo?:any;reserveGoSlots?:(id:string,date:string)=>Promise<{slots:string[];feeSlots:string[]}>}){
   const db=opts.db||makeDb({users:[{id:'fixture-owner',telegram_id:123,whatsapp_id:'919800001501',timezone:'Asia/Kolkata',email:null}]})
   const searches:string[]=[],browserCalls:any[]=[],questions:any[]=[]
   const mod:any={}
@@ -85,6 +85,7 @@ function loadReservation(opts:{search:(q:string)=>any[];browser:Browser;db?:Retu
     name==='./reservation-guest-name'?guestNameModule:name==='@/lib/bot/pending-questions'?{openPendingQuestion:async(q:any)=>{questions.push(q);return `q-${questions.length}`}}:
     name==='@/lib/web-search'?{searchWebResults:async(q:string)=>{searches.push(q);return opts.search(q)}}:
     name==='./secure-computer'?{runSecureBrowser:async(p:any)=>{browserCalls.push(p);return opts.browser(p)}}:
+    name==='./reservego'&&opts.reserveGo?opts.reserveGo:
     name==='./reservego'&&opts.reserveGoSlots?{fetchReservegoSlots:opts.reserveGoSlots}:
     name==='./context-brain'?{buildContextPack:contextPack}:{},
   Date:Clock,Intl,console,URL,Set,Map,Promise,AbortSignal,fetch:opts.reserveGoFetch||(()=>{throw Error('unexpected provider transport')})})
@@ -440,6 +441,21 @@ await check('stored email is mentioned only when it exists',async()=>{
   const h=loadReservation({db,search:searchBoth,browser:widgetPage(['7:00 PM'])})
   const r=await h.mod.tryRunRestaurantReservation({actor,surface:'whatsapp',text:REQUEST})
   assert.equal(r.text,"7pm tomorrow is available for 2 at Toit Indiranagar. What name should I book under? I'll use your WhatsApp number ending 1501 and divya@example.com.")
+})
+
+await check('6 Dec: a ReserveGo widget seen on the venue page is read through its feed, with no clicking',async()=>{
+  const LIVE='https://widget.reservego.co/reserveOutlets/0123456789abcdef01234567?source=9'
+  const feedCalls:string[]=[]
+  const reserveGo={
+    findReservegoWidget:async(url:string)=>url.startsWith('https://widget.reservego.co/')?{outletId:'0123456789abcdef01234567',widgetUrl:LIVE}:null,
+    fetchReservegoSlots:async(id:string,date:string)=>{feedCalls.push(id+'|'+date);return{slots:['19:00','19:30'],feeSlots:[]}},
+  }
+  const h=loadReservation({search:searchBoth,reserveGo,browser:async(p:any)=>({status:'completed',url:p.url,title:'Toit',summary:'',pageText:'',forms:[],actions:[],sandboxName:'x',...(p.stopAtReservegoWidget?{reservegoWidgetUrl:LIVE}:{})})})
+  const r=await h.mod.tryRunRestaurantReservation({actor,surface:'whatsapp',text:REQUEST})
+  assert.equal(h.browserCalls.length,1,'one look at the venue page')
+  assert.equal(h.browserCalls[0].stopAtReservegoWidget,true)
+  assert.equal(feedCalls.length,1)
+  assert.match(r.text,/7pm tomorrow is available for 2 at Toit Indiranagar/)
 })
 
 await check('6 Dec: with a saved name, a free slot goes straight to the one APPROVE ask',async()=>{

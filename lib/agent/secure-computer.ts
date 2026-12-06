@@ -114,6 +114,8 @@ export type SecureBrowserResult = {
   // For an account sign-up with a generated password: whether it was saved to the Vault.
   signupVault?:SignupVaultResult
   url:string
+  // 6 Dec: set only with stopAtReservegoWidget, when the first page embeds a ReserveGo widget; nothing was clicked.
+  reservegoWidgetUrl?:string
   sourceUrl?:string
   originalUrl?:string
   handoffReservation?:string
@@ -901,6 +903,8 @@ async function model(page){
       ...(activeDialog?{activeDialog:clean(activeDialog.getAttribute('aria-label')||activeDialog.getAttribute('aria-labelledby')||'Public flight picker')}:{}),
       text:((openDialog?'[Open dialog] '+String(openDialog.innerText||'').trim()+'\n\n':'')+String(document.body?.innerText||'')).replace(/\r\n?/g,'\n').replace(/[^\S\n]+/g,' ').trim().slice(0,18000),
       links:Array.from(document.querySelectorAll('a[href]')).filter(actionable).map(a=>({text:clean(a.textContent).slice(0,180),href:a.href})).sort((a,b)=>relevance(b.text)-relevance(a.text)).slice(0,100),
+      // 6 Dec: an embedded ReserveGo booking widget, so a slot read can use its public times feed instead of clicking.
+      reservegoWidgets:Array.from(document.querySelectorAll('iframe[src],a[href]')).map(el=>String(el.getAttribute('src')?el.src:el.href||'')).filter(u=>/^https:\/\/widget\.reservego\.co\/reserveOutlets\/[a-f0-9]{24}(?:[/?#]|$)/i.test(u)).slice(0,5),
       controls,
       forms:[...Array.from(document.forms).filter(form=>visible(form)||Array.from(form.querySelectorAll('input,textarea,select')).some(visible)),...(Array.from(document.querySelectorAll('input,textarea,select')).some(el=>!el.form&&actionable(el))?[document.body]:[])].slice(0,16).map(f=>({
         action:f.action||location.href,method:(f.method||'get').toLowerCase(),
@@ -2503,7 +2507,7 @@ export async function tryObscuraBrowserRead(
   }
 }
 
-export async function runSecureBrowser(params:{userId:string;runId?:string;accountCreation?:boolean;providerBooking?:boolean;rehearsal?:boolean;slotCheck?:boolean;bookingPhone?:string|null;bookingOtp?:string|null;loginCode?:string|null;phoneLogin?:{number:string;telegramId:string}|null;url:string;objective:string;mode:BrowserMode;vaultCredentialId?:string|null;objectiveTrust?:TrustClass;reserveHumanHandoff?:boolean;reservePasswordHandoff?:boolean;keepAlive?:boolean;keepAliveOwner?:string;sessionTaskId?:string;resumePage?:boolean;resumeManagedSessionId?:string;recoverFlightSearch?:boolean;reservationPublicRead?:boolean;reservationVenueOnly?:boolean;restaurantReservationExecution?:boolean;readDeadline?:number;publicOnly?:boolean;googleDiningDiscovery?:{restaurant:string}}):Promise<SecureBrowserResult>{
+export async function runSecureBrowser(params:{userId:string;runId?:string;accountCreation?:boolean;providerBooking?:boolean;rehearsal?:boolean;slotCheck?:boolean;bookingPhone?:string|null;bookingOtp?:string|null;loginCode?:string|null;phoneLogin?:{number:string;telegramId:string}|null;url:string;objective:string;mode:BrowserMode;vaultCredentialId?:string|null;objectiveTrust?:TrustClass;reserveHumanHandoff?:boolean;reservePasswordHandoff?:boolean;keepAlive?:boolean;keepAliveOwner?:string;sessionTaskId?:string;resumePage?:boolean;resumeManagedSessionId?:string;recoverFlightSearch?:boolean;reservationPublicRead?:boolean;reservationVenueOnly?:boolean;restaurantReservationExecution?:boolean;stopAtReservegoWidget?:boolean;readDeadline?:number;publicOnly?:boolean;googleDiningDiscovery?:{restaurant:string}}):Promise<SecureBrowserResult>{
   if(params.resumeManagedSessionId&&(params.mode!=='read'||params.keepAlive||params.reservationPublicRead||params.publicOnly))throw new Error('browser_live_session_expired')
   if(params.reservationVenueOnly&&(!params.reservationPublicRead||!reserveXPublicVenueId(params.url)))throw new Error('restaurant_venue_read_scope_invalid')
   if(params.reservationPublicRead){
@@ -2566,6 +2570,12 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
     releaseManaged=first.managed?.release
     let page=first.page
     if(params.reservationVenueOnly)return {status:'completed',url:safeText(page.url,1200),title:safeText(page.title,300),summary:'',pageText:safeText(page.text,2000),forms:[],actions:[],sandboxName:first.name}
+    // 6 Dec: a venue page that embeds ReserveGo (Toit's did) is read through the widget's public times feed by the
+    // caller; driving the 3-step widget one click per planning round ran out the read deadline. Read mode only.
+    if(params.stopAtReservegoWidget&&params.mode==='read'){
+      const widget=(Array.isArray((page as any).reservegoWidgets)?(page as any).reservegoWidgets:[]).find((u:unknown)=>typeof u==='string'&&/^https:\/\/widget\.reservego\.co\/reserveOutlets\/[a-f0-9]{24}(?:[/?#]|$)/i.test(u))
+      if(widget){console.log('RESERVEGO_WIDGET_SEEN:',JSON.stringify({host:safeText(new URL(page.url).hostname,120)}));return {status:'completed',url:safeText(page.url,1200),title:safeText(page.title,300),summary:'',pageText:'',forms:[],actions:[],sandboxName:first.name,reservegoWidgetUrl:widget}}
+    }
     const blockedHostsAll:Record<string,number>={}
     const failedWhyAll:Record<string,string>={}
     const mergeBlocked=(p:any)=>{if(p&&p.blockedHosts)for(const [h,n] of Object.entries(p.blockedHosts))blockedHostsAll[h]=(blockedHostsAll[h]||0)+(Number(n)||0);if(p&&p.failedWhy)for(const [h,w] of Object.entries(p.failedWhy))if(!failedWhyAll[h]&&/^[a-z0-9.-]{1,120}$/i.test(h))failedWhyAll[h]=String(w||'').replace(/[^A-Za-z0-9_:. -]/g,'').slice(0,40)}

@@ -59,3 +59,13 @@ for (const page of ['https://toit.in/bangalore-reservation', 'https://www.toit.i
 for (const page of ['http://toit.in/bangalore-reservation', 'https://toit.in/mumbai-reservation', 'https://toit.in.evil.example/bangalore-reservation', 'https://toit.in:8443/bangalore-reservation'])
   assert.equal(await rg.findReservegoWidget(page), null, page)
 console.log('ReserveGo known venue pages: Toit Bengaluru reads the feed without a browser.')
+
+// 6 Dec: the browser stops at its first look when the venue page embeds a ReserveGo widget (read mode only).
+{
+  const {readFileSync} = await import('node:fs')
+  const engine = readFileSync('lib/agent/secure-computer.ts', 'utf8')
+  assert.match(engine, /reservegoWidgets:Array\.from\(document\.querySelectorAll\('iframe\[src\],a\[href\]'\)\)/)
+  assert.match(engine, /if\(params\.stopAtReservegoWidget&&params\.mode==='read'\)\{/)
+  assert.match(engine, /\/\^https:\\\/\\\/widget\\\.reservego\\\.co\\\/reserveOutlets\\\/\[a-f0-9\]\{24\}/)
+  console.log('ReserveGo widget seen by the browser: stop at first look, read the feed')
+}
