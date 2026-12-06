@@ -1,5 +1,5 @@
 // Live hotel rates for exact stay dates from LiteAPI (Nuitée). Search only: this module never prebooks,
-// books or pays. Contract: docs.liteapi.travel — GET /data/places, POST /hotels/rates (v3.0).
+// books or pays (booking is lib/agent/hotel-booking.ts, after the person replies BOOK <n>). Contract: docs.liteapi.travel — GET /data/places, POST /hotels/rates (v3.0).
 // Owner decision 3 Dec 2026: chat hotel rates come from a hotel inventory API, not CreditIQ.
 
 const BASE = 'https://api.liteapi.travel/v3.0'
@@ -16,6 +16,8 @@ export type LiveHotelOffer = {
   perNight: number
   refundable: boolean
   cancelBy: string | null
+  // LiteAPI's id for this room offer (roomTypes[].offerId), used only to prebook after BOOK <n>. Empty: not bookable.
+  offerId: string
 }
 export type LiveHotelSearch = {offers: LiveHotelOffer[]; nights: number; sandbox: boolean; fetchedAt: string}
 type Deps = {fetchImpl?: typeof fetch; key?: string; now?: () => Date; placeCache?: Map<string, {placeId: string; at: number}>}
@@ -103,7 +105,7 @@ export async function searchLiteApiHotels(params: {destination: string; checkin:
         const cancelBy = clean(Array.isArray(policy?.cancelPolicyInfos) ? policy.cancelPolicyInfos[0]?.cancelTime : '', 25) || null
         best = {hotelId, hotel, address: clean(info?.address, 140), rating: Number.isFinite(Number(info?.rating)) && Number(info.rating) > 0 ? Number(info.rating) : null,
           room: clean(rate.name, 80) || 'Room', board: clean(rate.boardName, 60), total, currency, perNight: total / nights,
-          refundable: clean(policy?.refundableTag, 8).toUpperCase() === 'RFN', cancelBy}
+          refundable: clean(policy?.refundableTag, 8).toUpperCase() === 'RFN', cancelBy, offerId: clean(roomType?.offerId, 4000)}
       }
     }
     if (best) offers.push(best)
@@ -131,12 +133,18 @@ export function requestedHotelCount(text: string): number {
   return Math.max(1, Math.min(5, count || 3))
 }
 
-export function formatLiveHotelReply(search: LiveHotelSearch, request: {text: string; destination: string; checkin: string; checkout: string; adults: number}): string {
-  const cap = nightlyCapInr(request.text)
+export const HOTEL_BOOK_NOTE = 'To book one, reply BOOK'
+/** The offers a reply shows, in order: option n is shown[n - 1]. Shared with the booking step so BOOK 2 is the 2nd line. */
+export function shownHotelOffers(search: LiveHotelSearch, text: string) {
+  const cap = nightlyCapInr(text)
   const inr = search.offers.every(offer => offer.currency === 'INR')
   // The cap is in rupees; it is applied only when the provider priced in rupees. No currency conversion is guessed.
   const within = cap !== null && inr ? search.offers.filter(offer => offer.perNight <= cap) : search.offers
-  const shown = (within.length ? within : search.offers).slice(0, requestedHotelCount(request.text))
+  return {cap, inr, within, shown: (within.length ? within : search.offers).slice(0, requestedHotelCount(text))}
+}
+
+export function formatLiveHotelReply(search: LiveHotelSearch, request: {text: string; destination: string; checkin: string; checkout: string; adults: number}): string {
+  const {cap, inr, within, shown} = shownHotelOffers(search, request.text)
   const nightsLabel = search.nights === 1 ? '1 night' : search.nights + ' nights'
   const line = (offer: LiveHotelOffer, lead: string) => {
     const policy = offer.refundable ? 'free cancellation' + (offer.cancelBy ? ' until ' + offer.cancelBy + ' (provider time)' : '') : 'non-refundable'
@@ -150,5 +158,8 @@ export function formatLiveHotelReply(search: LiveHotelSearch, request: {text: st
   const source = search.sandbox
     ? 'These are sandbox test rates, not real availability.'
     : `Live rates checked ${new Intl.DateTimeFormat('en-IN', {timeZone: 'Asia/Kolkata', hour: 'numeric', minute: '2-digit', day: 'numeric', month: 'short'}).format(new Date(search.fetchedAt))} IST. Prices and availability can change, and taxes or hotel fees may be added at booking.`
-  return `${head}\n\n${shown.map((offer, index) => line(offer, index === 0 ? 'My pick: ' : `${index + 1}. `)).join('\n\n')}${capNote}\n\n${source}\nNothing booked.`
+  // 6 Dec: hotels can be booked from chat. Every shown option must be bookable for the BOOK line to appear.
+  const bookable = shown.length > 0 && shown.every(offer => offer.offerId)
+  const book = bookable ? `\n${HOTEL_BOOK_NOTE} ${shown.map((_, i) => i + 1).join(', BOOK ').replace(/, BOOK (\d)$/, ' or BOOK $1')} (1 is my pick). Nothing booked yet.` : '\nNothing booked.'
+  return `${head}\n\n${shown.map((offer, index) => line(offer, index === 0 ? 'My pick: ' : `${index + 1}. `)).join('\n\n')}${capNote}\n\n${source}${book}`
 }

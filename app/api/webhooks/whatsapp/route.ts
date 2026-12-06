@@ -1210,6 +1210,18 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
         return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
       }
     }
+    // 6 Dec (owner: all use cases live). "BOOK 2" after a live hotel list: prebook that offer and send the private
+    // payment link. Binds only to the hotel list it answers; otherwise the module returns nothing. Typed text only.
+    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /^\s*book\s+(?:hotel\s+|option\s+|#)?[1-5]\s*[.!]*\s*$/i.test(originalText)) {
+      const hotelReply: any = await import('@/lib/agent/hotel-booking').then((m: any) => typeof m?.tryHotelBooking === 'function' ? m.tryHotelBooking({telegramId: resolvedUser.telegramId, text: originalText, surface: 'whatsapp'}) : null)
+        .catch((err: any) => { console.error('HOTEL_BOOKING_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+      if (hotelReply?.text) {
+        await saveConversation(resolvedUser.telegramId, 'user', text)
+        await saveConversation(resolvedUser.telegramId, 'assistant', hotelReply.text)
+        await sendWhatsAppMessage(from, hotelReply.text)
+        return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
+      }
+    }
     // 6 Dec (owner: all use cases live). Event tickets: "book 2 tickets for <event>", then a show number, BOOK TICKETS
     // and PAID, each bound only to the step Gogo just showed; otherwise the module returns nothing. Typed text only.
     if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /^\s*(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+)?(?:(?:can|could)\s+you\s+)?(?:book|buy|get(?:\s+me)?)\s+(?:\d{1,2}|an?|one|two|three|four|five|six|seven|eight|nine|ten)\s+tickets?\s+(?:for|to)\s|^\s*book\s+(?:the\s+)?tickets?\s*[.!]*\s*$|^\s*(?:option\s+|number\s+|#)?\d{1,2}\s*[.!]*\s*$|^\s*(?:paid|i(?:'ve| have)? paid|payment (?:is )?done|done paying|check (?:my |the )?payment)\s*[.!]*\s*$/i.test(originalText)) {
