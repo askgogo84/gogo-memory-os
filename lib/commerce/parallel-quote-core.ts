@@ -97,7 +97,7 @@ export async function compareQuotes(input:{
         if(!validConsent(current,scope,p,now())||current.grantId!==snapshot.grantId)
           return {provider:p,status:'consent_required'}
         const result=normalize(raw,scope,p,input.mode,now())
-        if(result.status==='quoted') checkedGrants.set(p,Object.freeze({...current}))
+        if(result.status==='quoted') checkedGrants.set(p,Object.freeze({...current,expiresAt:Math.min(snapshot.expiresAt,current.expiresAt)}))
         return result
       }
       const deadline=new Promise<Result>(resolve=>{
@@ -136,7 +136,7 @@ export async function compareQuotes(input:{
     const grant=publishGrants.get(r.provider)
     if(!grant||grant.expiresAt<=finalTime) return {provider:r.provider,status:'consent_required'}
     if(r.quote.expiresAt<=finalTime) return {provider:r.provider,status:'stale'}
-    return r
+    return {provider:r.provider,status:'quoted',quote:Object.freeze({...r.quote,expiresAt:Math.min(r.quote.expiresAt,grant.expiresAt)})}
   })
   const ranked=fresh.flatMap(r=>r.status==='quoted'?[r.quote]:[]).sort((a,b)=>
     a.payablePaise-b.payablePaise||a.provider.localeCompare(b.provider))
