@@ -69,7 +69,7 @@ type Deps = {
   homeCity?: (owner: string) => Promise<string | null>
   hotels?: (params: {actor: AgentActor; surface: AgentSurface; text: string}) => Promise<{text: string; runId?: string | null} | null>
   flights?: (params: {actor: AgentActor; surface: AgentSurface; text: string}) => Promise<unknown>
-  events?: (owner: string, destination: string) => Promise<string | null>
+  events?: (owner: string, destination: string, checkin: string, checkout: string) => Promise<string | null>
   weather?: (destination: string, checkin: string, checkout: string, today: string) => Promise<string | null>
 }
 
@@ -85,12 +85,22 @@ async function homeCityFor(owner: string): Promise<string | null> {
     return await swiggyHomeCity(token.accessToken)
   } catch { return null }
 }
-async function eventsIn(owner: string, destination: string): Promise<string | null> {
+/** Pure. Keep an event line only when its first date is inside the stay or before it ("… onwards"); an event that starts
+ *  after checkout (6 Dec live: a 31 Dec party on an 11–13 Dec trip) is dropped. Lines without a readable date stay. */
+export function eventInStay(line: string, checkin: string, checkout: string) {
+  const m = line.match(/\b(\d{1,2})\s+(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\b/i)
+  if (!m) return true
+  const year = Number(checkin.slice(0, 4)), month = MONTHS.findIndex(x => x.toLowerCase() === m[2].slice(0, 3).toLowerCase())
+  let at = Date.UTC(year, month, Number(m[1]))
+  if (at < Date.parse(checkin + 'T00:00:00Z') - 180 * 86400000) at = Date.UTC(year + 1, month, Number(m[1]))
+  return at <= Date.parse(checkout + 'T00:00:00Z')
+}
+async function eventsIn(owner: string, destination: string, checkin: string, checkout: string): Promise<string | null> {
   const {trySwiggyScenesChat} = await import('@/lib/commerce/swiggy-scenes-chat')
   const out: any = await trySwiggyScenesChat({telegramId: owner, text: `find events in ${destination} on Swiggy Scenes`})
   if (!out?.text || out.status !== 'completed') return null
   // Only the listed events; the module's own footer lines are replaced by the trip's.
-  const lines = String(out.text).split('\n').filter(line => /^\S.*·/.test(line) && !/^Scenes matches|^Powered by/i.test(line)).slice(0, 4)
+  const lines = String(out.text).split('\n').filter(line => /^\S.*·/.test(line) && !/^Scenes matches|^Powered by/i.test(line) && eventInStay(line, checkin, checkout)).slice(0, 4)
   return lines.length ? lines.map(line => '• ' + line).join('\n') : null
 }
 async function weatherFor(destination: string, checkin: string, checkout: string, today: string): Promise<string | null> {
@@ -133,7 +143,7 @@ export async function tryPlanTrip(params: {actor: AgentActor; surface: AgentSurf
   const flightText = `round trip flights from ${origin} to ${ask.destination} departing ${checkin} returning ${checkout} for ${ask.adults} adults`
   const [hotels, events, weather] = await Promise.all([
     (deps.hotels || (async (p: any) => (await import('./live-hotel-research')).tryRunLiveHotelResearch(p)))({actor: params.actor, surface: params.surface, text: stayText}).catch(() => null),
-    (deps.events || eventsIn)(owner, ask.destination).catch(() => null),
+    (deps.events || eventsIn)(owner, ask.destination, checkin, checkout).catch(() => null),
     (deps.weather || weatherFor)(ask.destination, checkin, checkout, iso(today)).catch(() => null),
   ])
   // Flights: the existing live fare search, which sends the fares as its own message when ready.

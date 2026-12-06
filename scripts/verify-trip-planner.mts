@@ -22,6 +22,12 @@ assert.deepEqual(t.weekendDates('this weekend', day('2026-12-09')), {checkin: '2
 assert.deepEqual(t.weekendDates('next weekend', day('2026-12-09')), {checkin: '2026-12-18', checkout: '2026-12-20'}, 'Wednesday: next weekend is the one after')
 assert.deepEqual(t.weekendDates('this weekend', day('2026-12-12')), {checkin: '2026-12-12', checkout: '2026-12-13'}, 'Saturday: from today')
 assert.equal(t.dinnerDay('2026-12-11', '2026-12-13'), 'on Saturday')
+// 6 Dec live: a 31 Dec event was listed for an 11–13 Dec trip.
+assert.equal(t.eventInStay('Countdown To 2027 · Vagalumme, Arpora · Thu, 31 Dec onwards · Starts at ₹2000', '2026-12-11', '2026-12-13'), false)
+assert.equal(t.eventInStay('Sexy Saturday · Club Tito\'s, Baga · Sat, 12 Dec onwards · Free', '2026-12-11', '2026-12-13'), true)
+assert.equal(t.eventInStay('Parasailing · Baga · Mon, 07 Dec onwards · Starts at ₹1523', '2026-12-11', '2026-12-13'), true, 'running since before the trip')
+assert.equal(t.eventInStay('New Year Brunch · Panaji · Fri, 01 Jan onwards', '2026-12-30', '2027-01-02'), true, 'across the year end')
+assert.equal(t.eventInStay('Open mic · Panaji', '2026-12-11', '2026-12-13'), true, 'no date: kept')
 assert.equal(t.dinnerDay('2026-12-14', '2026-12-16'), 'on Monday')
 
 // The whole reply, with fake pieces.
