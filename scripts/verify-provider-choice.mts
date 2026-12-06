@@ -37,3 +37,14 @@ console.log('Provider choice fixtures passed')
 
 // 5 Dec production: "live music events" fell to a web answer.
 { const {eventsSentence} = await import('../lib/commerce/provider-choice'); assert.equal(eventsSentence('Find live music events in Bengaluru this weekend'), 'find live music events in Bengaluru on Swiggy Scenes') }
+
+// 6 Dec production sweep: two phrasings that fell through to other routes.
+assert.equal(classifyCommerceAsk('Show me biryani options near me'), 'food')
+assert.equal(classifyCommerceAsk('show pizza places'), 'food')
+for (const text of ['Show me my reminders', 'show me the latest news', 'Show me my unread emails', 'show me flights to Delhi', 'Show my grocery list', 'show me hotels in Goa'])
+  assert.equal(classifyCommerceAsk(text), null, text)
+assert.equal(tableSentence('Table for 2 at Toit Indiranagar tonight at 8pm'), 'Table for 2 at Toit Indiranagar tonight at 8pm on Dineout')
+assert.equal(tableSentence('I need a table for four at Bologna Indiranagar on Friday'), null, 'the slot reader cannot parse this shape yet')
+for (const text of ['Table for 2 please', 'table for the meeting room at the office', 'Table of contents for 2 chapters at the end'])
+  assert.equal(tableSentence(text), null, text)
+console.log('6 Dec routing additions passed')

@@ -12,7 +12,7 @@ export type CommerceKind = 'food' | 'grocery'
 export type ProviderId = 'swiggy'
 
 const LEAD = String.raw`^(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+|pls\s+)?(?:(?:can|could|will)\s+you\s+)?(?:please\s+)?`
-const FOOD_VERB = new RegExp(LEAD + String.raw`(?:order|get(?:\s+me)?|i(?:'d| would)\s+like(?:\s+to\s+(?:order|eat|have))?|i\s+want(?:\s+to\s+(?:order|eat|have))?|i(?:'m| am)\s+craving|find(?:\s+me)?)\s+`, 'i')
+const FOOD_VERB = new RegExp(LEAD + String.raw`(?:order|get(?:\s+me)?|i(?:'d| would)\s+like(?:\s+to\s+(?:order|eat|have))?|i\s+want(?:\s+to\s+(?:order|eat|have))?|i(?:'m| am)\s+craving|find(?:\s+me)?|show(?:\s+me)?)\s+`, 'i')
 const GROCERY_VERB = new RegExp(LEAD + String.raw`(?:order|buy|get(?:\s+me)?|add|i\s+need|i\s+want|find(?:\s+me)?)\s+`, 'i')
 // Dishes and cuisines people order as a meal.
 const FOOD_WORDS = /\b(?:biryanis?|pizzas?|burgers?|dosas?|idlis?|vadas?|pooris?|parathas?|rotis?|naans?|thalis?|meals?|noodles|momos?|sandwich(?:es)?|wraps?|rolls?|shawarmas?|kebabs?|tikkas?|paneer\s+\w+|butter\s+chicken|fried\s+rice|manchurian|pasta|tacos?|sushi|ramen|salads?|soups?|pav\s+bhaji|vada\s+pav|chaat|samosas?|pani\s+puri|ice\s*cream|desserts?|cakes?|pastr(?:y|ies)|brownies?|waffles?|shakes?|milkshakes?|juice|coffee|chai|tea|falooda|khichdi|pulao|curry|dal\s+\w+|chole\s+bhature|rajma|pongal|upma|omelette|fries|nuggets|wings|kfc|dominos|domino's|mcdonald'?s|subway|breakfast|lunch|dinner|snacks?)\b/i
@@ -54,11 +54,12 @@ export function groceryOrderSentence(text: string): string | null {
 // Calendar events, reminders and anything already naming a provider are left alone.
 const OTHER_OWNER = /\b(?:remind|reminder|calendar|meeting|schedule|invite|rsvp|my\s+events?|add\s+(?:an?\s+)?event|create\s+(?:an?\s+)?event|flight|hotel|train|cab|zomato|swiggy|dineout|scenes|bookmyshow|district)\b/i
 
+// 6 Dec production: "Table for 2 at Toit Indiranagar tonight at 8pm" (no verb) went to the browser agent.
 /** Pure. "book a table for 2 at Bologna Indiranagar tomorrow at 8 pm" → the same words ending "on Dineout". */
 export function tableSentence(text: string): string | null {
   const value = String(text || '').replace(/\s+/g, ' ').trim().replace(/\s*[.!?]+$/, '')
   if (value.length < 12 || value.length > 200 || OTHER_OWNER.test(value)) return null
-  if (!/^(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+|pls\s+)?(?:(?:can|could|will)\s+you\s+)?(?:book|reserve|get|find|check|is\s+there|are\s+there|any)\b.{0,40}\btables?\b/i.test(value)) return null
+  if (!/^(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+|pls\s+)?(?:(?:can|could|will)\s+you\s+)?(?:(?:book|reserve|get|find|check|is\s+there|are\s+there|any)\b.{0,40}\btables?\b|(?:a\s+)?table\s+for\s+(?:\d{1,2}|two|three|four|five|six)\b)/i.test(value)) return null
   // A venue has to be named ("at X"); "book a table for dinner" alone is a recommendation ask, not a slot check.
   return /\btables?\b.*\b(?:at|in)\s+[\p{L}\p{N}]/iu.test(value) ? value + ' on Dineout' : null
 }
