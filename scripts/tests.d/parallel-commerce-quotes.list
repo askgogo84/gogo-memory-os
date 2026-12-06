@@ -1,1 +1,2 @@
 npx tsx scripts/verify-parallel-commerce-quotes.mts
+npx tsx scripts/verify-parallel-commerce-preview.mts
