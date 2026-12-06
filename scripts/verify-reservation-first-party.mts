@@ -442,6 +442,24 @@ await check('stored email is mentioned only when it exists',async()=>{
   assert.equal(r.text,"7pm tomorrow is available for 2 at Toit Indiranagar. What name should I book under? I'll use your WhatsApp number ending 1501 and divya@example.com.")
 })
 
+await check('6 Dec: with a saved name, a free slot goes straight to the one APPROVE ask',async()=>{
+  const db=makeDb({users:[{id:'fixture-owner',telegram_id:123,whatsapp_id:'919800001501',name:'Goverdhan M D',timezone:'Asia/Kolkata',email:null}]})
+  const h=loadReservation({db,search:searchBoth,browser:widgetPage(['7:00 PM'])})
+  const r=await h.mod.tryRunRestaurantReservation({actor,surface:'whatsapp',text:REQUEST})
+  assert.equal(r.status,'waiting_approval',r.text)
+  assert.match(r.text,/under Goverdhan\b/)
+  assert.doesNotMatch(r.text,/What name should I book under/)
+  assert.equal(h.questions.some((q:any)=>JSON.stringify(q.expects)==='["guest_name"]'),true,'the step was staged first, then answered from the saved name')
+  // A time choice also goes straight to APPROVE.
+  const db2=makeDb({users:[{id:'fixture-owner',telegram_id:123,whatsapp_id:'919800001501',name:'Goverdhan',timezone:'Asia/Kolkata',email:null}]})
+  const h2=loadReservation({db:db2,search:searchBoth,browser:widgetPage(['6:00 PM','6:30 PM','7:30 PM'])})
+  const ask=await h2.mod.tryRunRestaurantReservation({actor,surface:'whatsapp',text:REQUEST})
+  assert.match(ask.text,/Which one should I book\?/)
+  const r2=await h2.mod.continueRestaurantReservationGuestReply({actor,surface:'whatsapp',text:'7:30pm'})
+  assert.equal(r2.status,'waiting_approval',r2.text)
+  assert.match(r2.text,/Ready to book 7:30pm tomorrow for 2 at Toit Indiranagar under Goverdhan/)
+})
+
 await check('19 Oct live: an incomplete Calendar read is disclosed in the live-slot approval, not a dead end',async()=>{
   const h=loadReservation({search:searchBoth,browser:widgetPage(['7:00 PM']),calendarIncomplete:true})
   await h.mod.tryRunRestaurantReservation({actor,surface:'whatsapp',text:REQUEST})
