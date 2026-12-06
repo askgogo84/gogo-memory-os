@@ -8,7 +8,7 @@ import {resolveIndiaPlace} from '../agent/india-locality'
 
 // notFound: no Dineout listing matched the venue. A table ask that never named Dineout then goes to the venue's own
 // booking page instead (6 Dec: Toit Indiranagar is not on Dineout).
-type DineoutResult = {text: string; handledBy: 'swiggy-dineout-chat'; status: 'completed' | 'blocked'; capability: 'commerce'; risk: 'low'; mutated: false; notFound?: true}
+type DineoutResult = {text: string; handledBy: 'swiggy-dineout-chat'; status: 'completed' | 'blocked'; capability: 'commerce'; risk: 'low'; mutated: false; notFound?: true; noSlots?: true}
 const discoveryExample = 'Find Italian restaurants in Indiranagar, Bengaluru on Swiggy Dineout'
 const slotExample = 'Check slots at <restaurant> in Indiranagar, Bengaluru on YYYY-MM-DD on Swiggy Dineout'
 const dineoutUrl = 'https://www.swiggy.com/dineout'
@@ -185,10 +185,12 @@ export async function trySwiggyDineoutChat(input: {telegramId: string | number; 
           }
         } catch { /* the times are still shown; booking stays in the Swiggy app */ }
       }
-      return result(withSwiggyAttribution(
+      // 6 Dec live: Toit is on Dineout but had no Dineout slots today, while its own ReserveGo booking can still have
+      // tables. No slots is marked noSlots so a table ask that never named Dineout tries the venue's own page next.
+      return {...result(withSwiggyAttribution(
         head + '\n' + lead + (times.length ? '\n' + times.join('\n') : '') + (span && times.length ? '\n\nAll day: ' + span : '') + '\n\nNothing is booked yet.' + bookNote + (bookNote ? '\nOr reserve in Swiggy:\n' : ' Pick a time and reserve in Swiggy:\n') + dineoutUrl,
         'dineout',
-      ))
+      )), ...(times.length ? {} : {noSlots: true as const})}
     }
     const rows = restaurants.map(row => [row.name, row.locality, row.rating && 'Rating ' + row.rating, row.costForTwo].filter(Boolean).join(' · '))
     return result(withSwiggyAttribution(

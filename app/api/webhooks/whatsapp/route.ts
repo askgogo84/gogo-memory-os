@@ -1274,8 +1274,9 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
           ? import('@/lib/commerce/swiggy-dineout-chat').then((m: any) => m.trySwiggyDineoutChat({telegramId: resolvedUser.telegramId, text: table}))
           : import('@/lib/commerce/swiggy-scenes-chat').then((m: any) => m.trySwiggyScenesChat({telegramId: resolvedUser.telegramId, text: scene}))).catch((err: any) => { console.error('SWIGGY_OUTING_FAILED:', String(err?.message || err).slice(0, 160)); return null })
         : null
-      // A table ask that never named Dineout, for a venue Dineout does not list, continues to the venue's own page.
-      if (outing?.text && !(table && outing.notFound)) {
+      // A table ask that never named Dineout, for a venue Dineout does not list or has no slots for, continues to the
+      // venue's own booking page.
+      if (outing?.text && !(table && (outing.notFound || outing.noSlots))) {
         await saveConversation(resolvedUser.telegramId, 'user', text)
         await saveConversation(resolvedUser.telegramId, 'assistant', outing.text)
         await sendWhatsAppMessage(from, outing.text)
