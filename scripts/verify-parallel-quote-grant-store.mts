@@ -38,4 +38,8 @@ const sql=readFileSync('supabase/migrations/20261207060000_commerce_quote_purpos
 for(const fragment of ['enable row level security','from public, anon, authenticated','primary key (owner_id,provider)','on conflict (owner_id,provider) do nothing','and revision=p_expected_revision','on conflict(owner_id,provider) do update','active=false, grant_id=null, credential_version=null, expires_at=null',"interval '24 hours'",'security invoker','to service_role'])assert.ok(sql.includes(fragment),fragment)
 const store=readFileSync('lib/commerce/parallel-quote-grant-store.ts','utf8')
 for(const fragment of [".eq('owner_id',owner).eq('provider',provider)",'c.version!==input.reviewedCredentialVersion','p_expected_revision:input.expectedRevision','c.expiresAt-60000','createVaultQuoteConsentResolver(readPersistedQuoteGrant)'])assert.ok(store.includes(fragment),fragment)
+// 7 Dec review: the draft carries the owner-approval and staging-only warning and has a rollback (repo convention).
+assert.match(sql,/DO NOT RUN WITHOUT OWNER APPROVAL\. Staging only: never apply to qenhjcooyecmatwducpu/)
+const rollback=readFileSync('supabase/migrations/20261207060000_commerce_quote_purpose_grants.rollback.sql','utf8')
+for(const fragment of ['drop function if exists public.commerce_quote_grant_issue(text,text,uuid,text,timestamptz)','drop function if exists public.commerce_quote_grant_revoke(text,text)','drop table if exists public.commerce_quote_purpose_grants'])assert.ok(rollback.includes(fragment),fragment)
 console.log('Commerce purpose grant fixtures and SQL source checks passed (no database, vault or merchant traffic)')

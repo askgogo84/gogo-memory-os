@@ -1,4 +1,7 @@
 -- Draft only: service-role purpose-specific quote grants; no provider or financial authority.
+-- DO NOT RUN WITHOUT OWNER APPROVAL. Staging only: never apply to qenhjcooyecmatwducpu (AskGogo production) or
+-- yazpphublutdodahfwvr (CreditIQ) until the SQL, RLS and concurrency review in docs/commerce/parallel-quotes-dec07.md
+-- is signed off. Undo with 20261207060000_commerce_quote_purpose_grants.rollback.sql.
 create table public.commerce_quote_purpose_grants (
   owner_id text not null check (length(owner_id) between 1 and 256 and owner_id=btrim(owner_id)),
   provider text not null check (provider in ('instamart','zepto')),
