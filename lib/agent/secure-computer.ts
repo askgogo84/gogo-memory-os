@@ -494,7 +494,7 @@ export function productPageUnavailable(objective:string,title:string,pageText:st
   return /\b(?:this item has been discontinued|discontinued|currently unavailable|out of stock|sold out|no longer available)\b/i.test(near)
 }
 /** Waves a read may spend entering a delivery pincode it was given before it pauses for the person. */
-export const LOCATION_ENTRY_WAVES=3
+export const LOCATION_ENTRY_WAVES=5
 export function comparisonReadEvidenceMatches(objective:string,evidence:string):boolean{
   const subject=String(objective||'').match(/^Find the listed price of this product on [^:]{2,40}: "([^"]{2,200})"/)?.[1]
   if(!subject)return true

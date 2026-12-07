@@ -65,7 +65,7 @@ console.log('verify-comparison-price-first-dec07: ok')
   if (saved === undefined) delete process.env.COMPARISON_PINCODE; else process.env.COMPARISON_PINCODE = saved
   // The generic store helper does not add a second pincode instruction to a comparison read.
   assert.equal(withDeliveryPincode(withPin, 'https://blinkit.com/s/?q=amul', {COMPARISON_PINCODE: '560010'}).pincode, null)
-  assert.equal(sc.LOCATION_ENTRY_WAVES, 3)
+  assert.equal(sc.LOCATION_ENTRY_WAVES, 5)
   const {readFileSync} = await import('node:fs')
   const src = readFileSync(new URL('../lib/agent/secure-computer.ts', import.meta.url), 'utf8')
   assert.match(src, /needsBrowserDeliveryLocation\(page\)&&!\(pincodeGiven&&wave<LOCATION_ENTRY_WAVES\)/, 'the location pause is skipped only while a given pincode is being entered')
