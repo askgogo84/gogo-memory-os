@@ -8,13 +8,16 @@ export const QUOTE_REVIEW_TEXT='Allow AskGogo to read grocery quotes from this c
 type Env=Record<string,string|undefined>
 // Explicit project identifiers are an operator attestation, not proof of isolation.
 // Never activate until a separate staging database and test account are verified.
-export function quoteGrantPreviewEnabled(env:Env,owner?:string):boolean {
+export function quoteGrantPreviewConfigured(env:Env):boolean {
   const stage=env.COMMERCE_QUOTE_GRANT_STAGING_PROJECT_REF??''
   const prod=env.COMMERCE_QUOTE_GRANT_PRODUCTION_PROJECT_REF??''
   return env.VERCEL_ENV==='preview'&&env.COMMERCE_QUOTE_GRANT_PREVIEW==='on'&&
     /^[a-z0-9]{20}$/.test(stage)&&/^[a-z0-9]{20}$/.test(prod)&&stage!==prod&&
     env.NEXT_PUBLIC_SUPABASE_URL==='https://'+stage+'.supabase.co'&&
-    /^[0-9a-f]{64}$/.test(env.COMMERCE_QUOTE_GRANT_REVIEW_KEY??'')&&!!owner&&/^\d{1,24}$/.test(owner)&&
+    /^[0-9a-f]{64}$/.test(env.COMMERCE_QUOTE_GRANT_REVIEW_KEY??'')
+}
+export function quoteGrantPreviewEnabled(env:Env,owner?:string):boolean {
+  return quoteGrantPreviewConfigured(env)&&!!owner&&/^\d{1,24}$/.test(owner)&&
     (env.COMMERCE_QUOTE_GRANT_PREVIEW_OWNERS??'').split(',').map(x=>x.trim()).includes(owner)
 }
 type ReviewInput={owner:string;session:string;provider:ConnectedProvider}
