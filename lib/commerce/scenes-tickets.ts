@@ -18,7 +18,7 @@ import {readSwiggyAddressBook} from './addresses'
 
 type Option = {n: number; showId: number; showTime: number; showLabel: string; ticketId: string; ticketTitle: string; price: string}
 export type TicketOffer = {
-  stage: 'shows' | 'confirm' | 'sent' | 'pending_payment' | 'placed' | 'failed' | 'unknown'
+  stage: 'shows' | 'confirm' | 'sent' | 'pending_payment' | 'confirming' | 'placed' | 'failed' | 'unknown'
   offeredAt: string
   event: {id: string; name: string}
   venue: {id: string; name: string}
@@ -119,7 +119,8 @@ async function lastAssistantText(owner: string): Promise<string> {
 async function latestTickets(owner: string): Promise<Held | null> {
   const {data, error} = await supabaseAdmin.from('agent_runs').select('id,status,updated_at,metadata_json').eq('telegram_id', owner).eq('type', 'event_tickets').order('updated_at', {ascending: false}).limit(1).maybeSingle()
   const offer = (data?.metadata_json as any)?.ticket_offer as TicketOffer | undefined
-  return error || !data?.id || data.status !== 'paused' || !offer ? null : {id: String(data.id), updatedAt: String(data.updated_at), offer}
+  // A paid booking whose confirmation was claimed ("confirming") stays findable while it runs (see the PAID branch).
+  return error || !data?.id || !offer || !(data.status === 'paused' || (data.status === 'running' && offer.stage === 'confirming')) ? null : {id: String(data.id), updatedAt: String(data.updated_at), offer}
 }
 async function createTickets(owner: string, offer: TicketOffer, surface: string): Promise<string | null> {
   const now = new Date().toISOString()
@@ -171,7 +172,7 @@ export async function tryEventTickets(params: {telegramId: number | string; text
     const age = now - Date.parse(held.offer.offeredAt)
     if (reply.kind === 'pick' && (held.offer.stage !== 'shows' || !said.includes(TICKET_PICK_NOTE) || !said.includes(HEAD) || age > TICKET_STEP_TTL_MS)) return null
     if (reply.kind === 'confirm' && (held.offer.stage !== 'confirm' || !said.includes(TICKET_CONFIRM_NOTE) || !said.includes(HEAD) || age > TICKET_STEP_TTL_MS)) return null
-    if (reply.kind === 'paid' && (held.offer.stage !== 'pending_payment' || age > TICKET_PAY_TTL_MS)) return null
+    if (reply.kind === 'paid' && ((held.offer.stage !== 'pending_payment' && held.offer.stage !== 'confirming') || age > TICKET_PAY_TTL_MS)) return null
   }
   if (!(deps.enabled || (() => commerceEnabled('swiggy', owner)))()) return result('Swiggy cannot be used from AskGogo right now, so nothing was booked.', 'blocked', false, held?.id || null)
   const reconnect = 'Your Swiggy sign-in has expired, so nothing was booked. Reconnect here, then ask me again: ' + commerceOrigin() + '/dashboard/commerce'
@@ -251,7 +252,11 @@ export async function tryEventTickets(params: {telegramId: number | string; text
         const link = commerceHandoffUrl('swiggy', short(data.bridgeUrl, 2000) || null)
         if (offer.mode === 'UPI' && !sent.refused && orderId && paasId && link && status === 'PENDING_PAYMENT') {
           const next: TicketOffer = {...offer, stage: 'pending_payment', offeredAt: new Date((deps.now || Date.now)()).toISOString(), orderId, paasId, ...(transactionId ? {transactionId} : {})}
-          await move(owner, held!, next, 'paused', 'Waiting for payment of ' + rupees(offer.toPay || 0) + '. Swiggy order ' + orderId)
+          // The payment link is shown only once the pending booking is saved; otherwise PAID could never find it.
+          if (!await move(owner, held!, next, 'paused', 'Waiting for payment of ' + rupees(offer.toPay || 0) + '. Swiggy order ' + orderId).catch(() => false)) {
+            console.warn('EVENT_TICKETS_PENDING_SAVE_FAILED:', JSON.stringify({run: held!.id}))
+            return say('Swiggy is holding the tickets, but I could not save the booking on my side, so I cannot confirm the payment for you here.\nSwiggy order ID: ' + orderId + '\nFinish or cancel it in the Swiggy app under Scenes → Bookings. I have not retried.', 'outcome_unknown')
+          }
           return say('Tickets held — waiting for your payment of ' + rupees(offer.toPay || 0) + '\n' + offer.event.name + '\n' + pickLine(offer, pick) + '\nSwiggy order ID: ' + orderId
             + '\nThey are booked only after you pay. ' + TICKET_PAID_NOTE + ' and I will confirm it with Swiggy.\n\nPay with UPI here:\n' + link, 'paused', true)
         }
@@ -279,12 +284,29 @@ export async function tryEventTickets(params: {telegramId: number | string; text
       return say('Swiggy reports the payment did not go through, so the tickets were not booked.\nIf money left your account, Swiggy refunds it. ' + CARE, 'blocked')
     }
     let placed = data.confirmed === true
+    // 5 Dec review (same rule as food and Instamart orders): confirm_order is sent at most once per saved claim.
+    if (!placed && offer.stage === 'confirming')
+      return say('Your payment went through. I have already asked Swiggy to confirm these tickets and have no clear answer yet, so I am not asking twice. ' + ref + '\nCheck Scenes → Bookings in the Swiggy app. Reply PAID in a few minutes and I will read the status again.', 'outcome_unknown')
     if (!placed) {
-      const done = await client.confirmPaidOrder({orderId: offer.orderId!, paasId: offer.paasId!, ...(offer.transactionId ? {transactionId: offer.transactionId} : {})})
+      const claimed: TicketOffer = {...offer, stage: 'confirming'}
+      if (!await move(owner, held!, claimed, 'running', 'Confirming the paid tickets with Swiggy. Swiggy order ' + offer.orderId).catch(() => false))
+        return say('These tickets are already being confirmed with Swiggy, so I did not ask twice. ' + ref + '\nReply PAID in a minute for the result.', 'paused')
+      let done: Awaited<ReturnType<TicketClient['confirmPaidOrder']>>
+      try {
+        done = await client.confirmPaidOrder({orderId: offer.orderId!, paasId: offer.paasId!, ...(offer.transactionId ? {transactionId: offer.transactionId} : {})})
+      } catch (error) {
+        console.warn('EVENT_TICKETS_CONFIRM_UNCLEAR:', JSON.stringify({reason: error instanceof CommerceMcpError ? error.reason : error instanceof Error ? error.name : 'unknown'}))
+        await move(owner, held!, claimed, 'paused', 'No clear answer from Swiggy to the ticket confirmation. Not retried.').catch(() => false)
+        return say('Your payment went through, but I did not get a clear answer from Swiggy when confirming the tickets. I have not retried. ' + ref + '\nCheck Scenes → Bookings in the Swiggy app. Reply PAID in a few minutes and I will read the status again.', 'outcome_unknown')
+      }
       placed = !done.refused && (done.data?.result === 'success' || done.data?.confirmed === true)
-      if (!placed) return say('Your payment went through, and Swiggy is still confirming the tickets. ' + ref + '\nReply PAID again in a minute. If it stays like this, check Scenes → Bookings in the Swiggy app.', 'paused')
+      if (!placed) {
+        await move(owner, held!, {...offer, stage: 'pending_payment'}, 'paused', 'Payment received. Swiggy has not confirmed the tickets yet. Swiggy order ' + offer.orderId).catch(() => false)
+        return say('Your payment went through, and Swiggy is still confirming the tickets. ' + ref + '\nReply PAID again in a minute. If it stays like this, check Scenes → Bookings in the Swiggy app.', 'paused')
+      }
     }
-    await move(owner, held!, {...offer, stage: 'placed'}, 'completed', 'Tickets booked. Swiggy order ' + offer.orderId)
+    if (!await move(owner, held!, {...offer, stage: 'placed'}, 'completed', 'Tickets booked. Swiggy order ' + offer.orderId).catch(() => false))
+      console.warn('EVENT_TICKETS_RECEIPT_SAVE_FAILED:', JSON.stringify({run: held!.id}))
     return say('Tickets booked ✅\n' + offer.event.name + '\n' + offer.venue.name + '\n' + pickLine(offer, offer.pick!) + '\nPaid: ' + rupees(offer.toPay || 0) + '\n' + ref + '\nSee them in the Swiggy app under Scenes → Bookings.\n' + CARE, 'completed', true)
   } catch (error) {
     if (error instanceof CommerceMcpError && error.reason === 'reauth_required') return result(reconnect, 'blocked', false, held?.id || null)

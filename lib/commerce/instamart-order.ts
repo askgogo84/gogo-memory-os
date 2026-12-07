@@ -18,7 +18,7 @@ import {commerceHandoffUrl} from './evidence'
 import {withSwiggyAttribution} from './swiggy-attribution'
 
 export type OrderOffer = {
-  stage: 'confirm' | 'sent' | 'pending_payment' | 'placed' | 'failed' | 'unknown'
+  stage: 'confirm' | 'sent' | 'pending_payment' | 'confirming' | 'placed' | 'failed' | 'unknown'
   offeredAt: string
   address: {id: string; label: string}
   cartId: string
@@ -74,7 +74,9 @@ async function lastAssistantText(owner: string): Promise<string> {
 async function latestOrder(owner: string): Promise<Held | null> {
   const {data, error} = await supabaseAdmin.from('agent_runs').select('id,status,updated_at,metadata_json').eq('telegram_id', owner).eq('type', 'grocery_order').order('updated_at', {ascending: false}).limit(1).maybeSingle()
   const offer = (data?.metadata_json as any)?.order_offer as OrderOffer | undefined
-  return error || !data?.id || data.status !== 'paused' || !offer ? null : {id: String(data.id), updatedAt: String(data.updated_at), offer}
+  // A paid order whose confirmation was claimed ("confirming") stays findable while it is running, so a second PAID
+  // is answered from a read-only status check instead of falling through to general chat.
+  return error || !data?.id || !offer || !(data.status === 'paused' || (data.status === 'running' && offer.stage === 'confirming')) ? null : {id: String(data.id), updatedAt: String(data.updated_at), offer}
 }
 async function createOrder(owner: string, offer: OrderOffer, surface: string): Promise<string | null> {
   const now = new Date().toISOString()
@@ -153,7 +155,7 @@ export async function tryInstamartOrder(params: {telegramId: number | string; te
   // Each reply binds only to the message it answers.
   if (ask.kind === 'start' && !ask.named && !/Instamart cart/i.test(said)) return null
   if (ask.kind === 'confirm' && (!held || held.offer.stage !== 'confirm' || !said.includes(ORDER_CONFIRM_NOTE) || !said.includes('Instamart, delivering') || now - Date.parse(held.offer.offeredAt) > ORDER_CONFIRM_TTL_MS)) return null
-  if (ask.kind === 'paid' && (!held || held.offer.stage !== 'pending_payment' || now - Date.parse(held.offer.offeredAt) > ORDER_PAY_TTL_MS)) return null
+  if (ask.kind === 'paid' && (!held || (held.offer.stage !== 'pending_payment' && held.offer.stage !== 'confirming') || now - Date.parse(held.offer.offeredAt) > ORDER_PAY_TTL_MS)) return null
   if (!(deps.enabled || (() => commerceEnabled('swiggy', owner)))()) return ask.kind === 'start' && !ask.named ? null : result('Swiggy cannot be used from AskGogo right now, so nothing was ordered.', 'blocked', false, held?.id || null)
   const token = await (deps.token || ((o: string) => readCommerceConnection(o, 'swiggy')))(owner).catch(() => null)
   if (!token) return result('Your Swiggy sign-in has expired, so nothing was ordered. Reconnect here, then ask me again: ' + commerceOrigin() + '/dashboard/commerce', 'blocked', false, held?.id || null)
@@ -199,7 +201,12 @@ export async function tryInstamartOrder(params: {telegramId: number | string; te
       if (!sent.refused && orderId && paasId && link && data.status === 'PENDING_PAYMENT') {
         const next: OrderOffer = {...offer, stage: 'pending_payment', offeredAt: new Date((deps.now || Date.now)()).toISOString(), orderId, paasId, ...(transactionId ? {transactionId} : {})}
         // Back to "paused" so the PAID reply can find it.
-        await move(owner, held!, next, 'paused', 'Waiting for payment of ' + rupees(offer.payablePaise) + '. Swiggy order ' + orderId)
+        // 5 Dec review: the payment link is shown only once the pending order is saved; without that, PAID could
+        // never find it. Swiggy has the order either way, so the person is pointed to the app, with its ID.
+        if (!await move(owner, held!, next, 'paused', 'Waiting for payment of ' + rupees(offer.payablePaise) + '. Swiggy order ' + orderId).catch(() => false)) {
+          console.warn('INSTAMART_ORDER_PENDING_SAVE_FAILED:', JSON.stringify({run: held!.id}))
+          return result(withSwiggyAttribution('Swiggy created the order, but I could not save it on my side, so I cannot confirm the payment for you here.\nSwiggy order ID: ' + orderId + '\nFinish or cancel it in the Swiggy app — Instamart → Orders in the Swiggy app. I have not retried.', 'instamart'), 'outcome_unknown', false, held!.id)
+        }
         return result(withSwiggyAttribution('Order created — waiting for your payment of ' + rupees(offer.payablePaise) + '\nSwiggy order ID: ' + orderId + '\nIt is placed only after you pay. ' + ORDER_PAID_NOTE + ' and I will confirm it with Swiggy.\n\nPay with UPI here:\n' + link, 'instamart'), 'paused', true, held!.id)
       }
       if (sent.refused && !orderId) {
@@ -228,14 +235,37 @@ export async function tryInstamartOrder(params: {telegramId: number | string; te
     }
     let placed = data.confirmed === true
     let status = short(data.orderStatus, 60)
+    // 5 Dec review: confirm_order is a second write after the payment. It is sent at most once per claim:
+    //  - "confirming" already set (another PAID is on it, or an earlier answer never arrived): read-only from here.
+    //  - otherwise the claim is saved first (compare-and-set); losing that race means someone else is confirming.
+    //  - no clear answer after sending: the claim stays, and later PAID replies only read the status above.
+    if (!placed && offer.stage === 'confirming')
+      return result(withSwiggyAttribution('Your payment went through. I have already asked Swiggy to confirm this order and have no clear answer yet, so I am not asking twice. ' + ref + '\nCheck Instamart → Orders in the Swiggy app. Reply PAID in a few minutes and I will read the status again.', 'instamart'), 'outcome_unknown', false, held!.id)
     if (!placed) {
-      // Idempotent for the same payment and order (Swiggy docs), so one retry of this call after a network error is safe.
-      const done = await client.confirmPaidOrder({orderId: offer.orderId!, paasId: offer.paasId!, ...(offer.transactionId ? {transactionId: offer.transactionId} : {})})
+      const claimed: OrderOffer = {...offer, stage: 'confirming'}
+      if (!await move(owner, held!, claimed, 'running', 'Confirming the paid order with Swiggy. Swiggy order ' + offer.orderId).catch(() => false))
+        return result(withSwiggyAttribution('This order is already being confirmed with Swiggy, so I did not ask twice. ' + ref + '\nReply PAID in a minute for the result.', 'instamart'), 'paused', false, held!.id)
+      let done: Awaited<ReturnType<OrderClient['confirmPaidOrder']>>
+      try {
+        done = await client.confirmPaidOrder({orderId: offer.orderId!, paasId: offer.paasId!, ...(offer.transactionId ? {transactionId: offer.transactionId} : {})})
+      } catch (error) {
+        console.warn('INSTAMART_ORDER_CONFIRM_UNCLEAR:', JSON.stringify({reason: error instanceof CommerceMcpError ? error.reason : error instanceof Error ? error.name : 'unknown'}))
+        // Paused, still "confirming": the next PAID finds it and only reads.
+        await move(owner, held!, claimed, 'paused', 'No clear answer from Swiggy to the order confirmation. Not retried.').catch(() => false)
+        return result(withSwiggyAttribution('Your payment went through, but I did not get a clear answer from Swiggy when confirming the order. I have not retried. ' + ref + '\nCheck Instamart → Orders in the Swiggy app. Reply PAID in a few minutes and I will read the status again.', 'instamart'), 'outcome_unknown', false, held!.id)
+      }
       placed = !done.refused && done.data?.result === 'success'
       status = short(done.data?.orderStatus, 60) || status
-      if (!placed) return result(withSwiggyAttribution('Your payment went through, and Swiggy is still confirming the order. ' + ref + '\nReply PAID again in a minute. If it stays like this, check Instamart → Orders in the Swiggy app.', 'instamart'), 'paused', false, held!.id)
+      if (!placed) {
+        // A clear "not yet" from Swiggy: the claim is released, so a later PAID may ask once more.
+        await move(owner, held!, {...offer, stage: 'pending_payment'}, 'paused', 'Payment received. Swiggy has not confirmed the order yet. Swiggy order ' + offer.orderId).catch(() => false)
+        return result(withSwiggyAttribution('Your payment went through, and Swiggy is still confirming the order. ' + ref + '\nReply PAID again in a minute. If it stays like this, check Instamart → Orders in the Swiggy app.', 'instamart'), 'paused', false, held!.id)
+      }
     }
-    await move(owner, held!, {...offer, stage: 'placed'}, 'completed', 'Order placed. Swiggy order ' + offer.orderId)
+    // Swiggy has confirmed the order; that is what the person is told. A failed save of the receipt is logged, never
+    // turned into a second request.
+    if (!await move(owner, held!, {...offer, stage: 'placed'}, 'completed', 'Order placed. Swiggy order ' + offer.orderId).catch(() => false))
+      console.warn('INSTAMART_ORDER_RECEIPT_SAVE_FAILED:', JSON.stringify({run: held!.id}))
     return result(withSwiggyAttribution('Order placed ✅\n' + offer.lines.map(line => '• ' + line).join('\n') + '\nPaid: ' + rupees(offer.payablePaise) + '\n' + ref + (status ? '\nStatus, as Swiggy reports it: ' + status : '') + '\n' + CARE + '\n\nTrack it in the Swiggy app:\nhttps://www.swiggy.com/instamart', 'instamart'), 'completed', true, held!.id)
   } catch (error) {
     console.warn('INSTAMART_ORDER_PAYMENT_CHECK_FAILED:', JSON.stringify({reason: error instanceof CommerceMcpError ? error.reason : error instanceof Error ? error.name : 'unknown'}))

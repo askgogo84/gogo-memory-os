@@ -14,7 +14,7 @@ import {commerceHandoffUrl} from './evidence'
 import {withSwiggyAttribution} from './swiggy-attribution'
 
 export type FoodOrderOffer = {
-  stage: 'confirm' | 'sent' | 'pending_payment' | 'placed' | 'failed' | 'unknown'
+  stage: 'confirm' | 'sent' | 'pending_payment' | 'confirming' | 'placed' | 'failed' | 'unknown'
   offeredAt: string
   address: {id: string; label: string}
   restaurant: {id: string; name: string}
@@ -72,7 +72,9 @@ async function lastAssistantText(owner: string): Promise<string> {
 async function latestOrder(owner: string): Promise<Held | null> {
   const {data, error} = await supabaseAdmin.from('agent_runs').select('id,status,updated_at,metadata_json').eq('telegram_id', owner).eq('type', 'food_order').order('updated_at', {ascending: false}).limit(1).maybeSingle()
   const offer = (data?.metadata_json as any)?.order_offer as FoodOrderOffer | undefined
-  return error || !data?.id || data.status !== 'paused' || !offer ? null : {id: String(data.id), updatedAt: String(data.updated_at), offer}
+  // A paid order whose confirmation was claimed ("confirming") stays findable while it is running, so a second PAID
+  // is answered from a read-only status check instead of falling through to general chat.
+  return error || !data?.id || !offer || !(data.status === 'paused' || (data.status === 'running' && offer.stage === 'confirming')) ? null : {id: String(data.id), updatedAt: String(data.updated_at), offer}
 }
 async function createOrder(owner: string, offer: FoodOrderOffer, surface: string): Promise<string | null> {
   const now = new Date().toISOString()
@@ -124,7 +126,7 @@ export async function tryFoodOrder(params: {telegramId: number | string; text: s
   // Each reply binds only to the message it answers. A message that also shows an Instamart cart is left to that flow.
   if (ask.kind === 'start' && !ask.named && (!/Food cart —|Your Swiggy cart —/.test(said) || /Instamart cart/i.test(said))) return null
   if (ask.kind === 'confirm' && (!held || held.offer.stage !== 'confirm' || !said.includes(FOOD_ORDER_CONFIRM_NOTE) || !said.includes(HEAD) || now - Date.parse(held.offer.offeredAt) > FOOD_ORDER_CONFIRM_TTL_MS)) return null
-  if (ask.kind === 'paid' && (!held || held.offer.stage !== 'pending_payment' || now - Date.parse(held.offer.offeredAt) > FOOD_ORDER_PAY_TTL_MS)) return null
+  if (ask.kind === 'paid' && (!held || (held.offer.stage !== 'pending_payment' && held.offer.stage !== 'confirming') || now - Date.parse(held.offer.offeredAt) > FOOD_ORDER_PAY_TTL_MS)) return null
   if (!(deps.enabled || (() => commerceEnabled('swiggy', owner)))()) return ask.kind === 'start' && !ask.named ? null : result('Swiggy cannot be used from AskGogo right now, so nothing was ordered.', 'blocked', false, held?.id || null)
   const reconnect = 'Your Swiggy sign-in has expired, so nothing was ordered. Reconnect here, then ask me again: ' + commerceOrigin() + '/dashboard/commerce'
   const token = await (deps.token || ((o: string) => readCommerceConnection(o, 'swiggy')))(owner).catch(() => null)
@@ -167,7 +169,12 @@ export async function tryFoodOrder(params: {telegramId: number | string; text: s
       if (!sent.refused && orderId && paasId && link && data.status === 'PENDING_PAYMENT') {
         const next: FoodOrderOffer = {...offer, stage: 'pending_payment', offeredAt: new Date((deps.now || Date.now)()).toISOString(), orderId, paasId, ...(transactionId ? {transactionId} : {}), ...(cartId ? {cartId} : {}),
           ...(Number.isFinite(data.lat) && Number.isFinite(data.lng) ? {lat: Number(data.lat), lng: Number(data.lng)} : {})}
-        await move(owner, held!, next, 'paused', 'Waiting for payment of ₹' + offer.toPay + '. Swiggy order ' + orderId)
+        // 5 Dec review: the payment link is shown only once the pending order is saved; without that, PAID could
+        // never find it. Swiggy has the order either way, so the person is pointed to the app, with its ID.
+        if (!await move(owner, held!, next, 'paused', 'Waiting for payment of ₹' + offer.toPay + '. Swiggy order ' + orderId).catch(() => false)) {
+          console.warn('FOOD_ORDER_PENDING_SAVE_FAILED:', JSON.stringify({run: held!.id}))
+          return result(withSwiggyAttribution('Swiggy created the order, but I could not save it on my side, so I cannot confirm the payment for you here.\nSwiggy order ID: ' + orderId + '\nFinish or cancel it in the Swiggy app — Orders in the Swiggy app. I have not retried.', 'food'), 'outcome_unknown', false, held!.id)
+        }
         return result(withSwiggyAttribution('Order created — waiting for your payment of ₹' + offer.toPay + '\n' + offer.restaurant.name + '\nSwiggy order ID: ' + orderId + '\nIt is placed only after you pay. ' + FOOD_ORDER_PAID_NOTE + ' and I will confirm it with Swiggy.\n\nPay with UPI here:\n' + link, 'food'), 'paused', true, held!.id)
       }
       if (sent.refused && !orderId) {
@@ -196,13 +203,37 @@ export async function tryFoodOrder(params: {telegramId: number | string; text: s
     }
     let placed = data.confirmed === true
     let status = short(data.orderStatus, 60)
+    // 5 Dec review: confirm_order is a second write after the payment. It is sent at most once per claim:
+    //  - "confirming" already set (another PAID is on it, or an earlier answer never arrived): read-only from here.
+    //  - otherwise the claim is saved first (compare-and-set); losing that race means someone else is confirming.
+    //  - no clear answer after sending: the claim stays, and later PAID replies only read the status above.
+    if (!placed && offer.stage === 'confirming')
+      return result(withSwiggyAttribution('Your payment went through. I have already asked Swiggy to confirm this order and have no clear answer yet, so I am not asking twice. ' + ref + '\nCheck Orders in the Swiggy app. Reply PAID in a few minutes and I will read the status again.', 'food'), 'outcome_unknown', false, held!.id)
     if (!placed) {
-      const done = await client.confirmPaidOrder({orderId: offer.orderId!, paasId: offer.paasId!, ...(offer.transactionId ? {transactionId: offer.transactionId} : {}), ...echo})
+      const claimed: FoodOrderOffer = {...offer, stage: 'confirming'}
+      if (!await move(owner, held!, claimed, 'running', 'Confirming the paid order with Swiggy. Swiggy order ' + offer.orderId).catch(() => false))
+        return result(withSwiggyAttribution('This order is already being confirmed with Swiggy, so I did not ask twice. ' + ref + '\nReply PAID in a minute for the result.', 'food'), 'paused', false, held!.id)
+      let done: Awaited<ReturnType<OrderClient['confirmPaidOrder']>>
+      try {
+        done = await client.confirmPaidOrder({orderId: offer.orderId!, paasId: offer.paasId!, ...(offer.transactionId ? {transactionId: offer.transactionId} : {}), ...echo})
+      } catch (error) {
+        console.warn('FOOD_ORDER_CONFIRM_UNCLEAR:', JSON.stringify({reason: error instanceof CommerceMcpError ? error.reason : error instanceof Error ? error.name : 'unknown'}))
+        // Paused, still "confirming": the next PAID finds it and only reads.
+        await move(owner, held!, claimed, 'paused', 'No clear answer from Swiggy to the order confirmation. Not retried.').catch(() => false)
+        return result(withSwiggyAttribution('Your payment went through, but I did not get a clear answer from Swiggy when confirming the order. I have not retried. ' + ref + '\nCheck Orders in the Swiggy app. Reply PAID in a few minutes and I will read the status again.', 'food'), 'outcome_unknown', false, held!.id)
+      }
       placed = !done.refused && done.data?.result === 'success'
       status = short(done.data?.orderStatus, 60) || status
-      if (!placed) return result(withSwiggyAttribution('Your payment went through, and Swiggy is still confirming the order. ' + ref + '\nReply PAID again in a minute. If it stays like this, check Orders in the Swiggy app.', 'food'), 'paused', false, held!.id)
+      if (!placed) {
+        // A clear "not yet" from Swiggy: the claim is released, so a later PAID may ask once more.
+        await move(owner, held!, {...offer, stage: 'pending_payment'}, 'paused', 'Payment received. Swiggy has not confirmed the order yet. Swiggy order ' + offer.orderId).catch(() => false)
+        return result(withSwiggyAttribution('Your payment went through, and Swiggy is still confirming the order. ' + ref + '\nReply PAID again in a minute. If it stays like this, check Orders in the Swiggy app.', 'food'), 'paused', false, held!.id)
+      }
     }
-    await move(owner, held!, {...offer, stage: 'placed'}, 'completed', 'Order placed. Swiggy order ' + offer.orderId)
+    // Swiggy has confirmed the order; that is what the person is told. A failed save of the receipt is logged, never
+    // turned into a second request.
+    if (!await move(owner, held!, {...offer, stage: 'placed'}, 'completed', 'Order placed. Swiggy order ' + offer.orderId).catch(() => false))
+      console.warn('FOOD_ORDER_RECEIPT_SAVE_FAILED:', JSON.stringify({run: held!.id}))
     return result(withSwiggyAttribution('Order placed ✅\n' + offer.restaurant.name + '\n' + offer.lines.map(line => '• ' + line).join('\n') + '\nPaid: ₹' + offer.toPay + '\n' + ref + (status ? '\nStatus, as Swiggy reports it: ' + status : '') + '\n' + CARE + '\nTrack it in the Swiggy app, under Orders.', 'food'), 'completed', true, held!.id)
   } catch (error) {
     console.warn('FOOD_ORDER_PAYMENT_CHECK_FAILED:', JSON.stringify({reason: error instanceof CommerceMcpError ? error.reason : error instanceof Error ? error.name : 'unknown'}))
