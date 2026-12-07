@@ -73,6 +73,23 @@ for (const [patch, reason] of [[{payablePaise: 99900}, 'mismatched'], [{evidence
   assert.deepEqual(advisoryFor(picked, {...advice, ...patch} as CreditIqAdvisory, now), {status: 'unavailable', reason}, JSON.stringify(patch))
 assert.deepEqual(advisoryFor(picked, {status: 'unavailable', reason: 'not_linked'}, now), {status: 'unavailable', reason: 'not_linked'})
 
+// 7 Dec review: Instamart is withheld from live comparisons by the existing Swiggy policy, and is never read.
+{
+  const grocery: Scope = {owner: 'fixture-owner', runId: 'fixture-run', service: 'grocery', equivalenceKey: 'fixture-basket'}
+  let reads = 0
+  const g = (p: Provider, price: number, mode: Mode): Adapter => ({provider: p, mode, authorizedContract: true, read: async () => { if (p === 'instamart') reads++; return {...grocery, provider: p, mode, evidenceId: 'evidence-' + p, currency: 'INR', observedAt: now, expiresAt: now + 60_000, available: true, totalIncludesAllMandatoryFees: true, payablePaise: price, etaMinutes: 10} }})
+  const consent = async (_o: string, p: Provider): Promise<Consent> => ({owner: grocery.owner, provider: p, service: 'grocery', grantId: 'fixture-grant', purpose: 'quote_read', active: true, expiresAt: now + 60_000})
+  const before = process.env.COMMERCE_SWIGGY_COMPARISON_APPROVED
+  delete process.env.COMMERCE_SWIGGY_COMPARISON_APPROVED
+  const held = await compareQuotes({scope: grocery, providers: ['zepto', 'instamart'], mode: 'live', now: () => now, timeoutMs: 50, consent, adapters: [g('zepto', 33900, 'live'), g('instamart', 30000, 'live')]})
+  assert.deepEqual(held.results.map(r => r.status), ['quoted', 'contract_unverified'])
+  assert.equal(reads, 0, 'a withheld provider is not read')
+  assert.equal(held.lowestAmongQuoted, null, 'one quote is not a comparison')
+  const sampleRun = await compareQuotes({scope: grocery, providers: ['zepto', 'instamart'], mode: 'fixture', now: () => now, timeoutMs: 50, consent, adapters: [g('zepto', 33900, 'fixture'), g('instamart', 30000, 'fixture')]})
+  assert.deepEqual(sampleRun.results.map(r => r.status), ['quoted', 'quoted'], 'offline samples are unaffected')
+  if (before !== undefined) process.env.COMMERCE_SWIGGY_COMPARISON_APPROVED = before
+}
+
 // Boundaries: pure module, no second approval or rewards engine, nothing from unmerged drafts.
 const src = readFileSync('lib/commerce/parallel-quote-selection.ts', 'utf8')
 assert.match(src, /from '@\/lib\/agent\/approval-binding'/)

@@ -1,5 +1,6 @@
 // Read-only comparison boundary. Adapters are trusted server code, never supplied by a model/client.
 // No provider credentials, cart writes, booking or network implementation in this module.
+import {withheldComparisonProviders} from './swiggy-policy'
 export const PROVIDER_SERVICES = {
   uber:'mobility', ola:'mobility', rapido:'mobility',
   blinkit:'grocery', zepto:'grocery', instamart:'grocery',
@@ -83,6 +84,9 @@ export async function compareQuotes(input:{
     const a=adapters.get(p)
     if(!a||a.mode!==input.mode) return {provider:p,status:'unconfigured'}
     if(!a.authorizedContract && input.mode==='live') return {provider:p,status:'contract_unverified'}
+    // 7 Dec review: the Swiggy agreement keeps Instamart out of price comparisons until Swiggy confirms in writing
+    // (lib/commerce/swiggy-policy.ts). The existing engine honours it; a live read here must too. Not read, not ranked.
+    if(input.mode==='live' && withheldComparisonProviders([p]).length) return {provider:p,status:'contract_unverified'}
     const controller=new AbortController()
     let timer:ReturnType<typeof setTimeout>|undefined
     try {
