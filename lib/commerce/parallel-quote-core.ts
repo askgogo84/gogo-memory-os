@@ -47,7 +47,8 @@ function normalize(raw:unknown, s:Scope, p:Provider, mode:Mode, now:number):Resu
     return {provider:p,status:'invalid_quote'}
   if(q.expiresAt<=now || now-q.observedAt>maxAge) return {provider:p,status:'stale'}
   if(q.available===false) return {provider:p,status:'unavailable'}
-  if(q.available!==true || q.totalIncludesAllMandatoryFees!==true || !int(q.payablePaise) ||
+  // 7 Dec review: a zero total would rank as "lowest"; no ride or basket is payable at ₹0, so it is not a quote.
+  if(q.available!==true || q.totalIncludesAllMandatoryFees!==true || !int(q.payablePaise) || q.payablePaise<1 ||
      !(q.etaMinutes===null || int(q.etaMinutes))) return {provider:p,status:'invalid_quote'}
   // Explicit field projection: do not leak provider payloads or credentials.
   return {provider:p,status:'quoted',quote:Object.freeze({
