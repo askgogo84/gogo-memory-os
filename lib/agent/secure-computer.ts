@@ -608,7 +608,10 @@ export function productPagePriceEvidence(objective:string,title:string,pageText:
     // "Flat off ₹500" / "10% off up to ₹1,500" are offer amounts; "Extra ₹3000 off ₹26,990" is the selling price (offerAmountBefore).
     ||spans.find(x=>!/\b(?:MRP|M\.R\.P|save|saving|EMI|from|starting|cashback|discount)\b[^₹]*$/i.test(x.before)&&!offerAmountBefore(x.before)&&!/(?:\b(?:delivery|handling|platform|convenience|packaging|surge|small cart)\s*)?\b(?:fee|charges?)\s*:?\s*$|\btip\s*:?\s*$/i.test(x.before)&&!/^₹\s?\d[\d,]*(?:\.\d{1,2})?\s*(?:\/\s*m(?:o|onth)?\b|per month|off\b|EMI\b|or\b|x\s?\d|\/\s*\d|per\s*\d|(?:delivery|handling|platform)?\s*(?:fee|charges?)\b|with\s+\w+\s+(?:pass|one|plus|membership))/i.test(x.span))
   if(!listed)return miss('no_price_after_heading')
-  const span=listed.span.replace(/\s+(?:MRP|M\.R\.P)\b.*$/i,'').replace(/\s*\+\s*$/,'').trim()
+  // "₹82,900 +₹299 Protect Promise Fee": the fee stays attached as exact page text (the comparison reports it as
+  // "+ ₹299 Protect Promise Fee"); a bare "₹82,900" is too short to be accepted as a page quote.
+  const withFee=/\+\s*$/.test(listed.span)?(text.slice(text.indexOf(listed.span,at)).match(/^₹\s?\d[\d,]*(?:\.\d{1,2})?\s*\+\s*₹\s?\d[\d,]*(?:\.\d{1,2})?\s*Protect Promise Fee\b/i)?.[0]||''):''
+  const span=withFee||listed.span.replace(/\s+(?:MRP|M\.R\.P)\b.*$/i,'').replace(/\s*\+\s*$/,'').trim()
   // 13 Nov live: a grocery price like "₹325" is 4 characters; the old length>=6 floor dropped every price under ₹1,000.
   return /^₹\s?\d/.test(span)&&text.includes(span)?(pack?[heading,pack,span]:[heading,span]):miss('span_not_in_text')
 }
