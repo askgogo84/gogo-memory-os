@@ -596,7 +596,11 @@ export function productPagePriceEvidence(objective:string,title:string,pageText:
   // 16 Oct 9:02 pm live: the first ₹ after the name was not the selling price. Prefer the price marked
   // "(Incl. all Taxes)"; otherwise the first ₹ that is not an EMI, saving, MRP or "off" figure.
   const after=text.slice(at+heading.length,at+heading.length+6000)
-  const spans=[...after.matchAll(/₹\s?\d[\d,]*(?:\.\d{1,2})?[^₹]{0,60}/g)].map(m=>({span:m[0].trim(),before:after.slice(Math.max(0,m.index!-25),m.index!)}))
+  // 7 Dec live: Flipkart's iPhone 17 page read "Top Discount of the Sale ₹82,900 +₹299 Protect Promise Fee Buy at ₹78,900".
+  // The sale banner is a label, not a discount amount, so it no longer hides the selling price; and an amount
+  // added with "+" (the Protect Promise Fee) is a fee, never the item price.
+  const spans=[...after.matchAll(/₹\s?\d[\d,]*(?:\.\d{1,2})?[^₹]{0,60}/g)].map(m=>({span:m[0].trim(),before:after.slice(Math.max(0,m.index!-25),m.index!).replace(/\b(?:Top\s+)?Discount of the Sale\b/i,' ')}))
+    .filter(x=>!/\+\s*$/.test(x.before)&&!/^₹\s?\d[\d,]*(?:\.\d{1,2})?\s*Protect Promise Fee\b/i.test(x.span))
   // 16 Oct live: Reliance prints "MRP ₹89,900.00 (Inclusive of all taxes)"; the MRP is not the selling price.
   const notMrp=(x:{before:string})=>!/\b(?:MRP|M\.R\.P|was|save|saving|EMI|off|cashback|discount)\b[^₹]*$/i.test(x.before)
   const listed=spans.find(x=>notMrp(x)&&/^₹\s?\d[\d,]*(?:\.\d{1,2})?\s*\(?\s*Incl/i.test(x.span))
@@ -604,7 +608,7 @@ export function productPagePriceEvidence(objective:string,title:string,pageText:
     // "Flat off ₹500" / "10% off up to ₹1,500" are offer amounts; "Extra ₹3000 off ₹26,990" is the selling price (offerAmountBefore).
     ||spans.find(x=>!/\b(?:MRP|M\.R\.P|save|saving|EMI|from|starting|cashback|discount)\b[^₹]*$/i.test(x.before)&&!offerAmountBefore(x.before)&&!/(?:\b(?:delivery|handling|platform|convenience|packaging|surge|small cart)\s*)?\b(?:fee|charges?)\s*:?\s*$|\btip\s*:?\s*$/i.test(x.before)&&!/^₹\s?\d[\d,]*(?:\.\d{1,2})?\s*(?:\/\s*m(?:o|onth)?\b|per month|off\b|EMI\b|or\b|x\s?\d|\/\s*\d|per\s*\d|(?:delivery|handling|platform)?\s*(?:fee|charges?)\b|with\s+\w+\s+(?:pass|one|plus|membership))/i.test(x.span))
   if(!listed)return miss('no_price_after_heading')
-  const span=listed.span.replace(/\s+(?:MRP|M\.R\.P)\b.*$/i,'').trim()
+  const span=listed.span.replace(/\s+(?:MRP|M\.R\.P)\b.*$/i,'').replace(/\s*\+\s*$/,'').trim()
   // 13 Nov live: a grocery price like "₹325" is 4 characters; the old length>=6 floor dropped every price under ₹1,000.
   return /^₹\s?\d/.test(span)&&text.includes(span)?(pack?[heading,pack,span]:[heading,span]):miss('span_not_in_text')
 }

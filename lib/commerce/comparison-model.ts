@@ -463,7 +463,14 @@ export function comparisonState(rows: ProviderObservation[]) {
 export function comparisonQuote(subject: string, row: ProviderObservation): {price: string; fee?: string; taxesIncluded: boolean} | null {
   if (row.status !== 'observed' || !row.sourceUrl || !comparisonSource(row.provider, row.sourceUrl)) return null
   const evidence = String(row.evidence || '')
-  const heading = evidence.split('\n')[0].trim()
+  // 7 Dec live: Amazon's iPhone 17 read came back price line first ("₹94,900.00 with 5 percent savings…", "Size: 256 GB",
+  // then the product title), so the price line was taken for the product name and no price was reported. When the
+  // first line carries a price and does not name the product, the first line that does name it is the heading.
+  const evidenceLines = evidence.split('\n').map(line => line.trim()).filter(Boolean)
+  const firstLine = evidenceLines[0] || ''
+  const heading = /₹|\bRs\.?\s*\d|\bINR\b/i.test(firstLine) && !productIdentityMatches(subject, firstLine)
+    ? evidenceLines.find(line => line.length <= 220 && !/₹|\bRs\.?\s*\d|\bINR\b/i.test(line) && productIdentityMatches(subject, line)) || firstLine
+    : firstLine
   const compact = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, '')
   const requested = productIdentityText(subject,true).match(/[a-z0-9]+/gi) || []
   let cursor = 0
@@ -586,7 +593,9 @@ export function comparisonWhatsAppSummary(task: PriceComparison, origin = 'https
       }
       priced.push({label, value: Number(quote.price.replace(/[^\d.]/g, '')), price: quote.price})
       // "Apple iPhone 16 (128 GB Storage) Online at Best Price On Flipkart.com" → "Apple iPhone 16 (128 GB Storage)"
-      const product = String(row.evidence || '').split('\n')[0].replace(/\s+/g, ' ').trim()
+      const evLines = String(row.evidence || '').split('\n').map(line => line.trim()).filter(Boolean)
+      // Same rule as comparisonQuote: a price-first read (Amazon, 7 Dec) names the product on a later line.
+      const product = ((/₹|\bRs\.?\s*\d|\bINR\b/i.test(evLines[0] || '') && evLines.find(line => !/₹|\bRs\.?\s*\d|\bINR\b/i.test(line) && productIdentityMatches(task.metadata_json.subject, line))) || evLines[0] || '').replace(/\s+/g, ' ').trim()
         .replace(/^Buy\s+/i, '').replace(/\s*(?:\s:\s*Amazon\.in\b.*|\sOnline\b.*|\s-\s*Croma\b.*|\s\|.*)$/i, '')
       const productLine = product.length > 90 ? product.slice(0, 90).replace(/\s+\S*$/, '') + '…' : product
       const fee = quote.fee ? ` + ${quote.fee}` : ''
