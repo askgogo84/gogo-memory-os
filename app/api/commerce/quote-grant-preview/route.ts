@@ -2,7 +2,7 @@ import {NextResponse} from 'next/server'
 import {cookies} from 'next/headers'
 import {getSession,SESSION_COOKIE} from '@/lib/dashboard/session'
 import {verifySameOrigin} from '@/lib/dashboard/guard'
-import {createQuoteGrantReview,quoteGrantPreviewEnabled,QuoteReviewError} from '@/lib/commerce/parallel-quote-grant-review'
+import {createQuoteGrantReview,quoteGrantPreviewConfigured,quoteGrantPreviewEnabled,QuoteReviewError} from '@/lib/commerce/parallel-quote-grant-review'
 import {validGrantProvider} from '@/lib/commerce/parallel-quote-grant-contract'
 import {readQuoteGrantState,issueReviewedQuoteGrant,revokeQuoteGrant} from '@/lib/commerce/parallel-quote-grant-store'
 import {readQuoteCredentialEvidence} from '@/lib/commerce/parallel-quote-vault'
@@ -32,7 +32,7 @@ async function readBody(request:Request):Promise<Record<string,unknown>>{
   return raw as Record<string,unknown>
 }
 export async function POST(request:Request){
-  if(process.env.VERCEL_ENV!=='preview'||process.env.COMMERCE_QUOTE_GRANT_PREVIEW!=='on')return reply({error:'not_found'},404)
+  if(!quoteGrantPreviewConfigured(process.env))return reply({error:'not_found'},404)
   const blocked=verifySameOrigin(request)
   if(blocked)return reply({error:'forbidden'},403)
   // Cookie-only web session; this endpoint is not a model tool or a mobile bearer endpoint.
