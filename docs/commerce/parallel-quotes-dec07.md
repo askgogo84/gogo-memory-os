@@ -57,3 +57,17 @@ Reviewed exact head 1294131: exact CI 47730232271 and composed CI 47730232269 gr
 - New `parallel-quote-selection.ts` (pure, no route or flag): the person names a provider from a comparison; the selection is bound with main's existing `buildApprovalBinding` under policy `commerce-quote-selection-v1`; the proposal uses Hachi's existing shape (`proposal_only`, `approval_required`, `execution_allowed: false`). `assertSelectionCurrent` is the reapproval rule: any change to owner, run, provider, basket or route, evidence, total, mode or expiry throws `approval_action_changed`; fixture selections can never be approved. CreditIQ advice is bound to the exact selection, shown on its own line, never in the payable or the approval hash, labelled when the card is self-reported, and `unavailable` without a named source and date. No reward-rate source exists on main; #1524's signed rewards contract is the intended feed once reviewed.
 - Not done, by design: Same Brain routing, Hachi dispatch claim, merchant readback, live adapters, checkout. Nothing imports from #1524 or #1661. Run `npx tsx scripts/verify-parallel-quote-selection.mts`.
 - Swiggy agreement (fixed in a follow-up commit). The core did not consult `swiggy-policy.ts`; a live Instamart adapter would have been read and ranked beside Zepto/Blinkit. Live mode now returns `contract_unverified` for withheld providers without reading them, unless the operator has set the existing `COMMERCE_SWIGGY_COMPARISON_APPROVED` after Swiggy's written reply. Fixture samples are unaffected.
+
+## Review hardening (7 Dec, second pass)
+
+- **Credential fingerprint is keyed.** `credential_version` was a plain SHA-256 over the access token. It is now
+  HMAC-SHA-256 with the server-only `COMMERCE_QUOTE_GRANT_REVIEW_KEY` and its own domain label
+  (`commerce-quote-credential-v1`). Without that key no fingerprint is produced, so no evidence and no grant.
+  Any grant issued in staging before this change no longer matches and must be reviewed again (intended).
+- **Consent POST has a brake.** `/api/commerce/quote-grant-preview` allows 10 POSTs per owner per minute, checked after
+  origin, session and allowlist, before the body is read; over that it answers 429.
+  Limit of this brake: the count is held per server instance. A shared, durable limit needs a table (a migration,
+  which needs owner approval) and is still open.
+- **Still open:** preview database isolation confirmed by the owner (`NEXT_PUBLIC_SUPABASE_URL` for Preview), real
+  RLS/compare-and-set tests against a staging database, provider contracts, a shared rate limit. No live adapter,
+  no checkout, no production flag.

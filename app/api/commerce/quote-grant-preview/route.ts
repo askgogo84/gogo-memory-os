@@ -6,6 +6,7 @@ import {createQuoteGrantReview,quoteGrantPreviewConfigured,quoteGrantPreviewEnab
 import {validGrantProvider} from '@/lib/commerce/parallel-quote-grant-contract'
 import {readQuoteGrantState,issueReviewedQuoteGrant,revokeQuoteGrant} from '@/lib/commerce/parallel-quote-grant-store'
 import {readQuoteCredentialEvidence} from '@/lib/commerce/parallel-quote-vault'
+import {quoteGrantLimiter} from '@/lib/commerce/parallel-quote-rate-limit'
 
 export const dynamic='force-dynamic'
 export const runtime='nodejs'
@@ -41,6 +42,8 @@ export async function POST(request:Request){
     const actor=await getSession()
     const session=(await cookies()).get(SESSION_COOKIE)?.value
     if(!actor||!session||!quoteGrantPreviewEnabled(process.env,actor.telegramId))return reply({error:'not_found'},404)
+    // Counted before the body is read; prepare, confirm and revoke share one window per owner.
+    if(!quoteGrantLimiter.allow(actor.telegramId))return NextResponse.json({error:'slow_down'},{status:429,headers:{'Cache-Control':'no-store','Retry-After':'60'}})
     const body=await readBody(request)
     if(!validGrantProvider(body.provider))throw new QuoteReviewError('invalid_review')
     const input={owner:actor.telegramId,session,provider:body.provider}

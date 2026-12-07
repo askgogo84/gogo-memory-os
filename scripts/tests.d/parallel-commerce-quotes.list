@@ -6,3 +6,4 @@ npx tsx scripts/verify-parallel-quote-consent.mts
 npx tsx scripts/verify-parallel-quote-grant-store.mts
 npx tsx scripts/verify-parallel-quote-grant-review.mts
 npx tsx scripts/verify-parallel-quote-selection.mts
+npx tsx scripts/verify-parallel-quote-hardening-dec07.mts
