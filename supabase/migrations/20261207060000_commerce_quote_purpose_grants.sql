@@ -14,7 +14,7 @@ create table public.commerce_quote_purpose_grants (
     or (not active and grant_id is null and credential_version is null and expires_at is null))
 );
 alter table public.commerce_quote_purpose_grants enable row level security;
-revoke all on public.commerce_quote_purpose_grants from public, anon, authenticated;
+revoke all on public.commerce_quote_purpose_grants from public, anon, authenticated, service_role;
 grant select, insert, update on public.commerce_quote_purpose_grants to service_role;
 
 -- The caller MUST be a future independently approved authenticated consent handler.
