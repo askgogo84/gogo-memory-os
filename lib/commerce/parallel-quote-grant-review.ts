@@ -8,11 +8,16 @@ export const QUOTE_REVIEW_TEXT='Allow AskGogo to read grocery quotes from this c
 type Env=Record<string,string|undefined>
 // Explicit project identifiers are an operator attestation, not proof of isolation.
 // Never activate until a separate staging database and test account are verified.
+// 7 Dec review: the attestation alone let any two different 20-character values pass, including the real production
+// project named as "staging". The projects that hold real user data are listed here, so no setting can point this
+// boundary at them: the staging ref must not be one of them, and the declared production ref must be AskGogo's own.
+export const ASKGOGO_PRODUCTION_PROJECT_REF='qenhjcooyecmatwducpu'
+export const REAL_DATA_PROJECT_REFS:readonly string[]=[ASKGOGO_PRODUCTION_PROJECT_REF,'yazpphublutdodahfwvr']
 export function quoteGrantPreviewConfigured(env:Env):boolean {
   const stage=env.COMMERCE_QUOTE_GRANT_STAGING_PROJECT_REF??''
   const prod=env.COMMERCE_QUOTE_GRANT_PRODUCTION_PROJECT_REF??''
   return env.VERCEL_ENV==='preview'&&env.COMMERCE_QUOTE_GRANT_PREVIEW==='on'&&
-    /^[a-z0-9]{20}$/.test(stage)&&/^[a-z0-9]{20}$/.test(prod)&&stage!==prod&&
+    /^[a-z0-9]{20}$/.test(stage)&&prod===ASKGOGO_PRODUCTION_PROJECT_REF&&!REAL_DATA_PROJECT_REFS.includes(stage)&&
     env.NEXT_PUBLIC_SUPABASE_URL==='https://'+stage+'.supabase.co'&&
     /^[0-9a-f]{64}$/.test(env.COMMERCE_QUOTE_GRANT_REVIEW_KEY??'')
 }

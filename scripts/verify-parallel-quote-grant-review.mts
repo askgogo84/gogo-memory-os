@@ -5,7 +5,7 @@ import type {GrantState} from '../lib/commerce/parallel-quote-grant-contract'
 import type {CredentialEvidence} from '../lib/commerce/parallel-quote-consent'
 const key='1'.repeat(64),owner='123',provider='zepto' as const
 const env={VERCEL_ENV:'preview',COMMERCE_QUOTE_GRANT_PREVIEW:'on',COMMERCE_QUOTE_GRANT_STAGING_PROJECT_REF:'a'.repeat(20),
-  COMMERCE_QUOTE_GRANT_PRODUCTION_PROJECT_REF:'b'.repeat(20),NEXT_PUBLIC_SUPABASE_URL:'https://'+ 'a'.repeat(20)+'.supabase.co',
+  COMMERCE_QUOTE_GRANT_PRODUCTION_PROJECT_REF:'qenhjcooyecmatwducpu',NEXT_PUBLIC_SUPABASE_URL:'https://'+ 'a'.repeat(20)+'.supabase.co',
   COMMERCE_QUOTE_GRANT_REVIEW_KEY:key,COMMERCE_QUOTE_GRANT_PREVIEW_OWNERS:owner}
 assert.equal(quoteGrantPreviewEnabled(env,owner),true)
 for(const patch of [{VERCEL_ENV:'production'},{COMMERCE_QUOTE_GRANT_PREVIEW:'off'},{COMMERCE_QUOTE_GRANT_REVIEW_KEY:''},
@@ -14,6 +14,12 @@ for(const patch of [{VERCEL_ENV:'production'},{COMMERCE_QUOTE_GRANT_PREVIEW:'off
   assert.equal(quoteGrantPreviewEnabled({...env,...patch},owner),false)
 }
 assert.equal(quoteGrantPreviewEnabled(env,'124'),false)
+// 7 Dec review: real-data projects can never be the staging target, whatever the settings say.
+for(const real of ['qenhjcooyecmatwducpu','yazpphublutdodahfwvr']){
+  assert.equal(quoteGrantPreviewEnabled({...env,COMMERCE_QUOTE_GRANT_STAGING_PROJECT_REF:real,NEXT_PUBLIC_SUPABASE_URL:'https://'+real+'.supabase.co'},owner),false,real)
+  assert.equal(quoteGrantPreviewEnabled({...env,COMMERCE_QUOTE_GRANT_STAGING_PROJECT_REF:real,NEXT_PUBLIC_SUPABASE_URL:'https://'+real+'.supabase.co',COMMERCE_QUOTE_GRANT_PRODUCTION_PROJECT_REF:'b'.repeat(20)},owner),false,real+' with a made-up production ref')
+}
+assert.equal(quoteGrantPreviewEnabled({...env,COMMERCE_QUOTE_GRANT_PRODUCTION_PROJECT_REF:'b'.repeat(20)},owner),false,'the declared production ref must be the real one')
 const input={owner,provider,session:'fixture-session'}
 let at=1800000000000
 let state:GrantState|null=null
