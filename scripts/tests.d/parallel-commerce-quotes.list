@@ -3,3 +3,4 @@ npx tsx scripts/verify-parallel-commerce-preview.mts
 npx tsx scripts/verify-parallel-grocery-evidence.mts
 npx tsx scripts/verify-parallel-mobility-evidence.mts
 npx tsx scripts/verify-parallel-quote-consent.mts
+npx tsx scripts/verify-parallel-quote-grant-store.mts
