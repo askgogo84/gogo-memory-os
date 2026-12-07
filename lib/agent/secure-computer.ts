@@ -479,6 +479,22 @@ async function model(page){
 // 16 Oct: the person's sign-in code (texted by Swiggy, Amazon…) typed into the code box of the page Gogo left open.
 // It arrives as a command-scoped variable, is typed key by key, and is never logged, returned or stored.
 /** Product name + first price after it, as exact page text, when the page is the requested model's product page. */
+/** 7 Dec live: Croma's iPhone 17 (256GB, Black) page read "This item has been discontinued" and showed no price, and
+ *  the person was told only "couldn't find a confirmed price". True when the page is the asked product's own page and
+ *  says, right after its name, that it is discontinued / unavailable / out of stock, before any price. Pure. */
+export function productPageUnavailable(objective:string,title:string,pageText:string):boolean{
+  const ask=String(objective||'').match(/^Find the listed price of this product on [^:]{2,40}: "([^"]{2,200})"/)
+  if(!ask)return false
+  const heading=String(title||'').replace(/^Buy\s+/i,'').replace(/\s*(?:\s:\s*Amazon\.in\b.*|\s-\s*Buy at\b.*|\sOnline\b.*|\s-\s*Croma\b.*|\s\|.*)$/i,'').trim()
+  if(heading.length<12||!productIdentityMatches(ask[1],heading))return false
+  const text=String(pageText||'').replace(/\s+/g,' ')
+  const at=text.indexOf(heading)
+  if(at<0)return false
+  const near=text.slice(at+heading.length,at+heading.length+160).split('₹')[0]
+  return /\b(?:this item has been discontinued|discontinued|currently unavailable|out of stock|sold out|no longer available)\b/i.test(near)
+}
+/** Waves a read may spend entering a delivery pincode it was given before it pauses for the person. */
+export const LOCATION_ENTRY_WAVES=3
 export function comparisonReadEvidenceMatches(objective:string,evidence:string):boolean{
   const subject=String(objective||'').match(/^Find the listed price of this product on [^:]{2,40}: "([^"]{2,200})"/)?.[1]
   if(!subject)return true
@@ -2353,6 +2369,9 @@ export async function assessReadOutcome(objective:string,page:any,diagnose:(even
     if(direct){diagnose({phase:'assessment',reason:'verified',pageChars:pageText.length});return direct}
   }
   const directPrice=productPagePriceEvidence(objective,title,pageText,productLines.length===2?{name:productLines[0],price:productLines[1]}:null)
+  // The store lists the asked item without a price (discontinued / out of stock): recorded as a fixed code so the
+  // comparison can say so. The read itself still fails; no price is ever inferred.
+  if(!directPrice&&productPageUnavailable(objective,title,pageText))diagnose({phase:'assessment',reason:'item_unavailable'})
   if(directPrice){
     // The reader matched on whitespace-collapsed text, so verify against the same form (line breaks inside a price were the miss).
     const flat=pageText.replace(/\s+/g,' ')
@@ -2943,7 +2962,13 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
         return {status:'blocked',url:safeText(page.url||target,1200),originalUrl:params.url,handoffReservation,title:safeText(page.title,300),summary,pageText:'Gogo paused before authentication. No password, OTP, passkey or payment-auth value was requested, inferred or stored.',forms:[],actions:normalizeActionLog(actionLog),sandboxName:first.name,blockReason:'human_auth_required',authReason:reason,credentialSelectionRequired}
       }
 
-      if(params.mode==='read'&&needsBrowserDeliveryLocation(page)){
+      // 7 Dec live: "Compare Amul butter 500g on Zepto and Blinkit for 560086" stopped at Blinkit's location box with
+      // no step taken, although the read had been given the pincode to enter. When the objective carries a delivery
+      // pincode, the first waves may set it (type it, pick the first suggestion); setting a delivery location is not
+      // a purchase. If the box is still there after that, the read pauses as before (and the final check below holds).
+      const pincodeGiven=/\benter [1-9]\d{5}\b/.test(String(params.objective||''))
+      if(params.mode==='read'&&needsBrowserDeliveryLocation(page)&&pincodeGiven&&wave<LOCATION_ENTRY_WAVES)console.log('BROWSER_LOCATION_ENTRY:',JSON.stringify({runId:params.sessionTaskId||null,wave}))
+      if(params.mode==='read'&&needsBrowserDeliveryLocation(page)&&!(pincodeGiven&&wave<LOCATION_ENTRY_WAVES)){
         const handoffReservation=params.reserveHumanHandoff===true?await releaseOwnerLock.reserveHandoff():undefined
         return {status:'blocked',url:safeText(page.url||target,1200),originalUrl:params.url,handoffReservation,
           title:safeText(page.title,300),summary:'Choose your delivery location in the provider browser, then resume this same task. Prices and availability depend on that location.',

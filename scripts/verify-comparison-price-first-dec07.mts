@@ -43,3 +43,56 @@ assert.match(text, /Apple iPhone 17 256 GB: 15\.93 cm/)
 assert.match(text, /Flipkart\*: ₹82,900 \+ ₹299 Protect Promise Fee/)
 assert.doesNotMatch(text, /couldn’t pick out one price/)
 console.log('verify-comparison-price-first-dec07: ok')
+
+// 7 Dec live: "…on Zepto and Blinkit for 560086" stopped at Blinkit's location box. The store read now carries the
+// pincode written in the request, and a read given a pincode may spend its first waves setting it.
+{
+  const {comparisonObjective} = await import('../lib/commerce/comparison-model.ts')
+  const sc = await import('../lib/agent/secure-computer.ts')
+  const {withDeliveryPincode} = await import('../lib/agent/delivery-pincode.ts')
+  const saved = process.env.COMPARISON_PINCODE
+  delete process.env.COMPARISON_PINCODE
+  const task = (request: string): any => ({id: 'x', status: 'queued', title: 'Amul butter 500g', source: 'whatsapp', updated_at: '',
+    metadata_json: {request, subject: 'Amul butter 500g', providers: []}})
+  const withPin = comparisonObjective(task('Compare Amul butter 500g on Zepto and Blinkit for 560086'), 'blinkit')
+  assert.match(withPin, /enter 560086, choose the first suggested location/)
+  assert.match(withPin, /Do not add, remove or change cart items, order, pay or submit anything/)
+  assert.doesNotMatch(comparisonObjective(task('Compare Amul butter 500g on Zepto and Blinkit'), 'blinkit'), /enter \d{6}/, 'no pincode written or saved: none invented')
+  assert.doesNotMatch(comparisonObjective(task('Compare iPhone 17 on Amazon and Flipkart under 100000'), 'amazon'), /enter \d{6}/, 'a budget is not a pincode')
+  process.env.COMPARISON_PINCODE = '560010'
+  assert.match(comparisonObjective(task('Compare Amul butter 500g on Zepto and Blinkit'), 'blinkit'), /enter 560010/, 'saved pincode is the fallback')
+  assert.match(comparisonObjective(task('Compare Amul butter 500g on Zepto and Blinkit for 560086'), 'blinkit'), /enter 560086/, 'the written pincode wins')
+  if (saved === undefined) delete process.env.COMPARISON_PINCODE; else process.env.COMPARISON_PINCODE = saved
+  // The generic store helper does not add a second pincode instruction to a comparison read.
+  assert.equal(withDeliveryPincode(withPin, 'https://blinkit.com/s/?q=amul', {COMPARISON_PINCODE: '560010'}).pincode, null)
+  assert.equal(sc.LOCATION_ENTRY_WAVES, 3)
+  const {readFileSync} = await import('node:fs')
+  const src = readFileSync(new URL('../lib/agent/secure-computer.ts', import.meta.url), 'utf8')
+  assert.match(src, /needsBrowserDeliveryLocation\(page\)&&!\(pincodeGiven&&wave<LOCATION_ENTRY_WAVES\)/, 'the location pause is skipped only while a given pincode is being entered')
+  assert.match(src, /if\(finalProviderBlock\)return[\s\S]{0,400}if\(params\.mode==='read'&&needsBrowserDeliveryLocation\(page\)\)\{/, 'a location box still open at the end always pauses')
+  console.log('verify-comparison-price-first-dec07: pincode ok')
+}
+
+// 7 Dec live: Croma's page for the asked phone said "This item has been discontinued" and showed no price.
+{
+  const sc = await import('../lib/agent/secure-computer.ts')
+  const {providerObservation, comparisonWhatsAppSummary: summary} = await import('../lib/commerce/comparison-model.ts')
+  const {sanitizeBrowserReadDiagnostics} = await import('../lib/agent/browser-read-diagnostics.ts')
+  const obj = 'Find the listed price of this product on Croma: "iPhone 17 256GB". This read is only about Croma.'
+  const croma = 'Home Phones Apple iPhone 17 (256GB, Black) 4 (4 Ratings & 1 Review) This item has been discontinued Why not Explore this Category Brand Color Black White Internal Storage 256GB 512GB ZipCare ₹1000/month Learn more'
+  assert.equal(sc.productPageUnavailable(obj, 'Buy Apple iPhone 17 (256GB, Black) Online - Croma', croma), true)
+  assert.equal(sc.productPagePriceEvidence(obj, 'Buy Apple iPhone 17 (256GB, Black) Online - Croma', croma), null, 'an add-on plan price is never the phone price')
+  assert.equal(sc.productPageUnavailable(obj, 'Buy Apple iPhone 17 (256GB, Black) Online - Croma', croma.replace('This item has been discontinued', '₹82,900 (Incl. all Taxes) Out of stock at your pincode')), false, 'a priced page is not "unavailable"')
+  assert.equal(sc.productPageUnavailable(obj, 'Buy Apple iPhone 17 Pro (256GB, Black) Online - Croma', croma.replace('iPhone 17 (', 'iPhone 17 Pro (')), false, 'another model saying so is not this item')
+  assert.equal(sc.productPageUnavailable('Read the page', 'Buy Apple iPhone 17 (256GB, Black) Online - Croma', croma), false)
+  assert.deepEqual(sanitizeBrowserReadDiagnostics([{phase: 'assessment', reason: 'item_unavailable'}]), [{phase: 'assessment', reason: 'item_unavailable'}])
+  const row = providerObservation('croma', {id: 'r1', status: 'failed', error: 'browser_objective_unverified', updated_at: '2026-12-07T07:36:00Z'},
+    {status: 'failed', output_json: {diagnostics: [{phase: 'assessment', reason: 'item_unavailable'}]}}, 'iPhone 17 256GB')
+  assert.equal(row.status, 'blocked', 'the store answered; no retry')
+  assert.match(String(row.reason), /discontinued or out of stock/)
+  const plain = providerObservation('croma', {id: 'r1', status: 'failed', error: 'browser_objective_unverified', updated_at: ''}, {status: 'failed', output_json: {}}, 'iPhone 17 256GB')
+  assert.equal(plain.status, 'failed')
+  const text = summary({id: 'x', status: 'paused', title: 'iPhone 17 256GB', source: 'whatsapp', updated_at: '', metadata_json: {request: 'Compare iPhone 17 256GB prices', subject: 'iPhone 17 256GB', providers: [row]}} as any)
+  assert.match(text, /Croma\*: the store lists this item as discontinued or out of stock/)
+  console.log('verify-comparison-price-first-dec07: unavailable ok')
+}

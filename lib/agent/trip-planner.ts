@@ -103,14 +103,17 @@ async function eventsIn(owner: string, destination: string, checkin: string, che
   const lines = String(out.text).split('\n').filter(line => /^\S.*·/.test(line) && !/^Scenes matches|^Powered by/i.test(line) && eventInStay(line, checkin, checkout)).slice(0, 4)
   return lines.length ? lines.map(line => '• ' + line).join('\n') : null
 }
-async function weatherFor(destination: string, checkin: string, checkout: string, today: string): Promise<string | null> {
+export const WEATHER_LATER = 'the forecast for these dates is not out yet. Ask me a couple of days before you leave.'
+export async function weatherFor(destination: string, checkin: string, checkout: string, today: string): Promise<string | null> {
   const ahead = Math.round((Date.parse(checkin + 'T00:00:00Z') - Date.parse(today + 'T00:00:00Z')) / 86400000)
   const span = Math.round((Date.parse(checkout + 'T00:00:00Z') - Date.parse(checkin + 'T00:00:00Z')) / 86400000) + 1
   if (ahead < 0 || ahead + span > 14) return null
   const {fetchWeatherForecast} = await import('@/lib/services/weather')
   const data = await fetchWeatherForecast(destination + ', India', Math.min(14, ahead + span))
   const days = (data?.forecast?.forecastday || []).filter(d => d.date >= checkin && d.date <= checkout)
-  if (!days.length) return null
+  // 6 Dec live: an 11-13 Dec trip had no weather line. The forecast source answered, but only for the next few
+  // days (its plan's limit), so the trip days were not in it. Say so plainly; never show another day's weather.
+  if (!days.length) return data?.forecast?.forecastday?.length ? WEATHER_LATER : null
   const lo = Math.round(Math.min(...days.map(d => d.day.mintemp_c))), hi = Math.round(Math.max(...days.map(d => d.day.maxtemp_c)))
   const rain = Math.max(...days.map(d => Number(d.day.daily_chance_of_rain) || 0))
   const sky = String(days[0].day.condition?.text || '').trim()

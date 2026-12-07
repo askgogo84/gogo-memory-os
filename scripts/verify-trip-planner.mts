@@ -74,4 +74,19 @@ for (const route of ['app/api/dashboard/chat/route.ts', 'app/api/webhooks/whatsa
 }
 const mod = readFileSync('lib/agent/trip-planner.ts', 'utf8')
 assert.doesNotMatch(mod, /prebook|place_event_order|placeFoodOrder|bookDineoutTable|rates\/book/)
+// 6 Dec live: the forecast source covered only the next 3 days, so an 11-13 Dec trip had no weather line.
+{
+  const realFetch = globalThis.fetch, key = process.env.WEATHERAPI_KEY
+  process.env.WEATHERAPI_KEY = 'test-key'
+  const day = (date: string) => ({date, day: {maxtemp_c: 33, mintemp_c: 22, avgtemp_c: 27, maxwind_kph: 10, daily_chance_of_rain: 5, condition: {text: 'Sunny'}}})
+  globalThis.fetch = (async () => new Response(JSON.stringify({forecast: {forecastday: [day('2026-12-06'), day('2026-12-07'), day('2026-12-08')]}}), {status: 200})) as any
+  assert.equal(await t.weatherFor('Goa', '2026-12-11', '2026-12-13', '2026-12-06'), t.WEATHER_LATER, 'trip days outside the forecast: said plainly')
+  globalThis.fetch = (async () => new Response(JSON.stringify({forecast: {forecastday: [day('2026-12-11'), day('2026-12-12'), day('2026-12-13')]}}), {status: 200})) as any
+  assert.equal(await t.weatherFor('Goa', '2026-12-11', '2026-12-13', '2026-12-10'), 'Sunny, 22–33°C, little chance of rain')
+  globalThis.fetch = (async () => new Response('{}', {status: 500})) as any
+  assert.equal(await t.weatherFor('Goa', '2026-12-11', '2026-12-13', '2026-12-10'), null, 'no forecast source: no weather line')
+  assert.equal(await t.weatherFor('Goa', '2027-01-20', '2027-01-22', '2026-12-10'), null, 'far-off trip: not asked')
+  globalThis.fetch = realFetch
+  if (key === undefined) delete process.env.WEATHERAPI_KEY; else process.env.WEATHERAPI_KEY = key
+}
 console.log('Trip planner: dates, origin, one reply with weather, fares, hotels (BOOK n), things to do; nothing booked')
