@@ -67,5 +67,12 @@ console.log('ReserveGo known venue pages: Toit Bengaluru reads the feed without 
   assert.match(engine, /reservegoWidgets:Array\.from\(document\.querySelectorAll\('iframe\[src\],a\[href\]'\)\)/)
   assert.match(engine, /if\(params\.stopAtReservegoWidget&&params\.mode==='read'\)\{/)
   assert.match(engine, /\/\^https:\\\/\\\/widget\\\.reservego\\\.co\\\/reserveOutlets\\\/\[a-f0-9\]\{24\}/)
-  console.log('ReserveGo widget seen by the browser: stop at first look, read the feed')
+  // 8 Dec: Toit Mahadevapura's own reservation page maps to its own outlet, never Indiranagar's.
+{
+  const {knownEmbeddedReservego} = await import('../lib/agent/reservego')
+  assert.equal(knownEmbeddedReservego('https://toit.in/toit-bangalore-mahadevapura-reservation/')?.outletId, '66c353316529285142f82077')
+  assert.equal(knownEmbeddedReservego('https://www.toit.in/bangalore-reservation/')?.outletId, '63c18b9791da76efde2d82ec')
+  assert.equal(knownEmbeddedReservego('https://toit.in/pune-reservation/'), null, 'an unobserved outlet is never guessed')
+}
+console.log('ReserveGo widget seen by the browser: stop at first look, read the feed')
 }

@@ -41,6 +41,8 @@ function blockedRestaurantPageHost(hostname: string): boolean {
 // 19 Oct fixture in scripts/verify-reservego-feed.mts.
 const KNOWN_EMBEDDED_OUTLETS: Record<string, string> = {
   'toit.in/bangalore-reservation': '63c18b9791da76efde2d82ec',
+  // 8 Dec: Toit's own Mahadevapura page embeds this outlet (read from toit.in), so that branch is read the same way.
+  'toit.in/toit-bangalore-mahadevapura-reservation': '66c353316529285142f82077',
 }
 export function knownEmbeddedReservego(url: string): {outletId: string; widgetUrl: string} | null {
   try {
