@@ -277,7 +277,11 @@ export function detectIntent(text: string): DetectedIntent {
   // fragments so a codeless "did my flight land on 28 September?" is NOT sent to the dedicated
   // status handler (where an empty flight list would let any dated result be summarised).
   // 28 Oct run: "6E 2134 was delayed 4 hours, check if I qualify for compensation" is a refund/claim ask, not live status.
-  if (!/\b(?:compensation|refund|reimburse(?:ment)?|claim|complain(?:t)?|dgca|passenger rights)\b/i.test(lower) &&
+  // 8 Dec live: "Book Tomorrow land tickets when it opens up 6" was answered as a flight status check. "up 6" read as
+  // flight UP6 and "land" as a landing. A request to book or buy tickets, or one naming Tomorrowland, is never a
+  // status question.
+  if (!/\b(?:book|buy|get|grab)\b[^.?!]{0,60}\b(?:tickets?|passes?)\b|\btomorrow\s?land\b/i.test(lower) &&
+      !/\b(?:compensation|refund|reimburse(?:ment)?|claim|complain(?:t)?|dgca|passenger rights)\b/i.test(lower) &&
       !/\b(remind me|remind to|set (?:a )?reminder|reminder for|alert me|notify me|let me know when|keep me posted|keep (?:me )?tracking|watch (?:this|the|my))\b/i.test(lower) &&
       hasConcreteFlightCode(lower) &&
       /\b(land(?:s|ed|ing)?|arriv(?:e|ed|es|al|ing)|(?:flight )?status|delay(?:ed|s)?|on[- ]time|diverted|departed|take[n]?\s?off|tracker|track(?:ing)?)\b/i.test(lower))
