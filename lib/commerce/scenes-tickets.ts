@@ -4,6 +4,7 @@
 //   → a number → the ticket cart is created and its total shown → BOOK TICKETS → one order request
 //   → paid tickets: Swiggy's payment link (UPI in the person's own app) → PAID → payment checked, order confirmed.
 // The order request is marked as sent before it leaves and never repeated. A pending payment is never called a booking.
+import {checkPaymentLimit, type LimitCheck, type PaymentKind} from '@/lib/commerce/payment-limits'
 import {supabaseAdmin} from '@/lib/supabase-admin'
 import {commerceEnabled, commerceOrigin} from './providers'
 import {readCommerceConnection} from './connection-store'
@@ -99,6 +100,8 @@ type TicketClient = Pick<CommerceMcpClient, 'readTool' | 'createEventCart' | 're
 type Held = {id: string; updatedAt: string; offer: TicketOffer}
 type Status = 'paused' | 'running' | 'completed' | 'failed' | 'outcome_unknown'
 type Deps = {
+  /** Payment limits check (8 Dec). Injected in tests; the real one reads the person's saved limits. */
+  limit?: (input: {owner: string; kind: PaymentKind; amountPaise: number}) => Promise<LimitCheck>
   now?: () => number
   enabled?: () => boolean
   token?: (owner: string) => Promise<{accessToken: string} | null>
@@ -236,6 +239,10 @@ export async function tryEventTickets(params: {telegramId: number | string; text
         try { pay = upiChoice(await client.readEventPaymentOptions(offer.cartKey), 'place_event_order', Math.round((offer.toPay || 0) * 100)) } catch { pay = null }
         if (!pay) return say('Swiggy is not offering UPI for these tickets right now, so nothing was booked. Book them in the Swiggy app under Scenes.', 'blocked')
       }
+      // 8 Dec: the person's payment limits are checked before anything is sent to Swiggy. Over a limit, or limits
+      // that cannot be read, stops here with nothing ordered.
+      const cap = await (deps.limit || checkPaymentLimit)({owner, kind: 'tickets', amountPaise: Math.round((offer.toPay || 0) * 100)})
+      if (cap.ok === false) return say(cap.text, 'blocked')
       if (!await move(owner, held!, {...offer, stage: 'sent'}, 'running', 'Ticket order sent to Swiggy: ' + offer.event.name)) return say('That booking was already being handled, so I did not send it again. Check your Scenes bookings in the Swiggy app.', 'blocked')
       const unsure = 'I sent the booking to Swiggy but did not get a clear answer back.\nCheck your Scenes bookings in the Swiggy app before trying again. I have not retried, and I have not asked you to pay.'
       try {

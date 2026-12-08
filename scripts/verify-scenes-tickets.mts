@@ -54,7 +54,7 @@ function world(opts: {mode?: 'UPI' | 'FREE'; suggestions?: any[]; homeCity?: str
   }
   const deps = {
     now: () => clock,
-    enabled: () => true,
+    limit: async () => ({ok: true as const}), enabled: () => true,
     token: async () => ({accessToken: 'fixture'}),
     client: () => client as any,
     homeCity: async () => opts.homeCity === undefined ? 'Bengaluru' : opts.homeCity,

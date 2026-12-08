@@ -6,6 +6,7 @@
 //   4. the person replies PAID → the payment is checked with Swiggy and, once it succeeded, the order is confirmed.
 // AskGogo never handles a UPI ID, PIN, card or balance. The checkout request is marked as sent before it leaves and is
 // never repeated: an unclear answer is reported as such, with where to look in the Swiggy app.
+import {checkPaymentLimit, type LimitCheck, type PaymentKind} from '@/lib/commerce/payment-limits'
 import {createHash} from 'node:crypto'
 import {supabaseAdmin} from '@/lib/supabase-admin'
 import {commerceEnabled, commerceOrigin} from './providers'
@@ -56,6 +57,8 @@ export function parseOrderReply(text: string): {kind: 'start'; named: boolean} |
 type OrderClient = Pick<CommerceMcpClient, 'readTool' | 'placeInstamartOrder' | 'checkPaymentStatus' | 'confirmPaidOrder'>
 type Held = {id: string; updatedAt: string; offer: OrderOffer}
 type Deps = {
+  /** Payment limits check (8 Dec). Injected in tests; the real one reads the person's saved limits. */
+  limit?: (input: {owner: string; kind: PaymentKind; amountPaise: number}) => Promise<LimitCheck>
   now?: () => number
   enabled?: () => boolean
   token?: (owner: string) => Promise<{accessToken: string} | null>
@@ -191,6 +194,10 @@ export async function tryInstamartOrder(params: {telegramId: number | string; te
     try { pay = upiChoice(await client.readTool('get_payment_options', {}), 'checkout', offer.payablePaise) } catch { pay = null }
     if (!pay) return result(withSwiggyAttribution('Swiggy is not offering UPI for this cart right now, so nothing was ordered. Place it in the Swiggy app:\nhttps://www.swiggy.com/instamart', 'instamart'), 'blocked', false, held!.id)
     // Marked as sent before the request leaves: a second PLACE ORDER finds the row changed and stops.
+    // 8 Dec: the person's payment limits are checked before anything is sent to Swiggy. Over a limit, or limits
+    // that cannot be read, stops here with nothing ordered.
+    const cap = await (deps.limit || checkPaymentLimit)({owner, kind: 'grocery', amountPaise: offer.payablePaise})
+    if (cap.ok === false) return result(withSwiggyAttribution(cap.text, 'instamart'), 'blocked', false, held!.id)
     if (!await move(owner, held!, {...offer, stage: 'sent'}, 'running', 'Order request sent to Swiggy for ' + rupees(offer.payablePaise))) return result('That order was already being handled, so I did not send it again. Check Orders in the Swiggy app.', 'blocked', false, held!.id)
     const unsure = 'I sent the order to Swiggy but did not get a clear answer back.\nCheck Instamart → Orders in the Swiggy app before trying again. I have not retried, and I have not asked you to pay.'
     try {

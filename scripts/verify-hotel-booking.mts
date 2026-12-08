@@ -30,7 +30,7 @@ const shown = hotels.shownHotelOffers(live, ask).shown.map((o, i) => ({n: i + 1,
 const NOW = Date.UTC(2030, 0, 1, 6, 5)
 let saved: any = null, prebook: any = null
 const deps = (over: any = {}) => ({
-  key: 'fixture-key', now: () => NOW,
+  key: 'fixture-key', now: () => NOW, limit: async () => ({ok: true as const}),
   lastAssistant: async () => reply,
   latestSearch: async () => ({id: 'run-search', metadata: {plan_type: 'live_hotel_research', sandbox: false, shown, shown_at: '2030-01-01T06:00:00Z', query: {destination: 'Goa', checkin: '2030-01-10', checkout: '2030-01-12', adults: 2}}}),
   account: async () => ({name: 'Goverdhan M D', email: 'g@example.com'}),

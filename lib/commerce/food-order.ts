@@ -3,6 +3,7 @@
 // replies PLACE ORDER → the cart is read again and must be unchanged → one order request (UPI) → Swiggy's payment
 // link is sent → the person pays in their own UPI app → PAID → the payment is checked and the order confirmed.
 // The request is marked as sent before it leaves and never repeated. A pending payment is never called an order.
+import {checkPaymentLimit, type LimitCheck, type PaymentKind} from '@/lib/commerce/payment-limits'
 import {supabaseAdmin} from '@/lib/supabase-admin'
 import {commerceEnabled, commerceOrigin} from './providers'
 import {readCommerceConnection} from './connection-store'
@@ -54,6 +55,8 @@ type OrderClient = Pick<CommerceMcpClient, 'readTool' | 'readFoodPaymentOptions'
 type Held = {id: string; updatedAt: string; offer: FoodOrderOffer}
 type Status = 'paused' | 'running' | 'completed' | 'failed' | 'outcome_unknown'
 type Deps = {
+  /** Payment limits check (8 Dec). Injected in tests; the real one reads the person's saved limits. */
+  limit?: (input: {owner: string; kind: PaymentKind; amountPaise: number}) => Promise<LimitCheck>
   now?: () => number
   enabled?: () => boolean
   token?: (owner: string) => Promise<{accessToken: string} | null>
@@ -159,6 +162,10 @@ export async function tryFoodOrder(params: {telegramId: number | string; text: s
     let pay: {intentApp?: string; qr?: boolean} | null = null
     try { pay = upiChoice(await client.readFoodPaymentOptions(offer.address.id), 'place_food_order', Math.round(offer.toPay * 100)) } catch { pay = null }
     if (!pay) return result(withSwiggyAttribution('Swiggy is not offering UPI for this cart right now, so nothing was ordered. Place it in the Swiggy app — Food tab → View Cart.', 'food'), 'blocked', false, held!.id)
+    // 8 Dec: the person's payment limits are checked before anything is sent to Swiggy. Over a limit, or limits
+    // that cannot be read, stops here with nothing ordered.
+    const cap = await (deps.limit || checkPaymentLimit)({owner, kind: 'food', amountPaise: Math.round(offer.toPay * 100)})
+    if (cap.ok === false) return result(withSwiggyAttribution(cap.text, 'food'), 'blocked', false, held!.id)
     if (!await move(owner, held!, {...offer, stage: 'sent'}, 'running', 'Order request sent to Swiggy: ' + offer.restaurant.name + ', ₹' + offer.toPay)) return result('That order was already being handled, so I did not send it again. Check Orders in the Swiggy app.', 'blocked', false, held!.id)
     const unsure = 'I sent the order to Swiggy but did not get a clear answer back.\nCheck Orders in the Swiggy app before trying again. I have not retried, and I have not asked you to pay.'
     try {

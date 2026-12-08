@@ -4,6 +4,7 @@
 //   confirmation sent here on WhatsApp.
 // AskGogo never sees, asks for or stores card details. The book call is made once (compare-and-set on the stage), only
 // after the return from a payment, and a booking is reported only when LiteAPI answers CONFIRMED.
+import {checkPaymentLimit, type LimitCheck, type PaymentKind} from '@/lib/commerce/payment-limits'
 import { createHash, randomBytes } from 'node:crypto'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { HOTEL_BOOK_NOTE } from '@/lib/integrations/liteapi-hotels'
@@ -48,6 +49,8 @@ export function holderFromName(name: string, email: string): HotelBooking['holde
 }
 
 type Deps = {
+  /** Payment limits check (8 Dec). Injected in tests. */
+  limit?: (input: {owner: string; kind: PaymentKind; amountPaise: number; currency?: string}) => Promise<LimitCheck>
   key?: string
   fetchImpl?: typeof fetch
   now?: () => number
@@ -123,6 +126,10 @@ export async function tryHotelBooking(params: {telegramId: string | number; surf
   const price = Number(data?.price), currency = clean(data?.currency, 3).toUpperCase()
   if (!prebookId || !transactionId || !secretKey || !Number.isFinite(price) || price <= 0 || !/^[A-Z]{3}$/.test(currency))
     return result(`${pick.hotel} could not hold that room just now (it may have sold out or changed). Nothing was booked and you were not charged. Ask me for hotels again for fresh rates.`, 'blocked', search!.id)
+  // 8 Dec: the person's payment limits are checked on the hotel's final price, before any payment link exists.
+  // The room hold made above takes no money and lapses by itself.
+  const cap = await (deps.limit || checkPaymentLimit)({owner, kind: 'hotels', amountPaise: Math.round(price * 100), currency})
+  if (cap.ok === false) return result(cap.text.replace('Nothing was ordered or paid.', 'Nothing was booked and you were not charged.'), 'blocked', search!.id)
   const policy = data?.roomTypes?.[0]?.rates?.[0]?.cancellationPolicies
   const refundable = policy ? clean(policy.refundableTag, 8).toUpperCase() === 'RFN' : pick.refundable
   const cancelBy = (Array.isArray(policy?.cancelPolicyInfos) ? clean(policy.cancelPolicyInfos[0]?.cancelTime, 25) : '') || (policy ? null : pick.cancelBy)

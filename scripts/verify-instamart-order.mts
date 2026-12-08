@@ -29,7 +29,7 @@ function world(over: {cart?: any; pay?: any; checkout?: any; status?: any; confi
     confirmPaidOrder: async (args: any) => { state.calls.push('confirm:' + JSON.stringify(args)); return over.confirm ?? {refused: false, data: {orderId: 'IM-5521', result: 'success', orderStatus: 'CONFIRMED'}} },
   }
   const deps = {
-    now: () => state.clock, enabled: () => true, token: async () => ({accessToken: 'fixture'}), client: () => client as any,
+    now: () => state.clock, limit: async () => ({ok: true as const}), enabled: () => true, token: async () => ({accessToken: 'fixture'}), client: () => client as any,
     lastAssistant: async () => state.said,
     latest: async () => state.run && state.run.status === 'paused' ? {id: 'run-1', updatedAt: 'v' + state.version, offer: state.run.offer} : null,
     create: async (_o: string, offer: any) => { state.run = {status: 'paused', offer}; return 'run-1' },

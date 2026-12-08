@@ -27,7 +27,7 @@ function world(kind: 'food' | 'instamart', over: Over = {}) {
   }
   let n = 0
   const deps: any = {
-    now: () => Date.parse('2026-12-08T03:00:00Z'), enabled: () => true, token: async () => ({accessToken: 'fixture'}), client: () => client, lastAssistant: async () => state.said,
+    now: () => Date.parse('2026-12-08T03:00:00Z'), limit: async () => ({ok: true as const}), enabled: () => true, token: async () => ({accessToken: 'fixture'}), client: () => client, lastAssistant: async () => state.said,
     // Mirrors the real lookup: paused, or running while "confirming".
     latest: async () => state.run && (state.run.status === 'paused' || (state.run.status === 'running' && state.run.offer.stage === 'confirming')) ? {id: 'run-1', updatedAt: 'v' + state.version, offer: state.run.offer} : null,
     create: async (_o: string, offer: any) => { state.run = {status: 'paused', offer}; return 'run-1' },
