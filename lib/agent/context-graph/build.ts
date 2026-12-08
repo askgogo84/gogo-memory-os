@@ -193,6 +193,9 @@ export async function buildDecisionContext(p: { actor: Pick<AgentActor, 'legacyT
       timeout((async () => { const { supabaseAdmin } = await import('@/lib/supabase-admin'); reads++; const { data } = await supabaseAdmin.from('agent_permissions').select('capability,level').eq('telegram_id', String(p.actor.legacyTelegramId)); const m = new Map<string, string>((data || []).map((r: any) => [r.capability, r.level])); return (c: string) => m.get(c) || 'read' })(), 800),
       timeout((async () => { const { supabaseAdmin } = await import('@/lib/supabase-admin'); reads++; const { data } = await supabaseAdmin.from('agent_activity').select('message').eq('telegram_id', String(p.actor.legacyTelegramId)).eq('event_type', 'decision_learning').order('created_at', { ascending: false }).limit(5); return (data || []).map((r: any) => String(r.message || '').slice(0, 120)) })(), 800),
     ])
+    // A null here is the 1.2 s cap, not "no memories": logged so an empty pack is never mistaken for an empty graph.
+    if (semantic === null) console.warn('CONTEXT_GRAPH_SEMANTIC_TIMEOUT:', JSON.stringify({ ms: Date.now() - startedAt }))
+    else console.log('CONTEXT_GRAPH_SEMANTIC_READ:', JSON.stringify({ facts: semantic.length, ms: Date.now() - startedAt }))
     const recallMode = hybridRecallMode(String(p.actor.legacyTelegramId))
     let recall: import('./recall').HybridResult | null = null
     if (recallMode !== 'off') {

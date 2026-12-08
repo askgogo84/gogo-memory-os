@@ -96,3 +96,13 @@ console.log('verify-comparison-price-first-dec07: ok')
   assert.match(text, /Croma\*: the store lists this item as discontinued or out of stock/)
   console.log('verify-comparison-price-first-dec07: unavailable ok')
 }
+
+// 8 Dec: Blinkit pages may reach the one parent-company host that was aborted in every stuck location run; nothing else new.
+{
+  const {browserPageAllowlist} = await import('../lib/agent/browser-page-network')
+  const blinkit = Object.keys(browserPageAllowlist('https://blinkit.com/s/?q=amul%20butter'))
+  assert.ok(blinkit.includes('www.zomato.com'))
+  assert.ok(!blinkit.includes('cdn.grofers.com') && !blinkit.some(h => /googletagmanager/.test(h)))
+  assert.ok(!Object.keys(browserPageAllowlist('https://www.zepto.com/search?query=amul')).includes('www.zomato.com'), 'only on Blinkit pages')
+  console.log('verify-comparison-price-first-dec07: blinkit hosts ok')
+}
