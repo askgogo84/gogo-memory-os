@@ -2087,6 +2087,19 @@ export async function processIncomingMessage(params: ProcessIncomingParams): Pro
     return { text: formatOutgoingText(params.channel, reply), resolvedUser }
   }
 
+  // Front door, step 2 (9 Dec; lib/agent/brain.ts frontDoorLiveReply). Only here, after every handler above has
+  // declined, only for general chat on WhatsApp, and only for owners in GOGO_BRAIN_FRONT_DOOR_LIVE who are also
+  // governed. It can look things up and nothing else. Null (not selected, refused, slow, no search, hand-off) means
+  // the reply below is produced exactly as before.
+  if (intent.type === 'general_chat' && params.channel === 'whatsapp' && !params.internalStep && process.env.GOGO_BRAIN_FRONT_DOOR_LIVE) {
+    const looked = await import('@/lib/agent/brain').then(m => m.frontDoorLiveReply({ phone: String(params.externalUserId || ''), telegramId: resolvedUser.telegramId, text: incomingText,
+      name: resolvedUser.name || params.userName || null, timezone: (resolvedUser as any).timezone || null, userId: String(resolvedUser.id), whatsappId: String((resolvedUser as any).whatsappId || params.externalUserId || '') }), () => null)
+    if (looked) {
+      await saveConversation(resolvedUser.telegramId, 'assistant', looked)
+      return { handledBy: 'front-door-live', text: formatOutgoingText(params.channel, looked), resolvedUser }
+    }
+  }
+
   // FREEFORM LLM CONTEXT ASSEMBLY — explicit context synthesis uses the selected
   // owner-bound pack below, without an unfiltered legacy-memory second path.
   // History still resolves trusted user references; the model service excludes it

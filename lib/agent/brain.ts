@@ -707,6 +707,66 @@ async function clearOwnLoopDraft(telegramId: number, since: number): Promise<voi
   if (st?.payload?.draft?.loopDraft === true && Number.isFinite(at) && at >= since - 1000) await fs.clearFollowupState(telegramId, 'gmail_reply_draft')
 }
 
+/** Front door, step 2 (owner asked 9 Dec; scope agreed with ChatGPT on issue #1623): ONE live reply, look-up only.
+ *  Where: only at the general-chat boundary, i.e. after every built-in handler has declined the message.
+ *  Who: owners in GOGO_BRAIN_FRONT_DOOR_LIVE (off unless set), WhatsApp only. That list is an extra restriction: the
+ *  pass also needs the governed runtime (requireGovernance), so it answers only for an operator-selected Hachi owner.
+ *  Without governance it returns null. It never retries outside governance.
+ *  What it can do: the look-up tools named in FRONT_DOOR_LIVE_TOOLS. It is given no prepare or act tool, so it cannot
+ *  send, book, pay, order, draft, remind or stage an approval.
+ *  When its words are used: only if the pass finished in time with a reply or a question AND ran at least one
+ *  successful web search. Anything else (hand-off, nothing, no search, error, timeout, daily limit, governance
+ *  refused) returns null and the existing general-chat reply is sent, so reminders, lists and memory saves that the
+ *  general-chat path performs keep working. One reply at most: a result that arrives after the deadline is dropped. */
+export const FRONT_DOOR_LIVE_TOOLS: readonly string[] = ['web_search', 'events_list', 'calendar_read']
+export const FRONT_DOOR_LIVE_MS = 25_000
+export function frontDoorLiveFor(phone: string, env: Record<string, string | undefined> = process.env): boolean {
+  const me = digits(phone)
+  return !!me && String(env.GOGO_BRAIN_FRONT_DOOR_LIVE || '').split(',').map(digits).filter(Boolean).includes(me)
+}
+export async function frontDoorLiveReply(p: { phone: string; telegramId: number; text: string; name?: string | null; timezone?: string | null; userId?: string; whatsappId?: string; forwarded?: boolean }, deps: FrontDoorDeps & { deadlineMs?: number } = {}): Promise<string | null> {
+  const env = deps.env || process.env
+  const say = (outcome: string, extra: Record<string, unknown> = {}) => { console.log('BRAIN_FRONT_DOOR_LIVE:', JSON.stringify({ outcome, ...extra })); return null }
+  try {
+    if (!frontDoorLiveFor(p.phone, env) || p.forwarded) return null
+    if (!Number.isSafeInteger(p.telegramId) || p.telegramId === 0) return null
+    const text = String(p.text || '')
+    if (!text.trim() || FRONT_DOOR_FIXED.test(text) || FRONT_DOOR_SECRETISH.test(text)) return null
+    if (FRONT_DOOR_CODE_WORDS.test(text) && (/\d{3,8}/.test(text) || text.length <= 80)) return null
+    if (await (deps.secret || (async (t: string) => import('@/lib/bot/process-message').then(m => !!m.secretDeclaration(t), () => true)))(text)) return null
+    const dayStart = new Date(); dayStart.setUTCHours(0, 0, 0, 0)
+    const today = deps.countToday ? await deps.countToday(p.telegramId) : await supabaseAdmin.from('agent_activity').select('id', { count: 'exact', head: true }).eq('telegram_id', String(p.telegramId)).eq('event_type', 'brain_front_door_live').gte('created_at', dayStart.toISOString()).then((r: any) => (r.error ? Number.POSITIVE_INFINITY : Number(r.count || 0)), () => Number.POSITIVE_INFINITY)
+    if (!(today < FRONT_DOOR_DAILY(env))) return say('daily_limit')
+    // Counted from the start (a killed or failed pass still counts). No row, no pass. The message text is not stored.
+    const startRow = { telegram_id: String(p.telegramId), event_type: 'brain_front_door_live', message: 'front door live started', metadata_json: { mode: 'front_door_live', status: 'started', message_chars: text.length } }
+    const id = deps.start ? await deps.start(startRow) : await supabaseAdmin.from('agent_activity').insert(startRow).select('id').maybeSingle().then((r: any) => (r?.error || !r?.data?.id ? null : String(r.data.id)), () => null)
+    if (!id) return say('no_start_row')
+    const finish = (row: Record<string, unknown>) => Promise.resolve(deps.finish ? deps.finish(id, row) : supabaseAdmin.from('agent_activity').update(row).eq('id', id).eq('telegram_id', String(p.telegramId)).then(() => undefined)).catch(() => undefined)
+    const c = await (deps.loadContext || loadBrainContext)({ ...p, decisionTrace: false } as any)
+    const loop = await import('./brain-loop'), { firstSliceTools } = await import('./brain-loop-tools')
+    // Explicit allowlist, and read class only: a tool that is renamed or reclassified drops out instead of slipping in.
+    const tools = (deps.tools || firstSliceTools({ userText: text })).filter((t: any) => t.klass === 'read' && FRONT_DOOR_LIVE_TOOLS.includes(t.name))
+    const actor = { userId: String(p.userId || ''), legacyTelegramId: p.telegramId, whatsappId: String(p.whatsappId || p.phone), name: String(p.name || ''), timezone: c.timezone }
+    const onModelCall = (e: { model: string; ms: number; ok: boolean; usage: BrainUsage }) => meterBrainCall({ telegramId: p.telegramId, source: 'brain_shadow', ...e })
+    let late = false
+    const deadline = Math.max(1000, Math.min(FRONT_DOOR_LIVE_MS, deps.deadlineMs || FRONT_DOOR_LIVE_MS))
+    const run = Promise.resolve((deps.run || loop.runBrainLoop)({ actor, text, ctx: c, tools, onModelCall, mode: 'live', requireGovernance: true })).catch(() => null)
+    const r: any = await Promise.race([run, new Promise<null>(res => setTimeout(() => { late = true; res(null) }, deadline))])
+    if (!r) { await finish({ message: late ? 'front door live timed out' : 'front door live failed', metadata_json: { ...startRow.metadata_json, status: late ? 'timeout' : 'error' } }); return say(late ? 'timeout' : 'error') }
+    const report = { ...loop.loopShadowReport('pipeline', r), mode: 'front_door_live' }
+    const steps: any[] = Array.isArray(r.steps) ? r.steps : []
+    const searched = steps.some(x => x.tool === 'web_search' && x.klass === 'read' && x.executed && x.ok)
+    const onlyReads = steps.every(x => x.klass === 'read' && FRONT_DOOR_LIVE_TOOLS.includes(x.tool))
+    const words = redactSecretShapedText(String(r.final?.text || '').replace(/\u0000/g, '')).trim().slice(0, 1500)
+    const why = r.governance ? 'governance_' + String(r.governance.reason || 'refused') : r.stop !== 'final' ? 'stop_' + String(r.stop) : !['reply', 'ask'].includes(r.final?.kind) ? 'final_' + String(r.final?.kind)
+      : (r.prepared || []).length || !onlyReads ? 'not_read_only' : !searched ? 'no_search' : !words ? 'empty' : ''
+    await finish({ message: why ? `front door live not used: ${why}` : `front door live replied after ${steps.length} tool calls`, metadata_json: { ...startRow.metadata_json, ...report, status: why ? 'not_used' : 'replied', reason: why || undefined } })
+    if (why) return say('not_used', { reason: why, ...report })
+    console.log('BRAIN_FRONT_DOOR_LIVE:', JSON.stringify({ outcome: 'replied', ...report }))
+    return words
+  } catch { return say('error') }
+}
+
 export async function runBrain(p: { phone: string; telegramId: number; text: string; name?: string | null; timezone?: string | null; userId?: string; whatsappId?: string; surface: 'whatsapp' | 'web'; forwarded?: boolean; directLiteral?:boolean }): Promise<{ reply?: string; text?: string; handledBy?: string; checks?: DiagnosticCheck[]; readOnly?: boolean; mutated?: boolean } | null> {
   if(p.directLiteral===true&&!p.forwarded&&brainEnabledFor(p.phone)&&(globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT==='1'&&p.userId&&p.whatsappId){
     const matches=(await import('./governed-recovery-profiles')).parseRecoveryRequest(p.text)
