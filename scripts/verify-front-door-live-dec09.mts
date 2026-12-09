@@ -1,4 +1,4 @@
-// Front door step 2 (9 Dec): one live, look-up-only reply for allowlisted, governed owners. Scope agreed on issue #1623.
+// Front door step 2 (9 Dec): one live, look-up-only reply for allowlisted owners. Governance is left to the loop (owner's instruction, 9 Dec).
 // Synthetic only: an injected loop and in-memory rows. No model, no search, no database, no message sent.
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
@@ -32,7 +32,7 @@ for (const [p, d] of [[base, {env: {}}], [{...base, phone: 'whatsapp:+9190000000
   const w = world()
   assert.equal(await b.frontDoorLiveReply(base, w.deps), 'Tomorrowland Belgium 2027: pre-sale 6 Feb. Which weekend?')
   const call = w.seen.runs[0]
-  assert.equal(call.mode, 'live'); assert.equal(call.requireGovernance, true, 'never runs outside the governed runtime')
+  assert.equal(call.mode, 'live'); assert.equal(call.requireGovernance, undefined, 'governance is decided by the loop from Hachi owner selection, not forced here')
   assert.deepEqual(call.tools.map((t: any) => t.name).sort(), ['calendar_read', 'events_list', 'web_search'])
   assert.ok(call.tools.every((t: any) => t.klass === 'read'), 'no prepare or act tool is offered')
   assert.equal(call.alreadyReplied, undefined)
@@ -67,7 +67,7 @@ for (const [name, r] of [['revoked', result({stop: 'error', final: {kind: 'none'
   const t0 = Date.now(); assert.equal(await b.frontDoorLiveReply(base, w.deps), null); assert.ok(Date.now() - t0 < 3000)
   assert.equal(w.seen.finished[0].metadata_json.status, 'timeout'); release(result()); await new Promise(r => setTimeout(r, 20)); assert.equal(w.seen.finished.length, 1, 'nothing is done with a late result')
 }
-// The real loop: without Hachi enforcement and owner selection it refuses before any model call.
+// The real loop, when governance IS demanded and the owner is not governed, refuses before any model call; that refusal is never used as a reply.
 {
   const saved = process.env.GOGO_HACHI_ENFORCEMENT; delete process.env.GOGO_HACHI_ENFORCEMENT
   const {runBrainLoop} = await import('../lib/agent/brain-loop')
@@ -85,5 +85,6 @@ assert.match(pim.slice(at - 400, at), /intent\.type === 'general_chat' && params
 assert.equal(pim.split('frontDoorLiveReply(').length - 1, 1)
 const src = readFileSync(new URL('../lib/agent/brain.ts', import.meta.url), 'utf8'), fn = src.slice(src.indexOf('export async function frontDoorLiveReply'), src.indexOf('export async function runBrain('))
 assert.doesNotMatch(fn, /sendWhatsApp|saveConversation|agent_approvals|\.after\(/, 'the pass itself sends, saves and stages nothing')
-assert.match(fn, /requireGovernance: true/)
+assert.doesNotMatch(fn, /requireGovernance/)
+assert.match(readFileSync(new URL('../lib/agent/brain-loop.ts', import.meta.url), 'utf8'), /const required=p\.requireGovernance\|\|selection&&selection\.kind!=='legacy'/, 'a Hachi-selected owner is still governed by the loop itself')
 console.log('verify-front-door-live-dec09: ok')

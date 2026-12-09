@@ -709,15 +709,18 @@ async function clearOwnLoopDraft(telegramId: number, since: number): Promise<voi
 
 /** Front door, step 2 (owner asked 9 Dec; scope agreed with ChatGPT on issue #1623): ONE live reply, look-up only.
  *  Where: only at the general-chat boundary, i.e. after every built-in handler has declined the message.
- *  Who: owners in GOGO_BRAIN_FRONT_DOOR_LIVE (off unless set), WhatsApp only. That list is an extra restriction: the
- *  pass also needs the governed runtime (requireGovernance), so it answers only for an operator-selected Hachi owner.
- *  Without governance it returns null. It never retries outside governance.
+ *  Who: owners in GOGO_BRAIN_FRONT_DOOR_LIVE (off unless set), WhatsApp only. An owner selected for Hachi is run
+ *  governed by the loop and a governance refusal returns null with no retry outside governance; an owner who is not
+ *  selected runs the legacy live loop.
  *  What it can do: the look-up tools named in FRONT_DOOR_LIVE_TOOLS. It is given no prepare or act tool, so it cannot
  *  send, book, pay, order, draft, remind or stage an approval.
  *  When its words are used: only if the pass finished in time with a reply or a question AND ran at least one
  *  successful web search. Anything else (hand-off, nothing, no search, error, timeout, daily limit, governance
  *  refused) returns null and the existing general-chat reply is sent, so reminders, lists and memory saves that the
  *  general-chat path performs keep working. One reply at most: a result that arrives after the deadline is dropped. */
+// 9 Dec, owner's instruction: Hachi governance is not demanded here. The loop itself still requires a governed run
+// for any owner selected for Hachi (brain-loop.ts); an owner who is not selected runs the same legacy live loop the
+// brainLoopLiveFor path already uses, with read-only tools.
 export const FRONT_DOOR_LIVE_TOOLS: readonly string[] = ['web_search', 'events_list', 'calendar_read']
 export const FRONT_DOOR_LIVE_MS = 25_000
 export function frontDoorLiveFor(phone: string, env: Record<string, string | undefined> = process.env): boolean {
@@ -750,7 +753,7 @@ export async function frontDoorLiveReply(p: { phone: string; telegramId: number;
     const onModelCall = (e: { model: string; ms: number; ok: boolean; usage: BrainUsage }) => meterBrainCall({ telegramId: p.telegramId, source: 'brain_shadow', ...e })
     let late = false
     const deadline = Math.max(1000, Math.min(FRONT_DOOR_LIVE_MS, deps.deadlineMs || FRONT_DOOR_LIVE_MS))
-    const run = Promise.resolve((deps.run || loop.runBrainLoop)({ actor, text, ctx: c, tools, onModelCall, mode: 'live', requireGovernance: true })).catch(() => null)
+    const run = Promise.resolve((deps.run || loop.runBrainLoop)({ actor, text, ctx: c, tools, onModelCall, mode: 'live' })).catch(() => null)
     const r: any = await Promise.race([run, new Promise<null>(res => setTimeout(() => { late = true; res(null) }, deadline))])
     if (!r) { await finish({ message: late ? 'front door live timed out' : 'front door live failed', metadata_json: { ...startRow.metadata_json, status: late ? 'timeout' : 'error' } }); return say(late ? 'timeout' : 'error') }
     const report = { ...loop.loopShadowReport('pipeline', r), mode: 'front_door_live' }
