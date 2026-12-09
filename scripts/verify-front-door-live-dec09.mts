@@ -8,13 +8,16 @@ process.env.ANTHROPIC_API_KEY ||= 'fixture'
 const b = await import('../lib/agent/brain')
 const {firstSliceTools} = await import('../lib/agent/brain-loop-tools')
 
+function yes0() { return {...base, text: 'set three reminders'} }
 const PHONE = 'whatsapp:+919000000001', ENV = {GOGO_BRAIN_FRONT_DOOR_LIVE: '919000000001'}
 const base = {phone: PHONE, telegramId: 7, text: 'Book Tomorrowland tickets when it opens up 6', name: 'Divya', timezone: 'Asia/Kolkata', userId: 'u1', whatsappId: PHONE}
 const step = (tool: string, klass = 'read', ok = true) => ({tool, klass, executed: true, ok, ms: 5})
 const result = (over: any = {}) => ({final: {kind: 'ask', text: 'Tomorrowland Belgium 2027: pre-sale 6 Feb. Which weekend?'}, prepared: [], steps: [step('web_search')], turns: 2, ms: 900, usd: 0.02, usage: {input: 1, output: 1}, stop: 'final', model: 'm', ...over})
 function world(over: any = {}) {
-  const seen: any = {runs: [] as any[], rows: [] as any[], finished: [] as any[], reminders: [] as any[], searches: [] as any[], places: [] as any[]}
-  const deps: any = {env: ENV, secret: async () => false, pendingApprovals: async () => 0, findPlaces: async (q: string) => { seen.places.push(q); return q.includes('nowhere') ? [] : Array.from({length: 9}, (_x, i) => ({title: 'Cafe ' + i, address: '1 Main Rd, Rajajinagar', rating: 4.4, ratingCount: 120, phone: '080 1234 5678'})) }, findMine: async (_a: any, term: string) => { seen.searches.push(term); return `*Everything about “${term}”*\n\n*Saved documents*\n• Passport · 3 Mar 2026` }, setReminder: async (_a: any, r: any) => { seen.reminders.push(r); return `⏰ I'll remind you to ${r.message} on ${r.date} at ${r.time}.` }, countToday: async () => 0, start: async (row: any) => { seen.rows.push(row); return 'row-1' }, finish: async (_id: string, row: any) => { seen.finished.push(row) },
+  const seen: any = {runs: [] as any[], rows: [] as any[], finished: [] as any[], reminders: [] as any[], searches: [] as any[], places: [] as any[], hotels: [] as any[], compares: [] as any[], watches: [] as any[]}
+  const deps: any = {env: ENV, secret: async () => false, pendingApprovals: async () => 0, hotelRates: async (_a: any, q: string) => { seen.hotels.push(q); return /Goa/.test(q) ? {text: '*Hotels in Goa · 20–22 Dec*\n1. Divya Residency · ₹4,200\n2. Nithin Inn · ₹5,100\nReply BOOK 1 or BOOK 2.'} : null },
+    startCompare: async (_a: any, q: string) => { seen.compares.push(q); return /^Compare /.test(q) ? {text: 'Checking Amul butter 500g on Zepto and Blinkit now. I’ll send the confirmed prices here in about 2 minutes.'} : null },
+    startWatch: async (_a: any, cmd: string, page: boolean) => { seen.watches.push([cmd, page]); return {text: 'Watching. I’ll message you when it changes.'} }, findPlaces: async (q: string) => { seen.places.push(q); return q.includes('nowhere') ? [] : Array.from({length: 9}, (_x, i) => ({title: 'Cafe ' + i, address: '1 Main Rd, Rajajinagar', rating: 4.4, ratingCount: 120, phone: '080 1234 5678'})) }, findMine: async (_a: any, term: string) => { seen.searches.push(term); return `*Everything about “${term}”*\n\n*Saved documents*\n• Passport · 3 Mar 2026` }, setReminder: async (_a: any, r: any) => { seen.reminders.push(r); return `⏰ I'll remind you to ${r.message} on ${r.date} at ${r.time}.` }, countToday: async () => 0, start: async (row: any) => { seen.rows.push(row); return 'row-1' }, finish: async (_id: string, row: any) => { seen.finished.push(row) },
     loadContext: async () => ({timezone: 'Asia/Kolkata', turns: [], sections: {}}), run: async (a: any) => { seen.runs.push(a); return result() }, ...over}
   return {seen, deps}
 }
@@ -33,8 +36,8 @@ for (const [p, d] of [[base, {env: {}}], [{...base, phone: 'whatsapp:+9190000000
   assert.equal(await b.frontDoorLiveReply(base, w.deps), 'Tomorrowland Belgium 2027: pre-sale 6 Feb. Which weekend?')
   const call = w.seen.runs[0]
   assert.equal(call.mode, 'live'); assert.equal(call.requireGovernance, undefined, 'governance is decided by the loop from Hachi owner selection, not forced here')
-  assert.deepEqual(call.tools.map((t: any) => t.name).sort(), ['calendar_read', 'events_list', 'my_things_search', 'places_search', 'reminder', 'web_search'])
-  assert.ok(call.tools.every((t: any) => t.klass === 'read' || t.name === 'reminder'), 'the only non-read tool is the reminder; no act tool, no draft tool')
+  assert.deepEqual(call.tools.map((t: any) => t.name).sort(), ['calendar_read', 'events_list', 'hotel_rates', 'my_things_search', 'places_search', 'price_compare', 'reminder', 'watch_start', 'web_search'])
+  assert.deepEqual(call.tools.filter((t: any) => t.klass !== 'read').map((t: any) => t.name).sort(), ['price_compare', 'reminder', 'watch_start'], 'no act tool, no draft tool')
   assert.ok(call.ctx.sections[b.FRONT_DOOR_HANDLERS_TITLE].some((x: string) => /my_things_search/.test(x)))
   assert.ok(!call.tools.some((t: any) => t.klass === 'act'))
   assert.deepEqual((await import('../lib/agent/brain-loop')).validateTools(call.tools), [], 'the loop accepts this tool list')
@@ -79,6 +82,36 @@ for (const [name, r] of [['revoked', result({stop: 'error', final: {kind: 'none'
     return result({final: {kind: 'reply', text: 'Six places found.'}, steps: [step('places_search')]}) }})
   assert.equal(await b.frontDoorLiveReply({...base, text: 'I have a meeting in Rajajinagar tomorrow, where can we get a quick veg lunch after it?'}, w.deps), 'Six places found.'); assert.equal(w.seen.places.length, 2)
 }
+// Hotel rates: the numbered list reaches the person exactly as the handler wrote it, under the model's words.
+const tool = (a: any, n: string) => a.tools.find((t: any) => t.name === n)
+{
+  const w = world({run: async (a: any) => { const out = await tool(a, 'hotel_rates').run(a.actor, {request: 'Hotels in Panaji Goa from 20 December 2026 to 22 December 2026 for 2 adults'}, {}); assert.match(out, /^ATTACHED under your reply/)
+    assert.match(await tool(a, 'hotel_rates').run(a.actor, {request: 'hotels somewhere'}, {}), /No live rates/)
+    return result({final: {kind: 'reply', text: 'Two options for your Goa dates, boss.'}, steps: [step('hotel_rates'), step('hotel_rates')]}) }})
+  assert.equal(await b.frontDoorLiveReply({...base, text: 'find me a hotel in Goa 20 to 22 Dec for 2 and tell me which is closer to the beach'}, w.deps), 'Two options for your Goa dates, boss.\n\n*Hotels in Goa · 20–22 Dec*\n1. Divya Residency · ₹4,200\n2. Nithin Inn · ₹5,100\nReply BOOK 1 or BOOK 2.')
+}
+// A comparison and a watch: started through the existing handlers with their own grammar, confirmed in their own words.
+{
+  const w = world({run: async (a: any) => { assert.match(await tool(a, 'price_compare').run(a.actor, {request: 'Compare Amul butter 500g on Zepto and Blinkit for 560086'}, {}), /^STARTED\./); assert.match(await tool(a, 'price_compare').run(a.actor, {request: 'is butter cheap'}, {}), /^NOT STARTED/)
+    assert.match(await tool(a, 'price_compare').run(a.actor, {request: 'Compare x on y and z'}, {}), /^Refused/, 'two starts per message at most')
+    return result({final: {kind: 'handoff', text: 'other'}, steps: [step('price_compare', 'prepare')]}) }})
+  assert.equal(await b.frontDoorLiveReply(base, w.deps), 'Checking Amul butter 500g on Zepto and Blinkit now. I’ll send the confirmed prices here in about 2 minutes.', 'started, then handed off: the job\'s own confirmation is sent, not a second start')
+}
+{
+  const w = world({run: async (a: any) => { await tool(a, 'watch_start').run(a.actor, {url: 'https://www.tomorrowland.com/en/festival/tickets'}, {}); assert.match(await tool(a, 'watch_start').run(a.actor, {topic: 'x'}, {}), /Give an https url or a topic/); await tool(a, 'watch_start').run(a.actor, {topic: 'Tomorrowland 2027 ticket sale dates'}, {})
+    return result({final: {kind: 'reply', text: 'On it.'}, steps: [step('watch_start', 'prepare'), step('watch_start', 'prepare')]}) }})
+  assert.equal(await b.frontDoorLiveReply({...base, text: 'tell me when Tomorrowland registration opens'}, w.deps), 'On it.\n\nWatching. I’ll message you when it changes.\n\nWatching. I’ll message you when it changes.')
+  assert.deepEqual(w.seen.watches, [['Watch https://www.tomorrowland.com/en/festival/tickets and tell me when it changes', true], ['Keep searching the web for Tomorrowland 2027 ticket sale dates', false]])
+  const w2 = await import('../lib/agent/watch-command'); assert.ok(w2.parseWebPageWatchCommand(w.seen.watches[0][0]) && w2.parseWebWatchCommand(w.seen.watches[1][0]), 'both commands are ones the real parsers accept')
+}
+// After the deadline a queued tool call does nothing.
+{
+  let late: any
+  const w = world({deadlineMs: 1000, run: (a: any) => { late = a; return new Promise(() => {}) }})
+  assert.equal(await b.frontDoorLiveReply(yes0(), w.deps), null)
+  assert.match(await tool(late, 'reminder').run(late.actor, {text: 'x', date: '2027-01-30', time: '21:00'}, {}), /^Refused/); assert.match(await tool(late, 'watch_start').run(late.actor, {topic: 'abc def'}, {}), /^Refused/); assert.match(await tool(late, 'price_compare').run(late.actor, {request: 'Compare a on b and c'}, {}), /^Refused/)
+  assert.equal(w.seen.reminders.length + w.seen.watches.length + w.seen.compares.length, 0)
+}
 // A waiting approval card: the message is left to the approval handlers.
 { const w = world({pendingApprovals: async () => 1}); assert.equal(await b.frontDoorLiveReply(base, w.deps), null); assert.equal(w.seen.runs.length, 0) }
 // Reminders: saved through the injected writer, one call each, capped; the model's reply is used when it finishes.
@@ -93,7 +126,7 @@ const callReminder = (a: any, n: number) => Promise.all(Array.from({length: n}, 
 { const w = world({setReminder: async () => { throw new Error('mission_reminder_time_in_past') }, run: async (a: any) => { const out = await callReminder(a, 1); assert.match(out[0], /^NOT SET: mission_reminder_time_in_past/); return result({final: {kind: 'handoff', text: 'other'}}) }}); assert.equal(await b.frontDoorLiveReply(yes, w.deps), null) }
 // Saved, then the pass hands off, errors or runs out of time: the saved reminders are confirmed in the writer's own
 // words, so the message is not passed on and set twice.
-{ const w = world({run: async (a: any) => { await callReminder(a, 2); return result({final: {kind: 'handoff', text: 'other'}}) }}); const out = await b.frontDoorLiveReply(yes, w.deps); assert.equal(String(out).split('\n').length, 2); assert.match(String(out), /remind you to Tomorrowland sale 0/) }
+{ const w = world({run: async (a: any) => { await callReminder(a, 2); return result({final: {kind: 'handoff', text: 'other'}}) }}); const out = await b.frontDoorLiveReply(yes, w.deps); assert.equal(String(out).split('\n\n').length, 2); assert.match(String(out), /remind you to Tomorrowland sale 0/) }
 { const w = world({deadlineMs: 1000, run: async (a: any) => { await callReminder(a, 1); return new Promise(() => {}) }}); assert.match(String(await b.frontDoorLiveReply(yes, w.deps)), /remind you to Tomorrowland sale 0/) }
 // A numbered list written on one line is sent one item per line; other text is untouched.
 assert.equal(b.frontDoorLines('Tomorrow, Thu 10 Dec: 1. 11:30 am: Standup 2. 11:30 am: FnB sync 3. 7:30 pm: ONDC. The first two overlap.'), 'Tomorrow, Thu 10 Dec:\n1. 11:30 am: Standup\n2. 11:30 am: FnB sync\n3. 7:30 pm: ONDC. The first two overlap.')

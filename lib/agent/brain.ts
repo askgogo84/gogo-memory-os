@@ -634,7 +634,7 @@ export function frontDoorPair(turns: BrainTurn[], messageAt: number): { history:
 }
 /** A short message with a code-shaped number next to a code, PIN or password word may carry a secret: not compared. */
 export const FRONT_DOOR_CODE_WORDS = /\b(?:code|otp|pin|cvv|cvc|pass(?:word|code)?|login|passwd)\b/i
-type FrontDoorDeps = { pendingApprovals?: (telegramId: number) => Promise<number>; setReminder?: (actor: any, r: { date: string; time: string; message: string }) => Promise<string>; findMine?: (actor: any, term: string) => Promise<string>; findPlaces?: (query: string) => Promise<any[]>; run?: (a: any) => Promise<any>; countToday?: (telegramId: number) => Promise<number>; start?: (row: Record<string, unknown>) => Promise<string | null>; finish?: (id: string, row: Record<string, unknown>) => Promise<void>; loadContext?: typeof loadBrainContext; defer?: (job: () => Promise<void>) => Promise<void>; env?: Record<string, string | undefined>; tools?: any[]; now?: () => number; settle?: () => Promise<void>; secret?: (text: string) => Promise<boolean> }
+type FrontDoorDeps = { pendingApprovals?: (telegramId: number) => Promise<number>; setReminder?: (actor: any, r: { date: string; time: string; message: string }) => Promise<string>; findMine?: (actor: any, term: string) => Promise<string>; findPlaces?: (query: string) => Promise<any[]>; hotelRates?: (actor: any, request: string) => Promise<any>; startCompare?: (actor: any, request: string) => Promise<any>; startWatch?: (actor: any, command: string, page: boolean) => Promise<any>; run?: (a: any) => Promise<any>; countToday?: (telegramId: number) => Promise<number>; start?: (row: Record<string, unknown>) => Promise<string | null>; finish?: (id: string, row: Record<string, unknown>) => Promise<void>; loadContext?: typeof loadBrainContext; defer?: (job: () => Promise<void>) => Promise<void>; env?: Record<string, string | undefined>; tools?: any[]; now?: () => number; settle?: () => Promise<void>; secret?: (text: string) => Promise<boolean> }
 export async function scheduleFrontDoorShadow(p: { phone: string; telegramId: number; text: string; name?: string | null; timezone?: string | null; userId?: string; whatsappId?: string; forwarded?: boolean }, deps: FrontDoorDeps = {}): Promise<void> {
   const env = deps.env || process.env
   const messageAt = (deps.now || Date.now)()
@@ -726,7 +726,8 @@ export const FRONT_DOOR_LIVE_MS = 25_000
 export const FRONT_DOOR_REMINDERS = 5
 export const FRONT_DOOR_MINE = 'my_things_search'
 export const FRONT_DOOR_PLACES = 'places_search'
-const FRONT_DOOR_READS: readonly string[] = [...FRONT_DOOR_LIVE_TOOLS, FRONT_DOOR_MINE, FRONT_DOOR_PLACES]
+const FRONT_DOOR_READS: readonly string[] = [...FRONT_DOOR_LIVE_TOOLS, FRONT_DOOR_MINE, FRONT_DOOR_PLACES, 'hotel_rates']
+const FRONT_DOOR_PREPARES: readonly string[] = ['reminder', 'price_compare', 'watch_start']
 // 9 Dec live: a calendar answer came as one paragraph ("Tomorrow: 1. … 2. … 3. …"). On WhatsApp a numbered list that was
 // written on one line is put one item per line. Only when the text has no line break and counts 1, 2 in order.
 export function frontDoorLines(text: string): string {
@@ -738,7 +739,8 @@ export function frontDoorLines(text: string): string {
 export const FRONT_DOOR_HANDLERS_TITLE = 'Jobs the rest of Gogo does (finish with handoff for these; do not answer them yourself)'
 export const FRONT_DOOR_HANDLERS = [
   'Ordering food or groceries, a cart, a delivery address, anything about an order in progress or its payment (PLACE ORDER, PAID).',
-  'Booking a restaurant table, a hotel room or hotel rates for dates, event or movie tickets on Swiggy Scenes, a flight search, a cab (FINDING places to eat or visit is yours: use places_search).',
+  'Booking a restaurant table or a hotel room (BOOK …), cancelling a booking, event or movie tickets on Swiggy Scenes, a flight search, a cab (FINDING places is yours with places_search; hotel rates for dates are yours with hotel_rates).',
+  'Stopping, changing or listing watches, and the status of a comparison already running (STARTING a watch or a price comparison is yours).',
   'Planning a trip or a day, and anything about a trip, booking or ticket the person already saved.',
   'Lists, expenses, bills and splits, saving a note, document or link, sending a saved file back, "remember that …" and "forget …" (FINDING what they saved or said is yours: use my_things_search).',
   'Mail, calendar changes (create, move, cancel a meeting), contacts, messages to other people, friend reminders.',
@@ -775,12 +777,16 @@ export async function frontDoorLiveReply(p: { phone: string; telegramId: number;
     const loop = await import('./brain-loop'), { firstSliceTools } = await import('./brain-loop-tools')
     // Explicit allowlist, and read class only: a tool that is renamed or reclassified drops out instead of slipping in.
     const made: string[] = []; let asked = 0
+    // Set when the deadline passes: a tool call that is still queued then does nothing, so a message that is handed
+    // on to the old handlers is not also acted on here.
+    let closed = false
     const setReminder = deps.setReminder || (async (a: any, r: { date: string; time: string; message: string }) => (await import('./mission-tools')).executeExactMissionReminder({ actor: a, ...r }).then(x => String(x.text || '')))
     // The one thing it may create: the person's own reminder, through the existing verified reminder writer (it checks
     // the time is ahead, de-duplicates and reads the row back). Up to FRONT_DOOR_REMINDERS per message.
     const reminder = { name: 'reminder', klass: 'prepare', description: `Set a reminder for the person themselves, only when their latest message asks for it or says yes to one Gogo offered. One call per reminder, at most ${FRONT_DOOR_REMINDERS}. date and time are in the person's own time zone (the zone of "Current time"); convert from any other zone first. Returns the saved reminder.`,
       input_schema: { type: 'object', properties: { text: { type: 'string', description: 'What to remind them of, in a few words' }, date: { type: 'string', description: 'YYYY-MM-DD' }, time: { type: 'string', description: 'HH:MM, 24-hour' } }, required: ['text', 'date', 'time'] },
       run: async (a: any, input: Record<string, unknown>) => {
+        if (closed) return 'Refused: out of time.'
         if (asked >= FRONT_DOOR_REMINDERS) return 'Refused: reminder limit for one message reached.'
         asked += 1 // counted before the write, so calls made side by side cannot pass the limit together
         try { const done = await setReminder(a, { date: String(input.date || ''), time: String(input.time || ''), message: String(input.text || '') }); if (!done) return 'NOT SET.'; made.push(done); return 'SET. ' + done }
@@ -804,29 +810,54 @@ export async function frontDoorLiveReply(p: { phone: string; telegramId: number;
         const found = (await findPlaces(q)).slice(0, 6); if (!found.length) return 'No listings could be verified for that search. Do not name places from memory.'
         return found.map((x: any, i: number) => `${i + 1}. ${clean(x.title, 80)}${x.category ? ' · ' + clean(x.category, 40) : ''}${typeof x.rating === 'number' ? ` · ${x.rating}★${x.ratingCount ? ` (${x.ratingCount})` : ''}` : ''}\n   ${clean(x.address, 140)}${x.phone ? '\n   ' + clean(x.phone, 24) : ''}${x.website ? '\n   ' + clean(x.website, 120) : ''}`).join('\n').slice(0, 2500)
       } }
-    const tools = [...(deps.tools || firstSliceTools({ userText: text })).filter((t: any) => t.klass === 'read' && FRONT_DOOR_LIVE_TOOLS.includes(t.name)), mine, places, reminder]
+    // Replies that carry numbered options or a job's own confirmation are attached under the model's words exactly as
+    // their handler wrote them (BOOK <n> and the comparison follow-up read those lines back), never retold.
+    const attach: string[] = []; let started = 0
+    const exact = (r: any) => String(r?.text || '').trim().slice(0, 2500)
+    const hotelRates = deps.hotelRates || (async (a: any, request: string) => (await import('./live-hotel-research')).tryRunLiveHotelResearch({ actor: a, surface: 'whatsapp' as any, text: request }))
+    const hotels = { name: 'hotel_rates', klass: 'read', description: 'Live hotel rates for a city and exact stay dates. Give one plain sentence with the city, check-in and check-out dates (with the year) and the number of adults, for example "Hotels in Panaji Goa from 20 December 2026 to 22 December 2026 for 2 adults". The numbered list of options is attached under your reply exactly as it is; do not repeat, reorder or renumber it. The person books with BOOK and the option number.',
+      input_schema: { type: 'object', properties: { request: { type: 'string' } }, required: ['request'] },
+      run: async (a: any, input: Record<string, unknown>) => { const t = Date.now(), out = exact(await hotelRates(a, String(input.request || '').slice(0, 300))); if (closed || Date.now() - t > 7500) return 'Too slow just now.'; if (!out) return 'No live rates came back for that request (it needs a city and exact dates). Say so; do not name hotels or prices.'; if (attach.length >= 2) return 'Refused: too many attachments for one reply.'; attach.push(out); return 'ATTACHED under your reply, exactly as below. Write one or two lines of your own at most and do not repeat the list.\n' + out.slice(0, 900) } }
+    const startCompare = deps.startCompare || (async (a: any, request: string) => (await import('../commerce/price-comparison')).tryPriceComparison({ telegramId: a.legacyTelegramId, text: request, surface: 'whatsapp' }))
+    const compare = { name: 'price_compare', klass: 'prepare', description: 'Start a live price comparison of one named product or dish across stores or apps. Give it as "Compare <exact item with size> on <store> and <store>" (add "for <pincode>" when known). It runs for about two minutes and sends the confirmed prices to the person by itself; its own confirmation is attached under your reply. Once per message.',
+      input_schema: { type: 'object', properties: { request: { type: 'string' } }, required: ['request'] },
+      run: async (a: any, input: Record<string, unknown>) => { if (closed || started >= 2) return 'Refused: limit for one message reached.'; started += 1; const out = exact(await startCompare(a, String(input.request || '').slice(0, 300))); if (!out) return 'NOT STARTED: that was not understood as a comparison. Finish with handoff.'; attach.push(out); return 'STARTED. Its confirmation is attached under your reply: do not repeat it and do not state any price yourself.\n' + out.slice(0, 500) } }
+    // A standing watch through the existing watch commands (same grammar the handlers parse), one per message.
+    const startWatch = deps.startWatch || (async (a: any, command: string, page: boolean) => { const w = await import('./watch-command'); return page ? w.tryCreateWebPageWatchFromCommand({ actor: a, surface: 'whatsapp' as any, text: command }) : w.tryCreateWebWatchFromCommand({ actor: a, surface: 'whatsapp' as any, text: command }) })
+    const watch = { name: 'watch_start', klass: 'prepare', description: 'Start a standing watch that keeps checking after this conversation and messages the person when something changes. Use it when they ask to be told when something happens, opens, changes or appears. Either give "url" (a page to watch for changes) or "topic" (a few words to keep searching the web for). Once per message. To stop, change or list watches, finish with handoff.',
+      input_schema: { type: 'object', properties: { url: { type: 'string', description: 'https page to watch for changes' }, topic: { type: 'string', description: 'What to keep searching the web for, 3 to 120 characters' } } },
+      run: async (a: any, input: Record<string, unknown>) => {
+        if (closed || started >= 2) return 'Refused: limit for one message reached.'
+        const url = String(input.url || '').trim(), topic = String(input.topic || '').replace(/\s+/g, ' ').trim().slice(0, 120)
+        if (!/^https:\/\/\S+$/i.test(url) && topic.length < 3) return 'Give an https url or a topic.'
+        started += 1
+        const page = /^https:\/\/\S+$/i.test(url), out = exact(await startWatch(a, page ? `Watch ${url} and tell me when it changes` : `Keep searching the web for ${topic}`, page))
+        if (!out) return 'NOT STARTED: the watch could not be created. Say so.'
+        attach.push(out); return 'Result (attached under your reply exactly as below; do not repeat it):\n' + out.slice(0, 500)
+      } }
+    const tools = [...(deps.tools || firstSliceTools({ userText: text })).filter((t: any) => t.klass === 'read' && FRONT_DOOR_LIVE_TOOLS.includes(t.name)), mine, places, hotels, compare, watch, reminder]
     const actor = { userId: String(p.userId || ''), legacyTelegramId: p.telegramId, whatsappId: String(p.whatsappId || p.phone), name: String(p.name || ''), timezone: c.timezone }
     const onModelCall = (e: { model: string; ms: number; ok: boolean; usage: BrainUsage }) => meterBrainCall({ telegramId: p.telegramId, source: 'brain_shadow', ...e })
     let late = false
     const deadline = Math.max(1000, Math.min(FRONT_DOOR_LIVE_MS, deps.deadlineMs || FRONT_DOOR_LIVE_MS))
     const run = Promise.resolve((deps.run || loop.runBrainLoop)({ actor, text, ctx: c, tools, onModelCall, mode: 'live' })).catch(() => null)
-    const r: any = await Promise.race([run, new Promise<null>(res => setTimeout(() => { late = true; res(null) }, deadline))])
+    const r: any = await Promise.race([run, new Promise<null>(res => setTimeout(() => { late = true; closed = true; res(null) }, deadline))])
     // A reminder that was saved before a timeout or a rejected reply is confirmed in the writer's own words, so the
     // message is not handed on and set a second time.
-    const saved = () => (made.length ? made.join('\n') : null)
+    const saved = () => ([...made, ...attach].length ? [...made, ...attach].join('\n\n') : null)
     if (!r) { await finish({ message: late ? 'front door live timed out' : 'front door live failed', metadata_json: { ...startRow.metadata_json, status: late ? 'timeout' : 'error', reminders: made.length } }); say(late ? 'timeout' : 'error', { reminders: made.length }); return saved() }
     const report = { ...loop.loopShadowReport('pipeline', r), mode: 'front_door_live' }
     const steps: any[] = Array.isArray(r.steps) ? r.steps : []
     // Used only when it actually looked something up or saved a reminder: plain chat stays with the existing reply.
-    const searched = made.length > 0 || steps.some(x => x.klass === 'read' && FRONT_DOOR_READS.includes(x.tool) && x.executed && x.ok)
-    const onlyReads = steps.every(x => (x.klass === 'read' && FRONT_DOOR_READS.includes(x.tool)) || (x.klass === 'prepare' && x.tool === 'reminder'))
+    const searched = made.length > 0 || attach.length > 0 || steps.some(x => x.klass === 'read' && FRONT_DOOR_READS.includes(x.tool) && x.executed && x.ok)
+    const onlyReads = steps.every(x => (x.klass === 'read' && FRONT_DOOR_READS.includes(x.tool)) || (x.klass === 'prepare' && FRONT_DOOR_PREPARES.includes(x.tool)))
     const words = frontDoorLines(redactSecretShapedText(String(r.final?.text || '').replace(/\u0000/g, '')).trim().slice(0, 1500))
     const why = r.governance ? 'governance_' + String(r.governance.reason || 'refused') : r.stop !== 'final' ? 'stop_' + String(r.stop) : !['reply', 'ask'].includes(r.final?.kind) ? 'final_' + String(r.final?.kind)
       : (r.prepared || []).length || !onlyReads ? 'not_read_only' : !searched ? 'no_search' : !words ? 'empty' : ''
     await finish({ message: why ? `front door live not used: ${why}` : `front door live replied after ${steps.length} tool calls`, metadata_json: { ...startRow.metadata_json, ...report, status: why ? 'not_used' : 'replied', reason: why || undefined, reminders: made.length } })
     if (why) { say('not_used', { reason: why, reminders: made.length, ...report }); return saved() }
     console.log('BRAIN_FRONT_DOOR_LIVE:', JSON.stringify({ outcome: 'replied', ...report }))
-    return words
+    return attach.length ? [words, ...attach].join('\n\n') : words
   } catch { return say('error') }
 }
 
