@@ -1,0 +1,3 @@
+npx tsx scripts/verify-askdivine-auth-hook.mts
+npx tsx scripts/verify-askdivine-consultation.mts
+npx tsx scripts/verify-askdivine-reservations.mts
