@@ -13,8 +13,8 @@ const base = {phone: PHONE, telegramId: 7, text: 'Book Tomorrowland tickets when
 const step = (tool: string, klass = 'read', ok = true) => ({tool, klass, executed: true, ok, ms: 5})
 const result = (over: any = {}) => ({final: {kind: 'ask', text: 'Tomorrowland Belgium 2027: pre-sale 6 Feb. Which weekend?'}, prepared: [], steps: [step('web_search')], turns: 2, ms: 900, usd: 0.02, usage: {input: 1, output: 1}, stop: 'final', model: 'm', ...over})
 function world(over: any = {}) {
-  const seen: any = {runs: [] as any[], rows: [] as any[], finished: [] as any[], reminders: [] as any[]}
-  const deps: any = {env: ENV, secret: async () => false, pendingApprovals: async () => 0, setReminder: async (_a: any, r: any) => { seen.reminders.push(r); return `⏰ I'll remind you to ${r.message} on ${r.date} at ${r.time}.` }, countToday: async () => 0, start: async (row: any) => { seen.rows.push(row); return 'row-1' }, finish: async (_id: string, row: any) => { seen.finished.push(row) },
+  const seen: any = {runs: [] as any[], rows: [] as any[], finished: [] as any[], reminders: [] as any[], searches: [] as any[]}
+  const deps: any = {env: ENV, secret: async () => false, pendingApprovals: async () => 0, findMine: async (_a: any, term: string) => { seen.searches.push(term); return `*Everything about “${term}”*\n\n*Saved documents*\n• Passport · 3 Mar 2026` }, setReminder: async (_a: any, r: any) => { seen.reminders.push(r); return `⏰ I'll remind you to ${r.message} on ${r.date} at ${r.time}.` }, countToday: async () => 0, start: async (row: any) => { seen.rows.push(row); return 'row-1' }, finish: async (_id: string, row: any) => { seen.finished.push(row) },
     loadContext: async () => ({timezone: 'Asia/Kolkata', turns: [], sections: {}}), run: async (a: any) => { seen.runs.push(a); return result() }, ...over}
   return {seen, deps}
 }
@@ -33,8 +33,9 @@ for (const [p, d] of [[base, {env: {}}], [{...base, phone: 'whatsapp:+9190000000
   assert.equal(await b.frontDoorLiveReply(base, w.deps), 'Tomorrowland Belgium 2027: pre-sale 6 Feb. Which weekend?')
   const call = w.seen.runs[0]
   assert.equal(call.mode, 'live'); assert.equal(call.requireGovernance, undefined, 'governance is decided by the loop from Hachi owner selection, not forced here')
-  assert.deepEqual(call.tools.map((t: any) => t.name).sort(), ['calendar_read', 'events_list', 'reminder', 'web_search'])
+  assert.deepEqual(call.tools.map((t: any) => t.name).sort(), ['calendar_read', 'events_list', 'my_things_search', 'reminder', 'web_search'])
   assert.ok(call.tools.every((t: any) => t.klass === 'read' || t.name === 'reminder'), 'the only non-read tool is the reminder; no act tool, no draft tool')
+  assert.ok(call.ctx.sections[b.FRONT_DOOR_HANDLERS_TITLE].some((x: string) => /my_things_search/.test(x)))
   assert.ok(!call.tools.some((t: any) => t.klass === 'act'))
   assert.deepEqual((await import('../lib/agent/brain-loop')).validateTools(call.tools), [], 'the loop accepts this tool list')
   assert.ok(call.ctx.sections[b.FRONT_DOOR_HANDLERS_TITLE].some((x: string) => /PLACE ORDER, PAID/.test(x)), 'the model is told which jobs to hand back')
@@ -62,6 +63,14 @@ for (const [name, r] of [['revoked', result({stop: 'error', final: {kind: 'none'
 { const w = world({run: async () => { throw new Error('boom') }}); assert.equal(await b.frontDoorLiveReply(base, w.deps), null); assert.equal(w.seen.finished[0].metadata_json.status, 'error') }
 // A calendar or events read alone is a real look-up and is used.
 { const w = world({run: async () => result({steps: [step('calendar_read')]})}); assert.ok(await b.frontDoorLiveReply(base, w.deps)) }
+// Searching the person's own things: read-only, term tidied and bounded, result bounded; its answer is used.
+{
+  const w = world({run: async (a: any) => { const tool = a.tools.find((t: any) => t.name === 'my_things_search'); assert.equal(tool.klass, 'read')
+    assert.match(await tool.run(a.actor, {term: '  passport   copy  '}, {}), /Passport · 3 Mar 2026/); assert.match(await tool.run(a.actor, {term: 'x'}, {}), /Give a word/); await tool.run(a.actor, {term: 'y'.repeat(200)}, {})
+    return result({final: {kind: 'reply', text: 'Your Toastr invoice was saved on 3 Mar 2026.'}, steps: [step('my_things_search')]}) }})
+  assert.equal(await b.frontDoorLiveReply({...base, text: 'where is my Toastr invoice?'}, w.deps), 'Your Toastr invoice was saved on 3 Mar 2026.'); assert.deepEqual(w.seen.searches.map((x: string) => x.length), [13, 60]); assert.equal(w.seen.searches[0], 'passport copy')
+}
+{ const w = world({findMine: async () => 'z'.repeat(9000), run: async (a: any) => { assert.equal((await a.tools.find((t: any) => t.name === 'my_things_search').run(a.actor, {term: 'toastr'}, {})).length, 2500); return result({steps: [step('my_things_search')]}) }}); await b.frontDoorLiveReply(base, w.deps) }
 // A waiting approval card: the message is left to the approval handlers.
 { const w = world({pendingApprovals: async () => 1}); assert.equal(await b.frontDoorLiveReply(base, w.deps), null); assert.equal(w.seen.runs.length, 0) }
 // Reminders: saved through the injected writer, one call each, capped; the model's reply is used when it finishes.

@@ -634,7 +634,7 @@ export function frontDoorPair(turns: BrainTurn[], messageAt: number): { history:
 }
 /** A short message with a code-shaped number next to a code, PIN or password word may carry a secret: not compared. */
 export const FRONT_DOOR_CODE_WORDS = /\b(?:code|otp|pin|cvv|cvc|pass(?:word|code)?|login|passwd)\b/i
-type FrontDoorDeps = { pendingApprovals?: (telegramId: number) => Promise<number>; setReminder?: (actor: any, r: { date: string; time: string; message: string }) => Promise<string>; run?: (a: any) => Promise<any>; countToday?: (telegramId: number) => Promise<number>; start?: (row: Record<string, unknown>) => Promise<string | null>; finish?: (id: string, row: Record<string, unknown>) => Promise<void>; loadContext?: typeof loadBrainContext; defer?: (job: () => Promise<void>) => Promise<void>; env?: Record<string, string | undefined>; tools?: any[]; now?: () => number; settle?: () => Promise<void>; secret?: (text: string) => Promise<boolean> }
+type FrontDoorDeps = { pendingApprovals?: (telegramId: number) => Promise<number>; setReminder?: (actor: any, r: { date: string; time: string; message: string }) => Promise<string>; findMine?: (actor: any, term: string) => Promise<string>; run?: (a: any) => Promise<any>; countToday?: (telegramId: number) => Promise<number>; start?: (row: Record<string, unknown>) => Promise<string | null>; finish?: (id: string, row: Record<string, unknown>) => Promise<void>; loadContext?: typeof loadBrainContext; defer?: (job: () => Promise<void>) => Promise<void>; env?: Record<string, string | undefined>; tools?: any[]; now?: () => number; settle?: () => Promise<void>; secret?: (text: string) => Promise<boolean> }
 export async function scheduleFrontDoorShadow(p: { phone: string; telegramId: number; text: string; name?: string | null; timezone?: string | null; userId?: string; whatsappId?: string; forwarded?: boolean }, deps: FrontDoorDeps = {}): Promise<void> {
   const env = deps.env || process.env
   const messageAt = (deps.now || Date.now)()
@@ -724,6 +724,8 @@ async function clearOwnLoopDraft(telegramId: number, since: number): Promise<voi
 export const FRONT_DOOR_LIVE_TOOLS: readonly string[] = ['web_search', 'events_list', 'calendar_read']
 export const FRONT_DOOR_LIVE_MS = 25_000
 export const FRONT_DOOR_REMINDERS = 5
+export const FRONT_DOOR_MINE = 'my_things_search'
+const FRONT_DOOR_READS: readonly string[] = [...FRONT_DOOR_LIVE_TOOLS, FRONT_DOOR_MINE]
 // 9 Dec live: a calendar answer came as one paragraph ("Tomorrow: 1. … 2. … 3. …"). On WhatsApp a numbered list that was
 // written on one line is put one item per line. Only when the text has no line break and counts 1, 2 in order.
 export function frontDoorLines(text: string): string {
@@ -737,7 +739,7 @@ export const FRONT_DOOR_HANDLERS = [
   'Ordering food or groceries, a cart, a delivery address, anything about an order in progress or its payment (PLACE ORDER, PAID).',
   'Booking a restaurant table, a hotel room, event or movie tickets on Swiggy Scenes, a flight search, a cab.',
   'Planning a trip or a day, and anything about a trip, booking or ticket the person already saved.',
-  'Lists, expenses, bills and splits, notes, saved documents and links, "remember that …" and "forget …".',
+  'Lists, expenses, bills and splits, saving a note, document or link, sending a saved file back, "remember that …" and "forget …" (FINDING what they saved or said is yours: use my_things_search).',
   'Mail, calendar changes (create, move, cancel a meeting), contacts, messages to other people, friend reminders.',
   'Changing, moving, stopping or listing reminders (a NEW reminder for the person is yours: use the reminder tool).',
   'Account, plan, billing, settings, connecting apps, and a short answer to a question Gogo just asked (a number, a name, a time, yes or no).',
@@ -783,7 +785,14 @@ export async function frontDoorLiveReply(p: { phone: string; telegramId: number;
         try { const done = await setReminder(a, { date: String(input.date || ''), time: String(input.time || ''), message: String(input.text || '') }); if (!done) return 'NOT SET.'; made.push(done); return 'SET. ' + done }
         catch (e: any) { return 'NOT SET: ' + String(e?.message || 'failed').slice(0, 80) + '. Tell the person it was not set.' }
       } }
-    const tools = [...(deps.tools || firstSliceTools({ userText: text })).filter((t: any) => t.klass === 'read' && FRONT_DOOR_LIVE_TOOLS.includes(t.name)), reminder]
+    // Step 1 of "every capability as a tool" (owner's go, 9 Dec): one read-only search over the person's own saved
+    // things, through the existing universal search (own chat, saved documents, notes, and Gmail/Drive when connected;
+    // each source has its own timeout and a source that is not connected is named). Nothing is written or sent.
+    const findMine = deps.findMine || (async (a: any, term: string) => { const u = await import('./universal-search'); return u.formatUniversalSearch(term, await u.runUniversalSearch(a, term)) })
+    const mine = { name: FRONT_DOOR_MINE, klass: 'read', description: 'Search the person\'s own things for a word or short phrase: their earlier chats with Gogo, saved documents and tickets, notes, and their Gmail and Drive when connected. Use it when they ask what they saved, said, were sent or have about something, and USER CONTEXT does not already answer it. Returns titles, dates, short excerpts and links. To have a saved file itself sent to them, finish with handoff.',
+      input_schema: { type: 'object', properties: { term: { type: 'string', description: 'The name, word or short phrase to look for (2 to 60 characters), not a full sentence' } }, required: ['term'] },
+      run: async (a: any, input: Record<string, unknown>) => { const term = String(input.term || '').replace(/\s+/g, ' ').trim().slice(0, 60); if (term.length < 2) return 'Give a word or short phrase to search for.'; return String(await findMine(a, term)).slice(0, 2500) } }
+    const tools = [...(deps.tools || firstSliceTools({ userText: text })).filter((t: any) => t.klass === 'read' && FRONT_DOOR_LIVE_TOOLS.includes(t.name)), mine, reminder]
     const actor = { userId: String(p.userId || ''), legacyTelegramId: p.telegramId, whatsappId: String(p.whatsappId || p.phone), name: String(p.name || ''), timezone: c.timezone }
     const onModelCall = (e: { model: string; ms: number; ok: boolean; usage: BrainUsage }) => meterBrainCall({ telegramId: p.telegramId, source: 'brain_shadow', ...e })
     let late = false
@@ -797,8 +806,8 @@ export async function frontDoorLiveReply(p: { phone: string; telegramId: number;
     const report = { ...loop.loopShadowReport('pipeline', r), mode: 'front_door_live' }
     const steps: any[] = Array.isArray(r.steps) ? r.steps : []
     // Used only when it actually looked something up or saved a reminder: plain chat stays with the existing reply.
-    const searched = made.length > 0 || steps.some(x => x.klass === 'read' && FRONT_DOOR_LIVE_TOOLS.includes(x.tool) && x.executed && x.ok)
-    const onlyReads = steps.every(x => (x.klass === 'read' && FRONT_DOOR_LIVE_TOOLS.includes(x.tool)) || (x.klass === 'prepare' && x.tool === 'reminder'))
+    const searched = made.length > 0 || steps.some(x => x.klass === 'read' && FRONT_DOOR_READS.includes(x.tool) && x.executed && x.ok)
+    const onlyReads = steps.every(x => (x.klass === 'read' && FRONT_DOOR_READS.includes(x.tool)) || (x.klass === 'prepare' && x.tool === 'reminder'))
     const words = frontDoorLines(redactSecretShapedText(String(r.final?.text || '').replace(/\u0000/g, '')).trim().slice(0, 1500))
     const why = r.governance ? 'governance_' + String(r.governance.reason || 'refused') : r.stop !== 'final' ? 'stop_' + String(r.stop) : !['reply', 'ask'].includes(r.final?.kind) ? 'final_' + String(r.final?.kind)
       : (r.prepared || []).length || !onlyReads ? 'not_read_only' : !searched ? 'no_search' : !words ? 'empty' : ''
