@@ -78,6 +78,9 @@ const callReminder = (a: any, n: number) => Promise.all(Array.from({length: n}, 
 // words, so the message is not passed on and set twice.
 { const w = world({run: async (a: any) => { await callReminder(a, 2); return result({final: {kind: 'handoff', text: 'other'}}) }}); const out = await b.frontDoorLiveReply(yes, w.deps); assert.equal(String(out).split('\n').length, 2); assert.match(String(out), /remind you to Tomorrowland sale 0/) }
 { const w = world({deadlineMs: 1000, run: async (a: any) => { await callReminder(a, 1); return new Promise(() => {}) }}); assert.match(String(await b.frontDoorLiveReply(yes, w.deps)), /remind you to Tomorrowland sale 0/) }
+// A numbered list written on one line is sent one item per line; other text is untouched.
+assert.equal(b.frontDoorLines('Tomorrow, Thu 10 Dec: 1. 11:30 am: Standup 2. 11:30 am: FnB sync 3. 7:30 pm: ONDC. The first two overlap.'), 'Tomorrow, Thu 10 Dec:\n1. 11:30 am: Standup\n2. 11:30 am: FnB sync\n3. 7:30 pm: ONDC. The first two overlap.')
+for (const same of ['Sale opens 6 Feb. 2. is not a list', 'Version 2. 1. something', 'a\n1. x 2. y', 'Costs ₹1. 5 items']) assert.equal(b.frontDoorLines(same), same)
 // Daily limit and a failed cap row: no pass at all.
 { const w = world({countToday: async () => 9999}); assert.equal(await b.frontDoorLiveReply(base, w.deps), null); assert.equal(w.seen.runs.length, 0) }
 { const w = world({start: async () => null}); assert.equal(await b.frontDoorLiveReply(base, w.deps), null); assert.equal(w.seen.runs.length, 0, 'no cap row, no pass') }

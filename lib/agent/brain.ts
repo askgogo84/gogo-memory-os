@@ -724,6 +724,14 @@ async function clearOwnLoopDraft(telegramId: number, since: number): Promise<voi
 export const FRONT_DOOR_LIVE_TOOLS: readonly string[] = ['web_search', 'events_list', 'calendar_read']
 export const FRONT_DOOR_LIVE_MS = 25_000
 export const FRONT_DOOR_REMINDERS = 5
+// 9 Dec live: a calendar answer came as one paragraph ("Tomorrow: 1. … 2. … 3. …"). On WhatsApp a numbered list that was
+// written on one line is put one item per line. Only when the text has no line break and counts 1, 2 in order.
+export function frontDoorLines(text: string): string {
+  const t = String(text || '')
+  if (t.includes('\n') || !/(?:^|[\s:])1\. \S[\s\S]* 2\. \S/.test(t)) return t
+  let next = 1
+  return t.replace(/(^|[ ])(\d{1,2})\. (?=\S)/g, (m: string, lead: string, n: string) => { if (Number(n) !== next) return m; next += 1; return (lead ? '\n' : '') + n + '. ' }).trim()
+}
 export const FRONT_DOOR_HANDLERS_TITLE = 'Jobs the rest of Gogo does (finish with handoff for these; do not answer them yourself)'
 export const FRONT_DOOR_HANDLERS = [
   'Ordering food or groceries, a cart, a delivery address, anything about an order in progress or its payment (PLACE ORDER, PAID).',
@@ -791,7 +799,7 @@ export async function frontDoorLiveReply(p: { phone: string; telegramId: number;
     // Used only when it actually looked something up or saved a reminder: plain chat stays with the existing reply.
     const searched = made.length > 0 || steps.some(x => x.klass === 'read' && FRONT_DOOR_LIVE_TOOLS.includes(x.tool) && x.executed && x.ok)
     const onlyReads = steps.every(x => (x.klass === 'read' && FRONT_DOOR_LIVE_TOOLS.includes(x.tool)) || (x.klass === 'prepare' && x.tool === 'reminder'))
-    const words = redactSecretShapedText(String(r.final?.text || '').replace(/\u0000/g, '')).trim().slice(0, 1500)
+    const words = frontDoorLines(redactSecretShapedText(String(r.final?.text || '').replace(/\u0000/g, '')).trim().slice(0, 1500))
     const why = r.governance ? 'governance_' + String(r.governance.reason || 'refused') : r.stop !== 'final' ? 'stop_' + String(r.stop) : !['reply', 'ask'].includes(r.final?.kind) ? 'final_' + String(r.final?.kind)
       : (r.prepared || []).length || !onlyReads ? 'not_read_only' : !searched ? 'no_search' : !words ? 'empty' : ''
     await finish({ message: why ? `front door live not used: ${why}` : `front door live replied after ${steps.length} tool calls`, metadata_json: { ...startRow.metadata_json, ...report, status: why ? 'not_used' : 'replied', reason: why || undefined, reminders: made.length } })
