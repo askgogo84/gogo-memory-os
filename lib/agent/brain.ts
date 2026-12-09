@@ -634,7 +634,7 @@ export function frontDoorPair(turns: BrainTurn[], messageAt: number): { history:
 }
 /** A short message with a code-shaped number next to a code, PIN or password word may carry a secret: not compared. */
 export const FRONT_DOOR_CODE_WORDS = /\b(?:code|otp|pin|cvv|cvc|pass(?:word|code)?|login|passwd)\b/i
-type FrontDoorDeps = { pendingApprovals?: (telegramId: number) => Promise<number>; setReminder?: (actor: any, r: { date: string; time: string; message: string }) => Promise<string>; findMine?: (actor: any, term: string) => Promise<string>; run?: (a: any) => Promise<any>; countToday?: (telegramId: number) => Promise<number>; start?: (row: Record<string, unknown>) => Promise<string | null>; finish?: (id: string, row: Record<string, unknown>) => Promise<void>; loadContext?: typeof loadBrainContext; defer?: (job: () => Promise<void>) => Promise<void>; env?: Record<string, string | undefined>; tools?: any[]; now?: () => number; settle?: () => Promise<void>; secret?: (text: string) => Promise<boolean> }
+type FrontDoorDeps = { pendingApprovals?: (telegramId: number) => Promise<number>; setReminder?: (actor: any, r: { date: string; time: string; message: string }) => Promise<string>; findMine?: (actor: any, term: string) => Promise<string>; findPlaces?: (query: string) => Promise<any[]>; run?: (a: any) => Promise<any>; countToday?: (telegramId: number) => Promise<number>; start?: (row: Record<string, unknown>) => Promise<string | null>; finish?: (id: string, row: Record<string, unknown>) => Promise<void>; loadContext?: typeof loadBrainContext; defer?: (job: () => Promise<void>) => Promise<void>; env?: Record<string, string | undefined>; tools?: any[]; now?: () => number; settle?: () => Promise<void>; secret?: (text: string) => Promise<boolean> }
 export async function scheduleFrontDoorShadow(p: { phone: string; telegramId: number; text: string; name?: string | null; timezone?: string | null; userId?: string; whatsappId?: string; forwarded?: boolean }, deps: FrontDoorDeps = {}): Promise<void> {
   const env = deps.env || process.env
   const messageAt = (deps.now || Date.now)()
@@ -725,7 +725,8 @@ export const FRONT_DOOR_LIVE_TOOLS: readonly string[] = ['web_search', 'events_l
 export const FRONT_DOOR_LIVE_MS = 25_000
 export const FRONT_DOOR_REMINDERS = 5
 export const FRONT_DOOR_MINE = 'my_things_search'
-const FRONT_DOOR_READS: readonly string[] = [...FRONT_DOOR_LIVE_TOOLS, FRONT_DOOR_MINE]
+export const FRONT_DOOR_PLACES = 'places_search'
+const FRONT_DOOR_READS: readonly string[] = [...FRONT_DOOR_LIVE_TOOLS, FRONT_DOOR_MINE, FRONT_DOOR_PLACES]
 // 9 Dec live: a calendar answer came as one paragraph ("Tomorrow: 1. … 2. … 3. …"). On WhatsApp a numbered list that was
 // written on one line is put one item per line. Only when the text has no line break and counts 1, 2 in order.
 export function frontDoorLines(text: string): string {
@@ -737,7 +738,7 @@ export function frontDoorLines(text: string): string {
 export const FRONT_DOOR_HANDLERS_TITLE = 'Jobs the rest of Gogo does (finish with handoff for these; do not answer them yourself)'
 export const FRONT_DOOR_HANDLERS = [
   'Ordering food or groceries, a cart, a delivery address, anything about an order in progress or its payment (PLACE ORDER, PAID).',
-  'Booking a restaurant table, a hotel room, event or movie tickets on Swiggy Scenes, a flight search, a cab.',
+  'Booking a restaurant table, a hotel room or hotel rates for dates, event or movie tickets on Swiggy Scenes, a flight search, a cab (FINDING places to eat or visit is yours: use places_search).',
   'Planning a trip or a day, and anything about a trip, booking or ticket the person already saved.',
   'Lists, expenses, bills and splits, saving a note, document or link, sending a saved file back, "remember that …" and "forget …" (FINDING what they saved or said is yours: use my_things_search).',
   'Mail, calendar changes (create, move, cancel a meeting), contacts, messages to other people, friend reminders.',
@@ -792,7 +793,18 @@ export async function frontDoorLiveReply(p: { phone: string; telegramId: number;
     const mine = { name: FRONT_DOOR_MINE, klass: 'read', description: 'Search the person\'s own things for a word or short phrase: their earlier chats with Gogo, saved documents and tickets, notes, and their Gmail and Drive when connected. Use it when they ask what they saved, said, were sent or have about something, and USER CONTEXT does not already answer it. Returns titles, dates, short excerpts and links. To have a saved file itself sent to them, finish with handoff.',
       input_schema: { type: 'object', properties: { term: { type: 'string', description: 'The name, word or short phrase to look for (2 to 60 characters), not a full sentence' } }, required: ['term'] },
       run: async (a: any, input: Record<string, unknown>) => { const term = String(input.term || '').replace(/\s+/g, ' ').trim().slice(0, 60); if (term.length < 2) return 'Give a word or short phrase to search for.'; return String(await findMine(a, term)).slice(0, 2500) } }
-    const tools = [...(deps.tools || firstSliceTools({ userText: text })).filter((t: any) => t.klass === 'read' && FRONT_DOOR_LIVE_TOOLS.includes(t.name)), mine, reminder]
+    // Places (restaurants, cafes, shops, hotels as listings): the existing verified place search. Listings only: no
+    // table, room rate or availability. Hotel rates for dates and every booking stay with their handlers, because
+    // those replies carry numbered options that BOOK <n> reads back exactly.
+    const findPlaces = deps.findPlaces || (async (q: string) => (await import('./places-search')).searchPlaces(q))
+    const places = { name: FRONT_DOOR_PLACES, klass: 'read', description: 'Find real places (restaurants, cafes, bars, shops, clinics, hotels as listings) by kind and area, for example "veg restaurants in Rajajinagar Bengaluru". Returns name, rating, address, phone and website from a live listing search. It does not know table availability, room rates or prices. To book a table or a room, or to get hotel rates for dates, finish with handoff.',
+      input_schema: { type: 'object', properties: { query: { type: 'string', description: 'Kind of place and the area or city, 3 to 80 characters' } }, required: ['query'] },
+      run: async (_a: any, input: Record<string, unknown>) => {
+        const q = String(input.query || '').replace(/\s+/g, ' ').trim().slice(0, 80); if (q.length < 3) return 'Give the kind of place and the area.'
+        const found = (await findPlaces(q)).slice(0, 6); if (!found.length) return 'No listings could be verified for that search. Do not name places from memory.'
+        return found.map((x: any, i: number) => `${i + 1}. ${clean(x.title, 80)}${x.category ? ' · ' + clean(x.category, 40) : ''}${typeof x.rating === 'number' ? ` · ${x.rating}★${x.ratingCount ? ` (${x.ratingCount})` : ''}` : ''}\n   ${clean(x.address, 140)}${x.phone ? '\n   ' + clean(x.phone, 24) : ''}${x.website ? '\n   ' + clean(x.website, 120) : ''}`).join('\n').slice(0, 2500)
+      } }
+    const tools = [...(deps.tools || firstSliceTools({ userText: text })).filter((t: any) => t.klass === 'read' && FRONT_DOOR_LIVE_TOOLS.includes(t.name)), mine, places, reminder]
     const actor = { userId: String(p.userId || ''), legacyTelegramId: p.telegramId, whatsappId: String(p.whatsappId || p.phone), name: String(p.name || ''), timezone: c.timezone }
     const onModelCall = (e: { model: string; ms: number; ok: boolean; usage: BrainUsage }) => meterBrainCall({ telegramId: p.telegramId, source: 'brain_shadow', ...e })
     let late = false
