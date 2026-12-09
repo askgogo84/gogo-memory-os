@@ -634,7 +634,7 @@ export function frontDoorPair(turns: BrainTurn[], messageAt: number): { history:
 }
 /** A short message with a code-shaped number next to a code, PIN or password word may carry a secret: not compared. */
 export const FRONT_DOOR_CODE_WORDS = /\b(?:code|otp|pin|cvv|cvc|pass(?:word|code)?|login|passwd)\b/i
-type FrontDoorDeps = { run?: (a: any) => Promise<any>; countToday?: (telegramId: number) => Promise<number>; start?: (row: Record<string, unknown>) => Promise<string | null>; finish?: (id: string, row: Record<string, unknown>) => Promise<void>; loadContext?: typeof loadBrainContext; defer?: (job: () => Promise<void>) => Promise<void>; env?: Record<string, string | undefined>; tools?: any[]; now?: () => number; settle?: () => Promise<void>; secret?: (text: string) => Promise<boolean> }
+type FrontDoorDeps = { pendingApprovals?: (telegramId: number) => Promise<number>; setReminder?: (actor: any, r: { date: string; time: string; message: string }) => Promise<string>; run?: (a: any) => Promise<any>; countToday?: (telegramId: number) => Promise<number>; start?: (row: Record<string, unknown>) => Promise<string | null>; finish?: (id: string, row: Record<string, unknown>) => Promise<void>; loadContext?: typeof loadBrainContext; defer?: (job: () => Promise<void>) => Promise<void>; env?: Record<string, string | undefined>; tools?: any[]; now?: () => number; settle?: () => Promise<void>; secret?: (text: string) => Promise<boolean> }
 export async function scheduleFrontDoorShadow(p: { phone: string; telegramId: number; text: string; name?: string | null; timezone?: string | null; userId?: string; whatsappId?: string; forwarded?: boolean }, deps: FrontDoorDeps = {}): Promise<void> {
   const env = deps.env || process.env
   const messageAt = (deps.now || Date.now)()
@@ -723,6 +723,17 @@ async function clearOwnLoopDraft(telegramId: number, since: number): Promise<voi
 // brainLoopLiveFor path already uses, with read-only tools.
 export const FRONT_DOOR_LIVE_TOOLS: readonly string[] = ['web_search', 'events_list', 'calendar_read']
 export const FRONT_DOOR_LIVE_MS = 25_000
+export const FRONT_DOOR_REMINDERS = 5
+export const FRONT_DOOR_HANDLERS_TITLE = 'Jobs the rest of Gogo does (finish with handoff for these; do not answer them yourself)'
+export const FRONT_DOOR_HANDLERS = [
+  'Ordering food or groceries, a cart, a delivery address, anything about an order in progress or its payment (PLACE ORDER, PAID).',
+  'Booking a restaurant table, a hotel room, event or movie tickets on Swiggy Scenes, a flight search, a cab.',
+  'Planning a trip or a day, and anything about a trip, booking or ticket the person already saved.',
+  'Lists, expenses, bills and splits, notes, saved documents and links, "remember that …" and "forget …".',
+  'Mail, calendar changes (create, move, cancel a meeting), contacts, messages to other people, friend reminders.',
+  'Changing, moving, stopping or listing reminders (a NEW reminder for the person is yours: use the reminder tool).',
+  'Account, plan, billing, settings, connecting apps, and a short answer to a question Gogo just asked (a number, a name, a time, yes or no).',
+]
 export function frontDoorLiveFor(phone: string, env: Record<string, string | undefined> = process.env): boolean {
   const me = digits(phone)
   return !!me && String(env.GOGO_BRAIN_FRONT_DOOR_LIVE || '').split(',').map(digits).filter(Boolean).includes(me)
@@ -736,6 +747,9 @@ export async function frontDoorLiveReply(p: { phone: string; telegramId: number;
     const text = String(p.text || '')
     if (!text.trim() || FRONT_DOOR_FIXED.test(text) || FRONT_DOOR_SECRETISH.test(text)) return null
     if (FRONT_DOOR_CODE_WORDS.test(text) && (/\d{3,8}/.test(text) || text.length <= 80)) return null
+    // Exact commands, links and the asks listed in isExactCommand have their own handlers, and so does a waiting approval.
+    if (isExactCommand(text)) return null
+    if ((deps.pendingApprovals ? await deps.pendingApprovals(p.telegramId) : await pendingApprovalCount(p.telegramId)) > 0) return say('approval_waiting')
     if (await (deps.secret || (async (t: string) => import('@/lib/bot/process-message').then(m => !!m.secretDeclaration(t), () => true)))(text)) return null
     const dayStart = new Date(); dayStart.setUTCHours(0, 0, 0, 0)
     const today = deps.countToday ? await deps.countToday(p.telegramId) : await supabaseAdmin.from('agent_activity').select('id', { count: 'exact', head: true }).eq('telegram_id', String(p.telegramId)).eq('event_type', 'brain_front_door_live').gte('created_at', dayStart.toISOString()).then((r: any) => (r.error ? Number.POSITIVE_INFINITY : Number(r.count || 0)), () => Number.POSITIVE_INFINITY)
@@ -745,26 +759,43 @@ export async function frontDoorLiveReply(p: { phone: string; telegramId: number;
     const id = deps.start ? await deps.start(startRow) : await supabaseAdmin.from('agent_activity').insert(startRow).select('id').maybeSingle().then((r: any) => (r?.error || !r?.data?.id ? null : String(r.data.id)), () => null)
     if (!id) return say('no_start_row')
     const finish = (row: Record<string, unknown>) => Promise.resolve(deps.finish ? deps.finish(id, row) : supabaseAdmin.from('agent_activity').update(row).eq('id', id).eq('telegram_id', String(p.telegramId)).then(() => undefined)).catch(() => undefined)
-    const c = await (deps.loadContext || loadBrainContext)({ ...p, decisionTrace: false } as any)
+    const c0 = await (deps.loadContext || loadBrainContext)({ ...p, decisionTrace: false } as any)
+    const c = { ...c0, sections: { ...c0.sections, [FRONT_DOOR_HANDLERS_TITLE]: FRONT_DOOR_HANDLERS } }
     const loop = await import('./brain-loop'), { firstSliceTools } = await import('./brain-loop-tools')
     // Explicit allowlist, and read class only: a tool that is renamed or reclassified drops out instead of slipping in.
-    const tools = (deps.tools || firstSliceTools({ userText: text })).filter((t: any) => t.klass === 'read' && FRONT_DOOR_LIVE_TOOLS.includes(t.name))
+    const made: string[] = []; let asked = 0
+    const setReminder = deps.setReminder || (async (a: any, r: { date: string; time: string; message: string }) => (await import('./mission-tools')).executeExactMissionReminder({ actor: a, ...r }).then(x => String(x.text || '')))
+    // The one thing it may create: the person's own reminder, through the existing verified reminder writer (it checks
+    // the time is ahead, de-duplicates and reads the row back). Up to FRONT_DOOR_REMINDERS per message.
+    const reminder = { name: 'reminder', klass: 'prepare', description: `Set a reminder for the person themselves, only when their latest message asks for it or says yes to one Gogo offered. One call per reminder, at most ${FRONT_DOOR_REMINDERS}. date and time are in the person's own time zone (the zone of "Current time"); convert from any other zone first. Returns the saved reminder.`,
+      input_schema: { type: 'object', properties: { text: { type: 'string', description: 'What to remind them of, in a few words' }, date: { type: 'string', description: 'YYYY-MM-DD' }, time: { type: 'string', description: 'HH:MM, 24-hour' } }, required: ['text', 'date', 'time'] },
+      run: async (a: any, input: Record<string, unknown>) => {
+        if (asked >= FRONT_DOOR_REMINDERS) return 'Refused: reminder limit for one message reached.'
+        asked += 1 // counted before the write, so calls made side by side cannot pass the limit together
+        try { const done = await setReminder(a, { date: String(input.date || ''), time: String(input.time || ''), message: String(input.text || '') }); if (!done) return 'NOT SET.'; made.push(done); return 'SET. ' + done }
+        catch (e: any) { return 'NOT SET: ' + String(e?.message || 'failed').slice(0, 80) + '. Tell the person it was not set.' }
+      } }
+    const tools = [...(deps.tools || firstSliceTools({ userText: text })).filter((t: any) => t.klass === 'read' && FRONT_DOOR_LIVE_TOOLS.includes(t.name)), reminder]
     const actor = { userId: String(p.userId || ''), legacyTelegramId: p.telegramId, whatsappId: String(p.whatsappId || p.phone), name: String(p.name || ''), timezone: c.timezone }
     const onModelCall = (e: { model: string; ms: number; ok: boolean; usage: BrainUsage }) => meterBrainCall({ telegramId: p.telegramId, source: 'brain_shadow', ...e })
     let late = false
     const deadline = Math.max(1000, Math.min(FRONT_DOOR_LIVE_MS, deps.deadlineMs || FRONT_DOOR_LIVE_MS))
     const run = Promise.resolve((deps.run || loop.runBrainLoop)({ actor, text, ctx: c, tools, onModelCall, mode: 'live' })).catch(() => null)
     const r: any = await Promise.race([run, new Promise<null>(res => setTimeout(() => { late = true; res(null) }, deadline))])
-    if (!r) { await finish({ message: late ? 'front door live timed out' : 'front door live failed', metadata_json: { ...startRow.metadata_json, status: late ? 'timeout' : 'error' } }); return say(late ? 'timeout' : 'error') }
+    // A reminder that was saved before a timeout or a rejected reply is confirmed in the writer's own words, so the
+    // message is not handed on and set a second time.
+    const saved = () => (made.length ? made.join('\n') : null)
+    if (!r) { await finish({ message: late ? 'front door live timed out' : 'front door live failed', metadata_json: { ...startRow.metadata_json, status: late ? 'timeout' : 'error', reminders: made.length } }); say(late ? 'timeout' : 'error', { reminders: made.length }); return saved() }
     const report = { ...loop.loopShadowReport('pipeline', r), mode: 'front_door_live' }
     const steps: any[] = Array.isArray(r.steps) ? r.steps : []
-    const searched = steps.some(x => x.tool === 'web_search' && x.klass === 'read' && x.executed && x.ok)
-    const onlyReads = steps.every(x => x.klass === 'read' && FRONT_DOOR_LIVE_TOOLS.includes(x.tool))
+    // Used only when it actually looked something up or saved a reminder: plain chat stays with the existing reply.
+    const searched = made.length > 0 || steps.some(x => x.klass === 'read' && FRONT_DOOR_LIVE_TOOLS.includes(x.tool) && x.executed && x.ok)
+    const onlyReads = steps.every(x => (x.klass === 'read' && FRONT_DOOR_LIVE_TOOLS.includes(x.tool)) || (x.klass === 'prepare' && x.tool === 'reminder'))
     const words = redactSecretShapedText(String(r.final?.text || '').replace(/\u0000/g, '')).trim().slice(0, 1500)
     const why = r.governance ? 'governance_' + String(r.governance.reason || 'refused') : r.stop !== 'final' ? 'stop_' + String(r.stop) : !['reply', 'ask'].includes(r.final?.kind) ? 'final_' + String(r.final?.kind)
       : (r.prepared || []).length || !onlyReads ? 'not_read_only' : !searched ? 'no_search' : !words ? 'empty' : ''
-    await finish({ message: why ? `front door live not used: ${why}` : `front door live replied after ${steps.length} tool calls`, metadata_json: { ...startRow.metadata_json, ...report, status: why ? 'not_used' : 'replied', reason: why || undefined } })
-    if (why) return say('not_used', { reason: why, ...report })
+    await finish({ message: why ? `front door live not used: ${why}` : `front door live replied after ${steps.length} tool calls`, metadata_json: { ...startRow.metadata_json, ...report, status: why ? 'not_used' : 'replied', reason: why || undefined, reminders: made.length } })
+    if (why) { say('not_used', { reason: why, reminders: made.length, ...report }); return saved() }
     console.log('BRAIN_FRONT_DOOR_LIVE:', JSON.stringify({ outcome: 'replied', ...report }))
     return words
   } catch { return say('error') }

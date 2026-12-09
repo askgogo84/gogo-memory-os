@@ -1490,6 +1490,20 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
     const explicitMemoryForget = !forwardedMessage && /^forget\s+that\s+\S/i.test(text.trim())
     const explicitGmailSearch = !forwardedMessage && /^(?:please\s+)?(?:search\s+(?:my\s+)?(?:connected\s+)?(?:gmail|inbox)\s+for|find\s+(?:my\s+)?e-?mails?\s+(?:from|about))\b/i.test(text.trim())
     const explicitFlightResearch = !forwardedMessage && /^(?:please\s+)?find\s+(?:(?:me|non[- ]?stop|direct|one[- ]way)\s+)*flights?\s+from\b/i.test(text.trim()) && /[.!?]\s+do not book[.!]?$/i.test(text.trim())
+    // Front door, live (owner's decision, 9 Dec): for an owner listed in GOGO_BRAIN_FRONT_DOOR_LIVE (off unless set) the
+    // model sees a typed message first. It may look things up (web, the person's events and calendar) and set the
+    // person's own reminders; every other job it hands back, and then the handlers below run exactly as before. It sits where the
+    // existing brain call sits: after saved-trip memory, phone replies and event asks, before every general handler. Orders,
+    // payments, bookings and approvals are never done here. One reply: if it answers, nothing below runs.
+    if (!preserveFriendFlow && !callCommand && !explicitMemoryForget && !explicitGmailSearch && !explicitFlightResearch && process.env.GOGO_BRAIN_FRONT_DOOR_LIVE && numMedia <= 0 && !incoming.wasVoice && text) {
+      const looked = await import('@/lib/agent/brain').then(m => m.frontDoorLiveReply({ phone: from, telegramId: resolvedUser.telegramId, text, name: resolvedUser.name || profileName, timezone: (resolvedUser as any).timezone || null, userId: String(resolvedUser.id), whatsappId: String(resolvedUser.whatsappId || from), forwarded: forwardedMessage }), () => null)
+      if (looked) {
+        await saveConversation(resolvedUser.telegramId, 'user', text)
+        await saveConversation(resolvedUser.telegramId, 'assistant', looked)
+        await sendWhatsAppMessage(from, looked)
+        return new NextResponse(emptyTwiml(), { status: 200, headers: { 'Content-Type': 'text/xml' } })
+      }
+    }
     if (!preserveFriendFlow && !callCommand && !explicitMemoryForget && !explicitGmailSearch && !explicitFlightResearch && (globalThis as any).process?.env?.GOGO_BRAIN !== 'off' && ((globalThis as any).process?.env?.GOGO_BRAIN_USERS || (globalThis as any).process?.env?.VERCEL_ENV === 'production')) {
       const brain = await import('@/lib/agent/brain').then(m => m.runBrain({ phone: from, telegramId: resolvedUser.telegramId, text, name: resolvedUser.name || profileName, timezone: (resolvedUser as any).timezone || null, userId: String(resolvedUser.id), whatsappId: String(resolvedUser.whatsappId || from), surface: 'whatsapp', forwarded: forwardedMessage,directLiteral:!forwardedMessage&&!incoming.wasVoice&&text===originalText })).catch((err: any) => { console.error('BRAIN_FAILED:', String(err?.message || err).slice(0, 160)); return null })
       if (brain?.reply) {
@@ -2307,16 +2321,6 @@ _"${originalText}"_
     }
     const jevClarify=jevClarificationReply(brainObservation?.jev,text)
     if(jevClarify && !preserveFriendFlow){
-      // 9 Dec live: "Book Tomorrowland tickets when it opens up 6" names its object, yet was read as unclear and got the
-      // question below. For an owner on the look-up list (off unless set), a web look-up gets the first try: it reads only
-      // and acts on nothing. If it has no searched answer, the question is sent exactly as before.
-      const looked=process.env.GOGO_BRAIN_FRONT_DOOR_LIVE?await import('@/lib/agent/brain').then(m=>m.frontDoorLiveReply({phone:from,telegramId:resolvedUser.telegramId,text,name:resolvedUser.name||profileName,timezone:(resolvedUser as any).timezone||null,userId:String(resolvedUser.id),whatsappId:String(resolvedUser.whatsappId||from),forwarded:forwardedMessage}),()=>null):null
-      if(looked){
-        await saveConversation(resolvedUser.telegramId,'user',text)
-        await saveConversation(resolvedUser.telegramId,'assistant',looked)
-        await sendWhatsAppMessage(from,looked)
-        return new NextResponse(emptyTwiml(),{status:200,headers:{'Content-Type':'text/xml'}})
-      }
       await recordShadowRouterOutcome({
         telegramId:resolvedUser.telegramId,
         surface:'whatsapp',

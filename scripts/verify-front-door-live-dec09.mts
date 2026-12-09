@@ -13,8 +13,8 @@ const base = {phone: PHONE, telegramId: 7, text: 'Book Tomorrowland tickets when
 const step = (tool: string, klass = 'read', ok = true) => ({tool, klass, executed: true, ok, ms: 5})
 const result = (over: any = {}) => ({final: {kind: 'ask', text: 'Tomorrowland Belgium 2027: pre-sale 6 Feb. Which weekend?'}, prepared: [], steps: [step('web_search')], turns: 2, ms: 900, usd: 0.02, usage: {input: 1, output: 1}, stop: 'final', model: 'm', ...over})
 function world(over: any = {}) {
-  const seen: any = {runs: [] as any[], rows: [] as any[], finished: [] as any[]}
-  const deps: any = {env: ENV, secret: async () => false, countToday: async () => 0, start: async (row: any) => { seen.rows.push(row); return 'row-1' }, finish: async (_id: string, row: any) => { seen.finished.push(row) },
+  const seen: any = {runs: [] as any[], rows: [] as any[], finished: [] as any[], reminders: [] as any[]}
+  const deps: any = {env: ENV, secret: async () => false, pendingApprovals: async () => 0, setReminder: async (_a: any, r: any) => { seen.reminders.push(r); return `⏰ I'll remind you to ${r.message} on ${r.date} at ${r.time}.` }, countToday: async () => 0, start: async (row: any) => { seen.rows.push(row); return 'row-1' }, finish: async (_id: string, row: any) => { seen.finished.push(row) },
     loadContext: async () => ({timezone: 'Asia/Kolkata', turns: [], sections: {}}), run: async (a: any) => { seen.runs.push(a); return result() }, ...over}
   return {seen, deps}
 }
@@ -22,7 +22,7 @@ function world(over: any = {}) {
 // Off unless the owner is listed; never for another number, a forwarded message, fixed words, codes or secrets.
 assert.equal(b.frontDoorLiveFor(PHONE, {}), false); assert.equal(b.frontDoorLiveFor(PHONE, ENV), true); assert.equal(b.frontDoorLiveFor('whatsapp:+919000000002', ENV), false)
 for (const [p, d] of [[base, {env: {}}], [{...base, phone: 'whatsapp:+919000000002'}, {}], [{...base, forwarded: true}, {}], [{...base, text: 'approve'}, {}], [{...base, text: 'my otp is 482913'}, {}],
-  [{...base, text: '4111 1111 1111 1111'}, {}], [{...base, telegramId: 0}, {}], [{...base, text: '   '}, {}]] as any[]) {
+  [{...base, text: '4111 1111 1111 1111'}, {}], [{...base, text: 'https://example.com/a'}, {}], [{...base, text: 'plan my day'}, {}], [{...base, telegramId: 0}, {}], [{...base, text: '   '}, {}]] as any[]) {
   const w = world(d); assert.equal(await b.frontDoorLiveReply(p, w.deps), null); assert.equal(w.seen.runs.length, 0, 'the loop is not run: ' + JSON.stringify(p.text)); assert.equal(w.seen.rows.length, 0)
 }
 { const w = world({secret: async () => true}); assert.equal(await b.frontDoorLiveReply(base, w.deps), null); assert.equal(w.seen.runs.length, 0) }
@@ -33,8 +33,11 @@ for (const [p, d] of [[base, {env: {}}], [{...base, phone: 'whatsapp:+9190000000
   assert.equal(await b.frontDoorLiveReply(base, w.deps), 'Tomorrowland Belgium 2027: pre-sale 6 Feb. Which weekend?')
   const call = w.seen.runs[0]
   assert.equal(call.mode, 'live'); assert.equal(call.requireGovernance, undefined, 'governance is decided by the loop from Hachi owner selection, not forced here')
-  assert.deepEqual(call.tools.map((t: any) => t.name).sort(), ['calendar_read', 'events_list', 'web_search'])
-  assert.ok(call.tools.every((t: any) => t.klass === 'read'), 'no prepare or act tool is offered')
+  assert.deepEqual(call.tools.map((t: any) => t.name).sort(), ['calendar_read', 'events_list', 'reminder', 'web_search'])
+  assert.ok(call.tools.every((t: any) => t.klass === 'read' || t.name === 'reminder'), 'the only non-read tool is the reminder; no act tool, no draft tool')
+  assert.ok(!call.tools.some((t: any) => t.klass === 'act'))
+  assert.deepEqual((await import('../lib/agent/brain-loop')).validateTools(call.tools), [], 'the loop accepts this tool list')
+  assert.ok(call.ctx.sections[b.FRONT_DOOR_HANDLERS_TITLE].some((x: string) => /PLACE ORDER, PAID/.test(x)), 'the model is told which jobs to hand back')
   assert.equal(call.alreadyReplied, undefined)
   assert.equal(w.seen.rows[0].event_type, 'brain_front_door_live'); assert.equal(JSON.stringify(w.seen.rows[0]).includes('Tomorrowland'), false, 'the message text is not stored in the cap row')
   assert.equal(w.seen.finished[0].metadata_json.status, 'replied')
@@ -45,18 +48,36 @@ for (const [p, d] of [[base, {env: {}}], [{...base, phone: 'whatsapp:+9190000000
   assert.ok(all.some((t: any) => t.klass === 'act') && all.some((t: any) => t.klass === 'prepare'))
   assert.deepEqual(kept.map((t: any) => t.name).sort(), ['calendar_read', 'events_list', 'web_search'])
   const w = world({tools: [...all, {name: 'web_search', klass: 'act', description: '', input_schema: {}}]})
-  await b.frontDoorLiveReply(base, w.deps); assert.ok(w.seen.runs[0].tools.every((t: any) => t.klass === 'read'), 'a reclassified tool drops out')
+  await b.frontDoorLiveReply(base, w.deps); assert.equal(w.seen.runs[0].tools.filter((t: any) => t.name === 'web_search').length, 1); assert.ok(w.seen.runs[0].tools.every((t: any) => t.klass !== 'act'), 'a reclassified tool drops out')
 }
 // Not used, and the existing reply stands: governance refused or revoked, hand-off, nothing, no search, a failed
 // search, anything prepared, a non-read step, loop error, empty text.
 for (const [name, r] of [['revoked', result({stop: 'error', final: {kind: 'none', text: ''}, governance: {reason: 'governance_revoked'}})], ['policy', result({governance: {reason: 'policy_unavailable'}})],
-  ['handoff', result({final: {kind: 'handoff', text: 'reminder'}})], ['nothing', result({final: {kind: 'nothing', text: ''}})], ['no search', result({steps: [step('calendar_read')]})],
+  ['handoff', result({final: {kind: 'handoff', text: 'reminder'}})], ['nothing', result({final: {kind: 'nothing', text: ''}})], ['no tool used', result({steps: []})], ['draft step', result({steps: [step('web_search'), step('event_draft', 'prepare')]})],
   ['failed search', result({steps: [step('web_search', 'read', false)]})], ['prepared', result({prepared: [{kind: 'email_draft', to: 'a@b.c', subject: 's', body: 'b'}]})],
   ['act step', result({steps: [step('web_search'), step('request_booking', 'act')]})], ['unknown tool', result({steps: [step('web_search'), step('venue_contact')]})],
   ['max steps', result({stop: 'max_steps'})], ['empty', result({final: {kind: 'reply', text: '   '}})]] as any[]) {
   const w = world({run: async () => r}); assert.equal(await b.frontDoorLiveReply(base, w.deps), null, name); assert.equal(w.seen.finished[0].metadata_json.status, 'not_used', name)
 }
 { const w = world({run: async () => { throw new Error('boom') }}); assert.equal(await b.frontDoorLiveReply(base, w.deps), null); assert.equal(w.seen.finished[0].metadata_json.status, 'error') }
+// A calendar or events read alone is a real look-up and is used.
+{ const w = world({run: async () => result({steps: [step('calendar_read')]})}); assert.ok(await b.frontDoorLiveReply(base, w.deps)) }
+// A waiting approval card: the message is left to the approval handlers.
+{ const w = world({pendingApprovals: async () => 1}); assert.equal(await b.frontDoorLiveReply(base, w.deps), null); assert.equal(w.seen.runs.length, 0) }
+// Reminders: saved through the injected writer, one call each, capped; the model's reply is used when it finishes.
+const yes = {...base, text: 'Yes, set reminders for the registration deadline and both sale days'}
+const callReminder = (a: any, n: number) => Promise.all(Array.from({length: n}, (_x, i) => a.tools.find((t: any) => t.name === 'reminder').run(a.actor, {text: 'Tomorrowland sale ' + i, date: '2027-01-30', time: '21:00'}, {})))
+{
+  const w = world({run: async (a: any) => { const out = await callReminder(a, 3); assert.ok(out.every((o: string) => o.startsWith('SET. '))); return result({final: {kind: 'reply', text: 'Three reminders set.'}, steps: [step('reminder', 'prepare'), step('reminder', 'prepare'), step('reminder', 'prepare')]}) }})
+  assert.equal(await b.frontDoorLiveReply(yes, w.deps), 'Three reminders set.'); assert.equal(w.seen.reminders.length, 3); assert.equal(w.seen.reminders[0].time, '21:00')
+}
+{ const w = world({run: async (a: any) => { const out = await callReminder(a, 7); assert.equal(out.filter((o: string) => o.startsWith('SET. ')).length, b.FRONT_DOOR_REMINDERS); return result({steps: [step('reminder', 'prepare')]}) }}); await b.frontDoorLiveReply(yes, w.deps); assert.equal(w.seen.reminders.length, b.FRONT_DOOR_REMINDERS) }
+// A writer failure is reported to the model as not set, and nothing is claimed.
+{ const w = world({setReminder: async () => { throw new Error('mission_reminder_time_in_past') }, run: async (a: any) => { const out = await callReminder(a, 1); assert.match(out[0], /^NOT SET: mission_reminder_time_in_past/); return result({final: {kind: 'handoff', text: 'other'}}) }}); assert.equal(await b.frontDoorLiveReply(yes, w.deps), null) }
+// Saved, then the pass hands off, errors or runs out of time: the saved reminders are confirmed in the writer's own
+// words, so the message is not passed on and set twice.
+{ const w = world({run: async (a: any) => { await callReminder(a, 2); return result({final: {kind: 'handoff', text: 'other'}}) }}); const out = await b.frontDoorLiveReply(yes, w.deps); assert.equal(String(out).split('\n').length, 2); assert.match(String(out), /remind you to Tomorrowland sale 0/) }
+{ const w = world({deadlineMs: 1000, run: async (a: any) => { await callReminder(a, 1); return new Promise(() => {}) }}); assert.match(String(await b.frontDoorLiveReply(yes, w.deps)), /remind you to Tomorrowland sale 0/) }
 // Daily limit and a failed cap row: no pass at all.
 { const w = world({countToday: async () => 9999}); assert.equal(await b.frontDoorLiveReply(base, w.deps), null); assert.equal(w.seen.runs.length, 0) }
 { const w = world({start: async () => null}); assert.equal(await b.frontDoorLiveReply(base, w.deps), null); assert.equal(w.seen.runs.length, 0, 'no cap row, no pass') }
@@ -77,19 +98,15 @@ for (const [name, r] of [['revoked', result({stop: 'error', final: {kind: 'none'
   const w = world({run: async () => r}); assert.equal(await b.frontDoorLiveReply(base, w.deps), null)
   if (saved !== undefined) process.env.GOGO_HACHI_ENFORCEMENT = saved
 }
-// Wiring: general chat on WhatsApp only, after the handlers, off without the setting; no new send path.
+// Wiring: once, at the front of the WhatsApp webhook (typed text only, off without the setting), before the handlers;
+// not in the general-chat path and not inside the ambiguity guard any more, so one message is never run twice.
 const pim = readFileSync(new URL('../lib/bot/process-message.ts', import.meta.url), 'utf8')
-const at = pim.indexOf('m.frontDoorLiveReply(')
-assert.ok(at > pim.indexOf("if (intent.type === 'general_chat' || intent.type === 'save_memory') {") && at < pim.indexOf('// FREEFORM LLM CONTEXT ASSEMBLY'))
-assert.match(pim.slice(at - 400, at), /intent\.type === 'general_chat' && params\.channel === 'whatsapp' && !params\.internalStep && process\.env\.GOGO_BRAIN_FRONT_DOOR_LIVE/)
-assert.equal(pim.split('frontDoorLiveReply(').length - 1, 1)
-// 9 Dec live: the ambiguity question fired before general chat. The look-up gets the first try there too, inside the
-// guard only, behind the same setting; with no searched answer the question is still sent.
+assert.equal(pim.includes('frontDoorLiveReply'), false)
 const wa = readFileSync(new URL('../app/api/webhooks/whatsapp/route.ts', import.meta.url), 'utf8')
-const g = wa.indexOf('if(jevClarify && !preserveFriendFlow){'), w = wa.indexOf('m.frontDoorLiveReply(', g), q = wa.indexOf("actualHandler:'jev-clarification-guard'", g)
-assert.ok(g > 0 && w > g && q > w && w - g < 900, 'look-up is tried inside the guard, before the question')
-assert.match(wa.slice(g, w), /process\.env\.GOGO_BRAIN_FRONT_DOOR_LIVE\?/)
+const at = wa.indexOf('m.frontDoorLiveReply('), brainAt = wa.indexOf('m.runBrain({ phone: from')
 assert.equal(wa.split('frontDoorLiveReply(').length - 1, 1)
+assert.ok(at > wa.indexOf('lib/memory/front-door') && at < brainAt && brainAt - at < 2500 && at < wa.indexOf('const jevClarify=jevClarificationReply') && at < wa.indexOf('const reminderAgent = await tryRunWhatsAppAgent'), 'after saved-trip memory, right before the existing brain call and every general handler')
+assert.match(wa.slice(at - 400, at), /!preserveFriendFlow && !callCommand && !explicitMemoryForget && !explicitGmailSearch && !explicitFlightResearch && process\.env\.GOGO_BRAIN_FRONT_DOOR_LIVE && numMedia <= 0 && !incoming\.wasVoice && text\)/)
 const src = readFileSync(new URL('../lib/agent/brain.ts', import.meta.url), 'utf8'), fn = src.slice(src.indexOf('export async function frontDoorLiveReply'), src.indexOf('export async function runBrain('))
 assert.doesNotMatch(fn, /sendWhatsApp|saveConversation|agent_approvals|\.after\(/, 'the pass itself sends, saves and stages nothing')
 assert.doesNotMatch(fn, /requireGovernance/)
