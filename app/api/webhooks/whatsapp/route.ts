@@ -2307,6 +2307,16 @@ _"${originalText}"_
     }
     const jevClarify=jevClarificationReply(brainObservation?.jev,text)
     if(jevClarify && !preserveFriendFlow){
+      // 9 Dec live: "Book Tomorrowland tickets when it opens up 6" names its object, yet was read as unclear and got the
+      // question below. For an owner on the look-up list (off unless set), a web look-up gets the first try: it reads only
+      // and acts on nothing. If it has no searched answer, the question is sent exactly as before.
+      const looked=process.env.GOGO_BRAIN_FRONT_DOOR_LIVE?await import('@/lib/agent/brain').then(m=>m.frontDoorLiveReply({phone:from,telegramId:resolvedUser.telegramId,text,name:resolvedUser.name||profileName,timezone:(resolvedUser as any).timezone||null,userId:String(resolvedUser.id),whatsappId:String(resolvedUser.whatsappId||from),forwarded:forwardedMessage}),()=>null):null
+      if(looked){
+        await saveConversation(resolvedUser.telegramId,'user',text)
+        await saveConversation(resolvedUser.telegramId,'assistant',looked)
+        await sendWhatsAppMessage(from,looked)
+        return new NextResponse(emptyTwiml(),{status:200,headers:{'Content-Type':'text/xml'}})
+      }
       await recordShadowRouterOutcome({
         telegramId:resolvedUser.telegramId,
         surface:'whatsapp',

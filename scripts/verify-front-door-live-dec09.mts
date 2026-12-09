@@ -83,6 +83,13 @@ const at = pim.indexOf('m.frontDoorLiveReply(')
 assert.ok(at > pim.indexOf("if (intent.type === 'general_chat' || intent.type === 'save_memory') {") && at < pim.indexOf('// FREEFORM LLM CONTEXT ASSEMBLY'))
 assert.match(pim.slice(at - 400, at), /intent\.type === 'general_chat' && params\.channel === 'whatsapp' && !params\.internalStep && process\.env\.GOGO_BRAIN_FRONT_DOOR_LIVE/)
 assert.equal(pim.split('frontDoorLiveReply(').length - 1, 1)
+// 9 Dec live: the ambiguity question fired before general chat. The look-up gets the first try there too, inside the
+// guard only, behind the same setting; with no searched answer the question is still sent.
+const wa = readFileSync(new URL('../app/api/webhooks/whatsapp/route.ts', import.meta.url), 'utf8')
+const g = wa.indexOf('if(jevClarify && !preserveFriendFlow){'), w = wa.indexOf('m.frontDoorLiveReply(', g), q = wa.indexOf("actualHandler:'jev-clarification-guard'", g)
+assert.ok(g > 0 && w > g && q > w && w - g < 900, 'look-up is tried inside the guard, before the question')
+assert.match(wa.slice(g, w), /process\.env\.GOGO_BRAIN_FRONT_DOOR_LIVE\?/)
+assert.equal(wa.split('frontDoorLiveReply(').length - 1, 1)
 const src = readFileSync(new URL('../lib/agent/brain.ts', import.meta.url), 'utf8'), fn = src.slice(src.indexOf('export async function frontDoorLiveReply'), src.indexOf('export async function runBrain('))
 assert.doesNotMatch(fn, /sendWhatsApp|saveConversation|agent_approvals|\.after\(/, 'the pass itself sends, saves and stages nothing')
 assert.doesNotMatch(fn, /requireGovernance/)
