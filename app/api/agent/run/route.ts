@@ -54,6 +54,11 @@ async function handleAgentRun(request:Request){
 
   try {
     const actor = await resolveAgentActor(session)
+    if (/^(?:show\s+)?8mynd intelligence\b/i.test(text)) {
+      const { sameBrainIntelligence } = await import('@/lib/intelligence/store')
+      const intelligence = await sameBrainIntelligence(text, actor.legacyTelegramId)
+      if (intelligence) return NextResponse.json({ text: intelligence, handledBy: 'same-brain', status: 'completed' })
+    }
     if((globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT==='1')await import('@/lib/agent/governed-run-context').then(m=>m.bindGovernedForegroundOwner(actor.legacyTelegramId))
     if (/^(?:show\s+)?8mynd intelligence\b/i.test(text)) {
       const { sameBrainIntelligence } = await import('@/lib/intelligence/store')
