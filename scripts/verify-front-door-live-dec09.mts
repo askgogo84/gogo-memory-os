@@ -8,14 +8,18 @@ process.env.ANTHROPIC_API_KEY ||= 'fixture'
 const b = await import('../lib/agent/brain')
 const {firstSliceTools} = await import('../lib/agent/brain-loop-tools')
 
+// An in-memory stand-in for the agent_inbound_events operation rows: one atomic claim per key, never reclaimed.
+function memOps(seen: any) { return {
+  claim: async (q: any) => { const k = `${q.owner}:${q.sid}:${q.op}`; if (seen.ops.has(k)) { const r = seen.ops.get(k); return {own: false, state: r.state, receipt: r.receipt || ''} } seen.ops.set(k, {state: 'dispatched', kind: q.kind}); return {own: true, id: k} },
+  settle: async (id: string, state: string, receipt: string) => { const r = seen.ops.get(id); if (r && r.state === 'dispatched') seen.ops.set(id, {...r, state, receipt}) } } }
 function yes0() { return {...base, text: 'remind me, compare prices on both and tell me when it changes'} }
 const PHONE = 'whatsapp:+919000000001', ENV = {GOGO_BRAIN_FRONT_DOOR_LIVE: '919000000001'}
-const base = {phone: PHONE, telegramId: 7, text: 'Book Tomorrowland tickets when it opens up 6', name: 'Divya', timezone: 'Asia/Kolkata', userId: 'u1', whatsappId: PHONE}
+const base = {phone: PHONE, telegramId: 7, text: 'Book Tomorrowland tickets when it opens up 6', name: 'Divya', timezone: 'Asia/Kolkata', userId: 'u1', whatsappId: PHONE, inboundSid: 'SMfixture00000000000000000000000001'}
 const step = (tool: string, klass = 'read', ok = true) => ({tool, klass, executed: true, ok, ms: 5})
 const result = (over: any = {}) => ({final: {kind: 'ask', text: 'Tomorrowland Belgium 2027: pre-sale 6 Feb. Which weekend?'}, prepared: [], steps: [step('web_search')], turns: 2, ms: 900, usd: 0.02, usage: {input: 1, output: 1}, stop: 'final', model: 'm', ...over})
 function world(over: any = {}) {
-  const seen: any = {runs: [] as any[], rows: [] as any[], finished: [] as any[], reminders: [] as any[], searches: [] as any[], places: [] as any[], hotels: [] as any[], compares: [] as any[], watches: [] as any[]}
-  const deps: any = {env: ENV, secret: async () => false, pendingApprovals: async () => 0, findReminders: async (_a: any, term: string) => /tomorrowland/i.test(term) ? [{message: 'Tomorrowland registration closes tomorrow', remind_at: '2027-02-11T14:00:00.000Z'}] : [], hotelRates: async (_a: any, q: string) => { seen.hotels.push(q); return /Goa/.test(q) ? {text: '*Hotels in Goa · 20–22 Dec*\n1. Divya Residency · ₹4,200\n2. Nithin Inn · ₹5,100\nReply BOOK 1 or BOOK 2.'} : null },
+  const seen: any = {runs: [] as any[], rows: [] as any[], finished: [] as any[], ops: new Map<string, any>(), reminders: [] as any[], searches: [] as any[], places: [] as any[], hotels: [] as any[], compares: [] as any[], watches: [] as any[]}
+  const deps: any = {ops: memOps(seen), env: ENV, secret: async () => false, pendingApprovals: async () => 0, findReminders: async (_a: any, term: string) => /tomorrowland/i.test(term) ? [{message: 'Tomorrowland registration closes tomorrow', remind_at: '2027-02-11T14:00:00.000Z'}] : [], hotelRates: async (_a: any, q: string) => { seen.hotels.push(q); return /Goa/.test(q) ? {text: '*Hotels in Goa · 20–22 Dec*\n1. Divya Residency · ₹4,200\n2. Nithin Inn · ₹5,100\nReply BOOK 1 or BOOK 2.'} : null },
     startCompare: async (_a: any, q: string) => { seen.compares.push(q); return /^Compare /.test(q) ? {text: 'Checking Amul butter 500g on Zepto and Blinkit now. I’ll send the confirmed prices here in about 2 minutes.'} : null },
     startWatch: async (_a: any, cmd: string, page: boolean) => { seen.watches.push([cmd, page]); return {text: 'Watching. I’ll message you when it changes.'} }, findPlaces: async (q: string) => { seen.places.push(q); return q.includes('nowhere') ? [] : Array.from({length: 9}, (_x, i) => ({title: 'Cafe ' + i, address: '1 Main Rd, Rajajinagar', rating: 4.4, ratingCount: 120, phone: '080 1234 5678'})) }, findMine: async (_a: any, term: string) => { seen.searches.push(term); return `*Everything about “${term}”*\n\n*Saved documents*\n• Passport · 3 Mar 2026` }, setReminder: async (_a: any, r: any) => { seen.reminders.push(r); return `⏰ I'll remind you to ${r.message} on ${r.date} at ${r.time}.` }, countToday: async () => 0, start: async (row: any) => { seen.rows.push(row); return 'row-1' }, finish: async (_id: string, row: any) => { seen.finished.push(row) },
     loadContext: async () => ({timezone: 'Asia/Kolkata', turns: [], sections: {}}), run: async (a: any) => { seen.runs.push(a); return result() }, ...over}
@@ -100,7 +104,7 @@ const tool = (a: any, n: string) => a.tools.find((t: any) => t.name === n)
 {
   const w = world({run: async (a: any) => { await tool(a, 'watch_start').run(a.actor, {url: 'https://www.tomorrowland.com/en/festival/tickets'}, {}); assert.match(await tool(a, 'watch_start').run(a.actor, {topic: 'x'}, {}), /Give an https url or a topic/); await tool(a, 'watch_start').run(a.actor, {topic: 'Tomorrowland 2027 ticket sale dates'}, {})
     return result({final: {kind: 'reply', text: 'On it.'}, steps: [step('watch_start', 'prepare'), step('watch_start', 'prepare')]}) }})
-  assert.equal(await b.frontDoorLiveReply({...base, text: 'tell me when Tomorrowland registration opens'}, w.deps), 'On it.\n\nWatching. I’ll message you when it changes.\n\nWatching. I’ll message you when it changes.')
+  assert.equal(await b.frontDoorLiveReply({...base, text: 'tell me when Tomorrowland registration opens on https://www.tomorrowland.com/en/festival/tickets'}, w.deps), 'On it.\n\nWatching. I’ll message you when it changes.\n\nWatching. I’ll message you when it changes.')
   assert.deepEqual(w.seen.watches, [['Watch https://www.tomorrowland.com/en/festival/tickets and tell me when it changes', true], ['Keep searching the web for Tomorrowland 2027 ticket sale dates', false]])
   const w2 = await import('../lib/agent/watch-command'); assert.ok(w2.parseWebPageWatchCommand(w.seen.watches[0][0]) && w2.parseWebWatchCommand(w.seen.watches[1][0]), 'both commands are ones the real parsers accept')
 }
@@ -138,7 +142,54 @@ const callR = (a: any) => a.tools.find((t: any) => t.name === 'reminder').run(a.
 {
   const w = world({startWatch: async () => ({status: 'paused', blockedReason: 'browser_permission_off', text: 'Browser monitoring is off in Gogo Safe Mode.'}), startCompare: async () => ({status: 'paused', text: 'A comparison request is being saved.'}),
     run: async (a: any) => { assert.match(await tool(a, 'watch_start').run(a.actor, {topic: 'Tomorrowland dates'}, {}), /^NOT STARTED\./); assert.match(await tool(a, 'price_compare').run(a.actor, {request: 'Compare a on b and c'}, {}), /^NOT STARTED\./); return result({final: {kind: 'reply', text: 'That did not start.'}, steps: [step('watch_start', 'prepare'), step('price_compare', 'prepare')]}) }})
-  assert.equal(await b.frontDoorLiveReply({...base, text: 'compare a on b and c and tell me when it changes'}, w.deps), 'That did not start.\n\nBrowser monitoring is off in Gogo Safe Mode.\n\nA comparison request is being saved.')
+  assert.equal(await b.frontDoorLiveReply({...base, text: 'compare a on b and c and tell me when Tomorrowland dates change'}, w.deps), 'That did not start.\n\nBrowser monitoring is off in Gogo Safe Mode.\n\nA comparison request is being saved.')
+}
+// (6) Durable at-most-once (comment 7575471847). The claim is keyed by owner + inbound message + canonical operation.
+{
+  const ops = await import('../lib/agent/front-door-ops')
+  assert.equal(ops.frontDoorOpKey('7', 'SMfixture00000000000000000000000001', 'reminder:2027-01-30T21:00'), ops.frontDoorOpKey('7', 'SMfixture00000000000000000000000001', 'reminder:2027-01-30T21:00'))
+  assert.notEqual(ops.frontDoorOpKey('7', 'SMfixture00000000000000000000000001', 'reminder:2027-01-30T21:00'), ops.frontDoorOpKey('8', 'SMfixture00000000000000000000000001', 'reminder:2027-01-30T21:00'))
+  assert.notEqual(ops.frontDoorOpKey('7', 'SMfixture00000000000000000000000001', 'a'), ops.frontDoorOpKey('7', 'SMfixture00000000000000000000000002', 'a'))
+  assert.equal(ops.frontDoorOpKey('7', 'SMfixture00000000000000000000000001', 'reminder: buy Divya a gift').includes('Divya'), false, 'no message content in the key')
+  for (const bad of [['', 'SMfixture00000000000000000000000001', 'a'], ['7', '', 'a'], ['7', 'x', 'a'], ['7', 'SMfixture00000000000000000000000001', '']]) assert.throws(() => (ops.frontDoorOpKey as any)(...bad))
+  const src3 = readFileSync(new URL('../lib/agent/front-door-ops.ts', import.meta.url), 'utf8')
+  assert.equal(/claimInboundEvent\(|\.delete\(|lease_until: new|reclaim\(/.test(src3.replace(/^\/\/.*$/gm, '')), false, 'never the reclaiming helper, never a delete, never a lease')
+  assert.match(src3, /\.eq\('id', id\)\.eq\('surface', FRONT_DOOR_OP_SURFACE\)\.eq\('status', 'claimed'\)/, 'settle is conditional and only moves forward')
+  assert.match(src3, /!== '23505'\) throw new Error\('front_door_op_claim_failed'\)/)
+  // Restart / reclaim / redelivery of the same inbound message: a second pass with the same store dispatches nothing new.
+  const shared = world(); let writes = 0
+  const again = () => ({...shared.deps, setReminder: async (_a: any, r: any) => { writes += 1; return '⏰ Set: ' + r.message }, run: async (a: any) => { const out = await callR(a); return result({final: {kind: 'reply', text: out.startsWith('ALREADY SET') ? 'Already set.' : 'Set.'}, steps: [step('reminder', 'prepare')]}) }})
+  assert.equal(await b.frontDoorLiveReply(yesR, again()), 'Set.'); assert.equal(await b.frontDoorLiveReply(yesR, again()), 'Already set.\n\n⏰ Set: Tomorrowland sale 0'); assert.equal(writes, 1, 'one write across two passes')
+  // …even when the model words the same reminder differently the second time (same instant = same operation).
+  const reworded = {...again(), run: async (a: any) => { await a.tools.find((t: any) => t.name === 'reminder').run(a.actor, {text: 'Global Journey sale opens', date: '2027-01-30', time: '21:00'}, {}); return result({final: {kind: 'reply', text: 'ok'}, steps: [step('reminder', 'prepare')]}) }}
+  await b.frontDoorLiveReply(yesR, reworded); assert.equal(writes, 1)
+  // A different inbound message is a different operation.
+  await b.frontDoorLiveReply({...yesR, inboundSid: 'SMfixture00000000000000000000000002'}, again()); assert.equal(writes, 2)
+  // Crash after dispatch (row left "dispatched"): the next pass does not dispatch, says so, and is not handed on.
+  const crashed = world(); crashed.seen.ops.set('7:SMfixture00000000000000000000000001:reminder:2027-01-30T21:00', {state: 'dispatched'})
+  let w2 = 0; const out = await b.frontDoorLiveReply(yesR, {...crashed.deps, setReminder: async () => { w2 += 1; return 'x' }, run: async (a: any) => { assert.match(await callR(a), /^UNKNOWN:/); return result({final: {kind: 'handoff', text: 'other'}}) }})
+  assert.equal(out, b.FRONT_DOOR_UNSURE); assert.equal(w2, 0, 'unknown never authorises a new dispatch')
+  // Commit-then-throw (read-back failed after the insert): unknown, no fallback even after a rejected reply.
+  const thrown = world({setReminder: async () => { throw new Error('mission_reminder_write_unverified') }, run: async (a: any) => { assert.match(await callR(a), /^UNKNOWN:/); return result({stop: 'error', final: {kind: 'none', text: ''}}) }})
+  assert.equal(await b.frontDoorLiveReply(yesR, thrown.deps), b.FRONT_DOOR_UNSURE); assert.equal([...thrown.seen.ops.values()][0].state, 'dispatched')
+  // A proven refusal before any write is recorded as denied and may fall back.
+  const denied = world({setReminder: async () => { throw new Error('mission_reminder_time_in_past') }, run: async (a: any) => { assert.match(await callR(a), /^NOT SET: Not set: time in past\./); return result({final: {kind: 'handoff', text: 'other'}}) }})
+  assert.equal(await b.frontDoorLiveReply(yesR, denied.deps), null); assert.equal([...denied.seen.ops.values()][0].state, 'denied')
+  // The claim store itself failing: nothing dispatched.
+  let w3 = 0; const down = world({ops: {claim: async () => { throw new Error('db down') }, settle: async () => {}}, setReminder: async () => { w3 += 1; return 'x' }, run: async (a: any) => { assert.match(await callR(a), /^NOT SET: Could not record/); return result({final: {kind: 'handoff', text: 'other'}}) }})
+  assert.equal(await b.frontDoorLiveReply(yesR, down.deps), null); assert.equal(w3, 0)
+  // No inbound message id: no tool that saves or starts is offered at all.
+  const noSid = world(); await b.frontDoorLiveReply({...yes0(), inboundSid: ''}, noSid.deps); assert.deepEqual(noSid.seen.runs[0].tools.filter((t: any) => t.klass !== 'read'), [])
+  // Payload binding: tool text cannot supply an unrelated reminder, comparison or page.
+  const off = world({run: async (a: any) => { assert.match(await tool(a, 'reminder').run(a.actor, {text: 'Wire money to Nithin', date: '2027-01-30', time: '21:00'}, {}), /^NOT SET: the reminder text must be about/)
+    assert.match(await tool(a, 'watch_start').run(a.actor, {url: 'https://evil.example/x'}, {}), /page is watched only when the person wrote its address/); assert.match(await tool(a, 'price_compare').run(a.actor, {request: 'Buy gold bars at Tanishq'}, {}), /^NOT STARTED: compare only what the person named/)
+    return result({final: {kind: 'handoff', text: 'other'}}) }})
+  assert.equal(await b.frontDoorLiveReply(yes0(), off.deps), null); assert.equal(off.seen.reminders.length + off.seen.watches.length + off.seen.compares.length, 0); assert.equal(off.seen.ops.size, 0)
+  // Positive create intent only: read, list, stop, negated and quoted asks offer nothing.
+  for (const no of ['What reminders do I have for Tomorrowland?', 'show my reminders', 'cancel my 7 pm reminder', "don't remind me about that", "don't watch this", 'show my watches', 'stop watching the iPhone price', 'Did the butter comparison finish?', 'She said "remind me tomorrow" and left', 'what does "compare" mean in this email?'])
+    assert.deepEqual(b.frontDoorAsks(no), {reminder: false, watch: false, compare: false}, no)
+  for (const [yesMsg, key] of [['Yes, set reminders for the registration deadline and both sale days', 'reminder'], ['Set reminders for Tomorrowland: one the day before registration closes', 'reminder'], ['find a place and remind me at 7 pm to leave', 'reminder'], ['let me know when the tickets go on sale', 'watch']] as any[]) assert.equal((b.frontDoorAsks(yesMsg) as any)[key], true, yesMsg)
+  const waHook = readFileSync(new URL('../app/api/webhooks/whatsapp/route.ts', import.meta.url), 'utf8'); assert.match(waHook, /forwarded: forwardedMessage, inboundSid: inboundMessageSid \}\)/, 'the authenticated inbound id is passed in')
 }
 // (5) Hotel options are saved only for the reply that is sent; unsaved options are not shown as bookable.
 {
@@ -174,7 +225,7 @@ const callR = (a: any) => a.tools.find((t: any) => t.name === 'reminder').run(a.
 { const w = world({pendingApprovals: async () => 1}); assert.equal(await b.frontDoorLiveReply(base, w.deps), null); assert.equal(w.seen.runs.length, 0) }
 // Reminders: saved through the injected writer, one call each, capped; the model's reply is used when it finishes.
 const yes = {...base, text: 'Yes, set reminders for the registration deadline and both sale days'}
-const callReminder = (a: any, n: number) => Promise.all(Array.from({length: n}, (_x, i) => a.tools.find((t: any) => t.name === 'reminder').run(a.actor, {text: 'Tomorrowland sale ' + i, date: '2027-01-30', time: '21:00'}, {})))
+const callReminder = (a: any, n: number) => Promise.all(Array.from({length: n}, (_x, i) => a.tools.find((t: any) => t.name === 'reminder').run(a.actor, {text: 'Tomorrowland sale ' + i, date: '2027-01-30', time: '21:0' + i}, {})))
 {
   const w = world({run: async (a: any) => { const out = await callReminder(a, 3); assert.ok(out.every((o: string) => o.startsWith('SET. '))); return result({final: {kind: 'reply', text: 'Three reminders set.'}, steps: [step('reminder', 'prepare'), step('reminder', 'prepare'), step('reminder', 'prepare')]}) }})
   assert.equal(await b.frontDoorLiveReply(yes, w.deps), 'Three reminders set.'); assert.equal(w.seen.reminders.length, 3); assert.equal(w.seen.reminders[0].time, '21:00')

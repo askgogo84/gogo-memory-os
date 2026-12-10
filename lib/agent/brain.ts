@@ -17,6 +17,7 @@ import { forgottenNeedles, redactForgottenTurns, scrubForgotten } from './forgot
 import { ORDER_LIST_RE } from './order-tracking'
 import { PAYMENT_GATE } from './payment-confirmation'
 import Anthropic from '@anthropic-ai/sdk'
+import type { OpStore as FrontDoorOpStore } from './front-door-ops'
 import { currentGovernedForeground, currentGovernedRun, requiresGovernedProviderBoundary } from './governed-run-context'
 // Keep the optional provider lazily loaded so existing inert security harnesses remain provider-free.
 // Per-user gate (21 Nov): the switch, the key, the production approval AND the person served being in GOGO_SARVAM_USERS.
@@ -634,7 +635,7 @@ export function frontDoorPair(turns: BrainTurn[], messageAt: number): { history:
 }
 /** A short message with a code-shaped number next to a code, PIN or password word may carry a secret: not compared. */
 export const FRONT_DOOR_CODE_WORDS = /\b(?:code|otp|pin|cvv|cvc|pass(?:word|code)?|login|passwd)\b/i
-type FrontDoorDeps = { pendingApprovals?: (telegramId: number) => Promise<number>; setReminder?: (actor: any, r: { date: string; time: string; message: string }) => Promise<string>; findMine?: (actor: any, term: string) => Promise<string>; findPlaces?: (query: string) => Promise<any[]>; hotelRates?: (actor: any, request: string) => Promise<any>; startCompare?: (actor: any, request: string) => Promise<any>; startWatch?: (actor: any, command: string, page: boolean) => Promise<any>; settleMs?: number; findReminders?: (actor: any, term: string) => Promise<Array<{ message: string; remind_at: string }>>; run?: (a: any) => Promise<any>; countToday?: (telegramId: number) => Promise<number>; start?: (row: Record<string, unknown>) => Promise<string | null>; finish?: (id: string, row: Record<string, unknown>) => Promise<void>; loadContext?: typeof loadBrainContext; defer?: (job: () => Promise<void>) => Promise<void>; env?: Record<string, string | undefined>; tools?: any[]; now?: () => number; settle?: () => Promise<void>; secret?: (text: string) => Promise<boolean> }
+type FrontDoorDeps = { pendingApprovals?: (telegramId: number) => Promise<number>; setReminder?: (actor: any, r: { date: string; time: string; message: string }) => Promise<string>; findMine?: (actor: any, term: string) => Promise<string>; findPlaces?: (query: string) => Promise<any[]>; hotelRates?: (actor: any, request: string) => Promise<any>; startCompare?: (actor: any, request: string) => Promise<any>; startWatch?: (actor: any, command: string, page: boolean) => Promise<any>; settleMs?: number; ops?: FrontDoorOpStore; findReminders?: (actor: any, term: string) => Promise<Array<{ message: string; remind_at: string }>>; run?: (a: any) => Promise<any>; countToday?: (telegramId: number) => Promise<number>; start?: (row: Record<string, unknown>) => Promise<string | null>; finish?: (id: string, row: Record<string, unknown>) => Promise<void>; loadContext?: typeof loadBrainContext; defer?: (job: () => Promise<void>) => Promise<void>; env?: Record<string, string | undefined>; tools?: any[]; now?: () => number; settle?: () => Promise<void>; secret?: (text: string) => Promise<boolean> }
 export async function scheduleFrontDoorShadow(p: { phone: string; telegramId: number; text: string; name?: string | null; timezone?: string | null; userId?: string; whatsappId?: string; forwarded?: boolean }, deps: FrontDoorDeps = {}): Promise<void> {
   const env = deps.env || process.env
   const messageAt = (deps.now || Date.now)()
@@ -725,13 +726,15 @@ export const FRONT_DOOR_LIVE_TOOLS: readonly string[] = ['web_search', 'events_l
 export const FRONT_DOOR_LIVE_MS = 25_000
 export const FRONT_DOOR_REMINDERS = 5
 export const FRONT_DOOR_UNSURE = 'One step took too long and I could not confirm it. It may still have gone through, so please do not repeat it yet: say "show my reminders" or "show my watches" to check.'
-/** What the person's own latest message plainly asks to have saved or started. Words only; nothing is inferred. */
+/** What the person's own latest message plainly asks to have saved or started. A positive request to create one, in
+ *  their own words: quoted text is ignored, and so is a question about, a list of, or a stop/negation of the same thing. */
 export function frontDoorAsks(text: string): { reminder: boolean; watch: boolean; compare: boolean } {
-  const t = String(text || '')
+  const t = String(text || '').replace(/["“”][^"“”]{0,400}["“”]|(?<![a-z])['‘][^'‘’]{0,400}['’](?![a-z])/gi, ' ')
+  const not = (word: string) => new RegExp(`\\b(?:don'?t|do\\s+not|never|stop|cancel|delete|remove|no\\s+need\\s+to|show|list|which|what|any|did|has|have|is|are|was|status)\\b[^.?!]{0,40}\\b${word}`, 'i').test(t)
   return {
-    reminder: /\bremind(?:er|ers|s|ing)?\b|\b(?:nudge|ping|alert|wake)\s+me\b|\balarm\b/i.test(t),
-    watch: /\b(?:tell|let|notify|alert|ping|message|update|inform)\s+me(?:\s+know)?\b[^.?!]{0,80}\b(?:when|if|once|as\s+soon\s+as)\b|\b(?:watch|monitor|track)\b|\bkeep\s+(?:an\s+eye|checking|looking|searching|watching)\b/i.test(t),
-    compare: /\bcompar(?:e|es|ing|ison)\b|\bcheap(?:er|est)\b|\b(?:price|prices|cost)\b[^.?!]{0,40}\b(?:on|at|across|between)\b|\bvs\.?\b|\bversus\b/i.test(t),
+    reminder: /\bremind\s+me\b|\b(?:set|add|create|make|put|schedule)\s+(?:up\s+)?(?:me\s+)?(?:an?\s+|the\s+|\w+\s+)?(?:reminders?|alarm)\b|\b(?:nudge|ping|wake)\s+me\b/i.test(t) && !/\b(?:don'?t|do\s+not|never|stop|no\s+need\s+to)\s+(?:\w+\s+){0,2}(?:remind|nudge|ping|wake)/i.test(t),
+    watch: (/\b(?:tell|notify|alert|ping|message|update|inform)\s+me\b[^.?!]{0,80}\b(?:when|if|once|as\s+soon\s+as)\b|\blet\s+me\s+know\b[^.?!]{0,80}\b(?:when|if|once|as\s+soon\s+as)\b|\b(?:watch|monitor|track)\s+\S|\bkeep\s+(?:an\s+eye|checking|looking|searching|watching)\b/i.test(t)) && !not('(?:watch|watches|watching|monitor|track|eye|checking|looking)') && !/\b(?:don'?t|do\s+not|never|stop|no\s+need\s+to)\s+(?:\w+\s+){0,2}(?:tell|notify|alert|ping|message|update|inform|let)\s+me/i.test(t),
+    compare: /\bcompare\b|\bcheap(?:er|est)\b|\bprice\s+comparison\b|\bvs\.?\b|\bversus\b/i.test(t) && !not('compar'),
   }
 }
 export const FRONT_DOOR_MINE = 'my_things_search'
@@ -761,7 +764,7 @@ export function frontDoorLiveFor(phone: string, env: Record<string, string | und
   const me = digits(phone)
   return !!me && String(env.GOGO_BRAIN_FRONT_DOOR_LIVE || '').split(',').map(digits).filter(Boolean).includes(me)
 }
-export async function frontDoorLiveReply(p: { phone: string; telegramId: number; text: string; name?: string | null; timezone?: string | null; userId?: string; whatsappId?: string; forwarded?: boolean }, deps: FrontDoorDeps & { deadlineMs?: number } = {}): Promise<string | null> {
+export async function frontDoorLiveReply(p: { phone: string; telegramId: number; text: string; name?: string | null; timezone?: string | null; userId?: string; whatsappId?: string; forwarded?: boolean; inboundSid?: string | null }, deps: FrontDoorDeps & { deadlineMs?: number } = {}): Promise<string | null> {
   const env = deps.env || process.env
   const say = (outcome: string, extra: Record<string, unknown> = {}) => { console.log('BRAIN_FRONT_DOOR_LIVE:', JSON.stringify({ outcome, ...extra })); return null }
   try {
@@ -783,10 +786,11 @@ export async function frontDoorLiveReply(p: { phone: string; telegramId: number;
     if (!id) return say('no_start_row')
     const finish = (row: Record<string, unknown>) => Promise.resolve(deps.finish ? deps.finish(id, row) : supabaseAdmin.from('agent_activity').update(row).eq('id', id).eq('telegram_id', String(p.telegramId)).then(() => undefined)).catch(() => undefined)
     const c0 = await (deps.loadContext || loadBrainContext)({ ...p, decisionTrace: false } as any)
+    const c0Turns: any[] = Array.isArray((c0 as any)?.turns) ? (c0 as any).turns : []
     const c = { ...c0, sections: { ...c0.sections, [FRONT_DOOR_HANDLERS_TITLE]: FRONT_DOOR_HANDLERS } }
     const loop = await import('./brain-loop'), { firstSliceTools } = await import('./brain-loop-tools')
     // Explicit allowlist, and read class only: a tool that is renamed or reclassified drops out instead of slipping in.
-    const made: string[] = []; let asked = 0
+    const made: string[] = []; let asked = 0; const instants = new Set<string>()
     // Set when the deadline passes: a tool call that is still queued then does nothing, so a message that is handed
     // on to the old handlers is not also acted on here.
     let closed = false
@@ -796,6 +800,22 @@ export async function frontDoorLiveReply(p: { phone: string; telegramId: number;
     const pending: Promise<unknown>[] = []; let dispatched = 0, settled = 0
     const tracked = <T,>(job: () => Promise<T>): Promise<T> => { dispatched += 1; const run = job().finally(() => { settled += 1 }); pending.push(run.catch(() => null)); return run }
     const slow = (t: number) => closed || Date.now() - t > 7500 // past the loop's own 8 s tool limit: the model was told it failed
+    // Durable, at-most-once dispatch (lib/agent/front-door-ops.ts). `unknown` counts steps whose outcome could not be
+    // established; any unknown means the message is never handed on and the person is told plainly.
+    const sid = String(p.inboundSid || '').trim(); let unknown = 0
+    const ops: FrontDoorOpStore = deps.ops || { claim: async q => (await import('./front-door-ops')).supabaseOpStore.claim(q), settle: async (i, st, r) => (await import('./front-door-ops')).supabaseOpStore.settle(i, st, r) }
+    const UNKNOWN = 'UNKNOWN: this step could not be confirmed and may have gone through. Do not try it again and do not say it was done or not done; tell the person to check.'
+    const once = async (kind: string, op: string, job: () => Promise<{ state: 'verified' | 'denied'; text: string }>, denial: (e: any) => string | null = () => null): Promise<{ state: 'verified' | 'denied' | 'unknown' | 'repeat'; text: string }> => {
+      let claim: Awaited<ReturnType<FrontDoorOpStore['claim']>>
+      try { claim = await ops.claim({ owner: String(p.telegramId), sid, op: kind + ':' + op, kind }) } catch { return { state: 'denied', text: 'Could not record this step, so nothing was done.' } }
+      if (claim.own === false) { const seen = claim as { own: false; state: string; receipt: string }; if (seen.state === 'dispatched') { unknown += 1; return { state: 'unknown', text: '' } } return { state: seen.state === 'verified' ? 'repeat' : 'denied', text: seen.receipt } }
+      try { const out = await job(); await ops.settle(claim.id, out.state, out.text).catch(() => null); return out }
+      catch (e: any) { const why = denial(e); if (why) { await ops.settle(claim.id, 'denied', why).catch(() => null); return { state: 'denied', text: why } } unknown += 1; return { state: 'unknown', text: '' } }
+    }
+    // The payload must come from what the person (or Gogo's last message to them) actually said: at least one real
+    // word in common. Text returned by a tool cannot supply an unrelated reminder, watch or comparison.
+    const said = new Set((text + ' ' + String([...(c0Turns || [])].reverse().find((x: any) => x?.role === 'assistant')?.content || '')).toLowerCase().match(/[a-z0-9]{4,}/g) || [])
+    const bound = (payload: string) => (String(payload || '').toLowerCase().match(/[a-z0-9]{4,}/g) || []).some(w => said.has(w))
     const setReminder = deps.setReminder || (async (a: any, r: { date: string; time: string; message: string }) => (await import('./mission-tools')).executeExactMissionReminder({ actor: a, ...r }).then(x => String(x.text || '')))
     // The one thing it may create: the person's own reminder, through the existing verified reminder writer (it checks
     // the time is ahead, de-duplicates and reads the row back). Up to FRONT_DOOR_REMINDERS per message.
@@ -805,10 +825,18 @@ export async function frontDoorLiveReply(p: { phone: string; telegramId: number;
         if (closed) return 'Refused: out of time.'
         if (asked >= FRONT_DOOR_REMINDERS) return 'Refused: reminder limit for one message reached.'
         asked += 1 // counted before the write, so calls made side by side cannot pass the limit together
-        const t = Date.now()
+        const t = Date.now(), date = String(input.date || '').trim(), time = String(input.time || '').trim(), message = String(input.text || '').trim()
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time) || message.length < 2) return 'NOT SET: give date as YYYY-MM-DD, time as HH:MM and a few words.'
+        if (!bound(message)) return 'NOT SET: the reminder text must be about what the person asked for in their message.'
+        if (instants.has(date + 'T' + time)) return 'NOT SET: one reminder per time in a message. Put both things in the one reminder already set for that time.'
+        instants.add(date + 'T' + time)
         return tracked(async () => {
-          try { const done = await setReminder(a, { date: String(input.date || ''), time: String(input.time || ''), message: String(input.text || '') }); if (!done) return 'NOT SET.'; (slow(t) ? attach : made).push(done); return 'SET. ' + done }
-          catch (e: any) { return 'NOT SET: ' + String(e?.message || 'failed').slice(0, 80) + '. Tell the person it was not set.' }
+          // One reminder per instant per message: the same date and time is the same operation however it is worded.
+          const out = await once('reminder', date + 'T' + time, async () => { const done = await setReminder(a, { date, time, message }); return done ? { state: 'verified' as const, text: done } : { state: 'denied' as const, text: 'The reminder writer did not accept it.' } },
+            (e: any) => /exact_time_invalid|intent_unverified|requires_separate_steps|paired_scope_unverified|time_in_past/.test(String(e?.message || '')) ? 'Not set: ' + String(e?.message || '').replace(/^mission_reminder_/, '').replace(/_/g, ' ').slice(0, 60) + '.' : null)
+          if (out.state === 'unknown') return UNKNOWN
+          if (out.state === 'denied') return 'NOT SET: ' + out.text + ' Tell the person it was not set.'
+          ;(out.state === 'repeat' || slow(t) ? attach : made).push(out.text); return (out.state === 'repeat' ? 'ALREADY SET for this message: ' : 'SET. ') + out.text
         })
       } }
     // Step 1 of "every capability as a tool" (owner's go, 9 Dec): one read-only search over the person's own saved
@@ -861,9 +889,17 @@ export async function frontDoorLiveReply(p: { phone: string; telegramId: number;
     const compare = { name: 'price_compare', klass: 'prepare', description: 'Start a live price comparison of one named product or dish across stores or apps. Give it as "Compare <exact item with size> on <store> and <store>" (add "for <pincode>" when known). It runs for about two minutes and sends the confirmed prices to the person by itself; its own confirmation is attached under your reply. Once per message.',
       input_schema: { type: 'object', properties: { request: { type: 'string' } }, required: ['request'] },
       run: async (a: any, input: Record<string, unknown>) => { if (closed || started >= 2) return 'Refused: limit for one message reached.'; started += 1
-        return tracked(async () => { const got: any = await startCompare(a, String(input.request || '').slice(0, 300)), out = exact(got); if (!out) return 'NOT STARTED: that was not understood as a comparison. Finish with handoff.'; attach.push(out)
+        const request = String(input.request || '').replace(/\s+/g, ' ').trim().slice(0, 300); if (!bound(request)) { started -= 1; return 'NOT STARTED: compare only what the person named in their message.' }
+        const n = started
+        return tracked(async () => {
+          let paused = false
+          const out = await once('price_compare', String(n), async () => { const got: any = await startCompare(a, request), words = exact(got); if (!words) return { state: 'denied' as const, text: '' }; paused = got.status === 'paused' || !!got.blockedReason; return { state: paused ? 'denied' as const : 'verified' as const, text: words } })
+          if (out.state === 'unknown') return UNKNOWN
+          if (!out.text) return 'NOT STARTED: that was not understood as a comparison. Finish with handoff.'
+          attach.push(out.text)
           // Only a run the handler really created is called started; its "paused" replies (busy, no store named) are not.
-          return (got.status === 'paused' || got.blockedReason ? 'NOT STARTED. The reason is attached under your reply in the handler\'s own words; do not say it started.\n' : 'STARTED. Its confirmation is attached under your reply: do not repeat it and do not state any price yourself.\n') + out.slice(0, 500) }) } }
+          return (out.state === 'denied' ? 'NOT STARTED. The reason is attached under your reply in the handler\'s own words; do not say it started.\n' : 'STARTED. Its confirmation is attached under your reply: do not repeat it and do not state any price yourself.\n') + out.text.slice(0, 500)
+        }) } }
     // A standing watch through the existing watch commands (same grammar the handlers parse), one per message.
     const startWatch = deps.startWatch || (async (a: any, command: string, page: boolean) => { const w = await import('./watch-command'); return page ? w.tryCreateWebPageWatchFromCommand({ actor: a, surface: 'whatsapp' as any, text: command }) : w.tryCreateWebWatchFromCommand({ actor: a, surface: 'whatsapp' as any, text: command }) })
     const watch = { name: 'watch_start', klass: 'prepare', description: 'Start a standing watch that keeps checking after this conversation and messages the person when something changes. Use it when they ask to be told when something happens, opens, changes or appears. Either give "url" (a page to watch for changes) or "topic" (a few words to keep searching the web for). Once per message. To stop, change or list watches, finish with handoff.',
@@ -872,11 +908,16 @@ export async function frontDoorLiveReply(p: { phone: string; telegramId: number;
         if (closed || started >= 2) return 'Refused: limit for one message reached.'
         const url = String(input.url || '').trim(), topic = String(input.topic || '').replace(/\s+/g, ' ').trim().slice(0, 120)
         if (!/^https:\/\/\S+$/i.test(url) && topic.length < 3) return 'Give an https url or a topic.'
-        started += 1
+        // A page is watched only when the person gave its address themselves; a topic must be about what they said.
+        const page = /^https:\/\/\S+$/i.test(url) && text.includes(url)
+        if (!page && (topic.length < 3 || !bound(topic))) return /^https:/i.test(url) ? 'Give "topic" instead: a page is watched only when the person wrote its address themselves.' : 'NOT STARTED: the topic must be about what the person asked for in their message.'
+        started += 1; const n = started
         return tracked(async () => {
-          const page = /^https:\/\/\S+$/i.test(url), got: any = await startWatch(a, page ? `Watch ${url} and tell me when it changes` : `Keep searching the web for ${topic}`, page), out = exact(got)
-          if (!out) return 'NOT STARTED: the watch could not be created. Say so.'
-          attach.push(out); return (got.status === 'paused' || got.blockedReason ? 'NOT STARTED. The reason is attached under your reply in the handler\'s own words; do not say it started.\n' : 'STARTED (attached under your reply exactly as below; do not repeat it):\n') + out.slice(0, 500)
+          const out = await once('watch_start', String(n), async () => { const got: any = await startWatch(a, page ? `Watch ${url} and tell me when it changes` : `Keep searching the web for ${topic}`, page), words = exact(got); if (!words) return { state: 'denied' as const, text: '' }; return { state: got.status === 'paused' || got.blockedReason ? 'denied' as const : 'verified' as const, text: words } })
+          if (out.state === 'unknown') return UNKNOWN
+          if (!out.text) return 'NOT STARTED: the watch could not be created. Say so.'
+          attach.push(out.text)
+          return (out.state === 'denied' ? 'NOT STARTED. The reason is attached under your reply in the handler\'s own words; do not say it started.\n' : 'STARTED (attached under your reply exactly as below; do not repeat it):\n') + out.text.slice(0, 500)
         })
       } }
     // A tool that saves or starts something is offered only when the person's own latest message asks for that kind of
@@ -886,7 +927,7 @@ export async function frontDoorLiveReply(p: { phone: string; telegramId: number;
     const governedOwner = !!currentGovernedRun() || currentGovernedForeground()?.governanceRequired === true || env.GOGO_HACHI_ENFORCEMENT === '1' && String(env.GOGO_HACHI_PERSONAL_OWNERS || '').split(',').map(x => x.trim()).includes(String(p.telegramId))
     const asks = frontDoorAsks(text)
     const tools = [...(deps.tools || firstSliceTools({ userText: text })).filter((t: any) => t.klass === 'read' && FRONT_DOOR_LIVE_TOOLS.includes(t.name)),
-      ...(governedOwner ? [] : [mine, places, hotels, due, ...(asks.compare ? [compare] : []), ...(asks.watch ? [watch] : []), ...(asks.reminder ? [reminder] : [])])]
+      ...(governedOwner ? [] : [mine, places, hotels, due, ...(sid && asks.compare ? [compare] : []), ...(sid && asks.watch ? [watch] : []), ...(sid && asks.reminder ? [reminder] : [])])] // no inbound message id, no tool that saves or starts
     const actor = { userId: String(p.userId || ''), legacyTelegramId: p.telegramId, whatsappId: String(p.whatsappId || p.phone), name: String(p.name || ''), timezone: c.timezone }
     const onModelCall = (e: { model: string; ms: number; ok: boolean; usage: BrainUsage }) => meterBrainCall({ telegramId: p.telegramId, source: 'brain_shadow', ...e })
     let late = false
@@ -898,7 +939,7 @@ export async function frontDoorLiveReply(p: { phone: string; telegramId: number;
     // Wait (bounded) for anything already handed to a tool. What was saved is confirmed in the handler's own words. If
     // something may have been saved but did not answer in time, the person is told so and the message is NOT handed on.
     const settle = async () => { if (settled < dispatched) await Promise.race([Promise.allSettled(pending), new Promise(res => setTimeout(res, Math.max(50, deps.settleMs ?? 8000)))]) }
-    const saved = () => { const lines = [...made, ...attach]; if (settled < dispatched) lines.push(FRONT_DOOR_UNSURE); return lines.length ? lines.join('\n\n') : null }
+    const saved = () => { const lines = [...made, ...attach]; if (settled < dispatched || unknown > 0) lines.push(FRONT_DOOR_UNSURE); return lines.length ? lines.join('\n\n') : null }
     if (!r) { await finish({ message: late ? 'front door live timed out' : 'front door live failed', metadata_json: { ...startRow.metadata_json, status: late ? 'timeout' : 'error', reminders: made.length } }); closed = true; await settle(); say(late ? 'timeout' : 'error', { reminders: made.length, dispatched, settled }); return saved() }
     const report = { ...loop.loopShadowReport('pipeline', r), mode: 'front_door_live' }
     const steps: any[] = Array.isArray(r.steps) ? r.steps : []
@@ -914,7 +955,7 @@ export async function frontDoorLiveReply(p: { phone: string; telegramId: number;
     // The hotel list is saved now, for this reply only. Unsaved options are not shown as bookable.
     const held = hotel as { text: string; save?: () => Promise<string | null> } | null
     const hotelBlock = !held ? [] : !held.save || (await held.save().catch(() => null)) ? [held.text] : ['Live hotel rates came back, but I could not save the options, so BOOK would not work on them. Please ask for the rates again.']
-    const tail = [...hotelBlock, ...attach, ...(settled < dispatched ? [FRONT_DOOR_UNSURE] : [])]
+    const tail = [...hotelBlock, ...attach, ...(settled < dispatched || unknown > 0 ? [FRONT_DOOR_UNSURE] : [])]
     console.log('BRAIN_FRONT_DOOR_LIVE:', JSON.stringify({ outcome: 'replied', dispatched, settled, ...report }))
     return tail.length ? [words, ...tail].join('\n\n') : words
   } catch { return say('error') }

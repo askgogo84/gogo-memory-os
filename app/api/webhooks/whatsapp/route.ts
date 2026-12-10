@@ -1496,7 +1496,7 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
     // existing brain call sits: after saved-trip memory, phone replies and event asks, before every general handler. Orders,
     // payments, bookings and approvals are never done here. One reply: if it answers, nothing below runs.
     if (!preserveFriendFlow && !callCommand && !explicitMemoryForget && !explicitGmailSearch && !explicitFlightResearch && process.env.GOGO_BRAIN_FRONT_DOOR_LIVE && numMedia <= 0 && !incoming.wasVoice && text) {
-      const looked = await import('@/lib/agent/brain').then(m => m.frontDoorLiveReply({ phone: from, telegramId: resolvedUser.telegramId, text, name: resolvedUser.name || profileName, timezone: (resolvedUser as any).timezone || null, userId: String(resolvedUser.id), whatsappId: String(resolvedUser.whatsappId || from), forwarded: forwardedMessage }), () => null)
+      const looked = await import('@/lib/agent/brain').then(m => m.frontDoorLiveReply({ phone: from, telegramId: resolvedUser.telegramId, text, name: resolvedUser.name || profileName, timezone: (resolvedUser as any).timezone || null, userId: String(resolvedUser.id), whatsappId: String(resolvedUser.whatsappId || from), forwarded: forwardedMessage, inboundSid: inboundMessageSid }), () => null)
       if (looked) {
         await saveConversation(resolvedUser.telegramId, 'user', text)
         await saveConversation(resolvedUser.telegramId, 'assistant', looked)
