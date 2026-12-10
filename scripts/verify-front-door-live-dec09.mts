@@ -18,8 +18,8 @@ const base = {phone: PHONE, telegramId: 7, text: 'Book Tomorrowland tickets when
 const step = (tool: string, klass = 'read', ok = true) => ({tool, klass, executed: true, ok, ms: 5})
 const result = (over: any = {}) => ({final: {kind: 'ask', text: 'Tomorrowland Belgium 2027: pre-sale 6 Feb. Which weekend?'}, prepared: [], steps: [step('web_search')], turns: 2, ms: 900, usd: 0.02, usage: {input: 1, output: 1}, stop: 'final', model: 'm', ...over})
 function world(over: any = {}) {
-  const seen: any = {runs: [] as any[], rows: [] as any[], finished: [] as any[], ops: new Map<string, any>(), reminders: [] as any[], searches: [] as any[], places: [] as any[], hotels: [] as any[], compares: [] as any[], watches: [] as any[]}
-  const deps: any = {ops: memOps(seen), env: ENV, secret: async () => false, pendingApprovals: async () => 0, findReminders: async (_a: any, term: string) => /tomorrowland/i.test(term) ? [{message: 'Tomorrowland registration closes tomorrow', remind_at: '2027-02-11T14:00:00.000Z'}] : [], hotelRates: async (_a: any, q: string) => { seen.hotels.push(q); return /Goa/.test(q) ? {text: '*Hotels in Goa · 20–22 Dec*\n1. Divya Residency · ₹4,200\n2. Nithin Inn · ₹5,100\nReply BOOK 1 or BOOK 2.'} : null },
+  const seen: any = {runs: [] as any[], rows: [] as any[], finished: [] as any[], ops: new Map<string, any>(), browses: [] as string[], reminders: [] as any[], searches: [] as any[], places: [] as any[], hotels: [] as any[], compares: [] as any[], watches: [] as any[]}
+  const deps: any = {ops: memOps(seen), env: ENV, secret: async () => false, pendingApprovals: async () => 0, queueRead: async (_a: any, cmd: string) => { seen.browses.push(cmd); return /intranet/.test(cmd) ? null : {status: 'running', text: 'Opening tomorrowland.com now. I’ll send what I find here in a minute or two. Nothing will be bought, booked or submitted.'} }, findReminders: async (_a: any, term: string) => /tomorrowland/i.test(term) ? [{message: 'Tomorrowland registration closes tomorrow', remind_at: '2027-02-11T14:00:00.000Z'}] : [], hotelRates: async (_a: any, q: string) => { seen.hotels.push(q); return /Goa/.test(q) ? {text: '*Hotels in Goa · 20–22 Dec*\n1. Divya Residency · ₹4,200\n2. Nithin Inn · ₹5,100\nReply BOOK 1 or BOOK 2.'} : null },
     startCompare: async (_a: any, q: string) => { seen.compares.push(q); return /^Compare /.test(q) ? {text: 'Checking Amul butter 500g on Zepto and Blinkit now. I’ll send the confirmed prices here in about 2 minutes.'} : null },
     startWatch: async (_a: any, cmd: string, page: boolean) => { seen.watches.push([cmd, page]); return {text: 'Watching. I’ll message you when it changes.'} }, findPlaces: async (q: string) => { seen.places.push(q); return q.includes('nowhere') ? [] : Array.from({length: 9}, (_x, i) => ({title: 'Cafe ' + i, address: '1 Main Rd, Rajajinagar', rating: 4.4, ratingCount: 120, phone: '080 1234 5678'})) }, findMine: async (_a: any, term: string) => { seen.searches.push(term); return `*Everything about “${term}”*\n\n*Saved documents*\n• Passport · 3 Mar 2026` }, setReminder: async (_a: any, r: any) => { seen.reminders.push(r); return `⏰ I'll remind you to ${r.message} on ${r.date} at ${r.time}.` }, countToday: async () => 0, start: async (row: any) => { seen.rows.push(row); return 'row-1' }, finish: async (_id: string, row: any) => { seen.finished.push(row) },
     loadContext: async () => ({timezone: 'Asia/Kolkata', turns: [], sections: {}}), run: async (a: any) => { seen.runs.push(a); return result() }, ...over}
@@ -189,7 +189,49 @@ const callR = (a: any) => a.tools.find((t: any) => t.name === 'reminder').run(a.
   for (const no of ['What reminders do I have for Tomorrowland?', 'show my reminders', 'cancel my 7 pm reminder', "don't remind me about that", "don't watch this", 'show my watches', 'stop watching the iPhone price', 'Did the butter comparison finish?', 'She said "remind me tomorrow" and left', 'what does "compare" mean in this email?'])
     assert.deepEqual(b.frontDoorAsks(no), {reminder: false, watch: false, compare: false}, no)
   for (const [yesMsg, key] of [['Yes, set reminders for the registration deadline and both sale days', 'reminder'], ['Set reminders for Tomorrowland: one the day before registration closes', 'reminder'], ['find a place and remind me at 7 pm to leave', 'reminder'], ['let me know when the tickets go on sale', 'watch']] as any[]) assert.equal((b.frontDoorAsks(yesMsg) as any)[key], true, yesMsg)
-  const waHook = readFileSync(new URL('../app/api/webhooks/whatsapp/route.ts', import.meta.url), 'utf8'); assert.match(waHook, /forwarded: forwardedMessage, inboundSid: inboundMessageSid \}\)/, 'the authenticated inbound id is passed in')
+  const waHook = readFileSync(new URL('../app/api/webhooks/whatsapp/route.ts', import.meta.url), 'utf8'); assert.match(waHook, /forwarded: forwardedMessage, inboundSid: inboundMessageSid, onHandOff:/, 'the authenticated inbound id is passed in')
+}
+// (7) Owner's go, 10 Dec: read-only browser and the booking/order hand-off sentence.
+assert.deepEqual(b.frontDoorWants('Open the official Tomorrowland site and check the ticket dates'), {read: true, act: false})
+assert.deepEqual(b.frontDoorWants('Book the second one for 4 at 8 pm'), {read: false, act: true})
+for (const no of ['What is on my calendar?', "don't open that page", 'where is my order?', 'show my bookings', "don't book anything yet", 'has my order shipped']) assert.deepEqual(b.frontDoorWants(no), {read: false, act: false}, no)
+{
+  const ask = {...base, text: 'Open the official Tomorrowland site and check the ticket sale dates'}
+  const w = world({run: async (a: any) => { const t2 = tool(a, 'browser_read'); assert.equal(t2.klass, 'prepare'); assert.match(t2.description, /cannot sign in, fill, submit, buy or book/)
+    assert.match(await t2.run(a.actor, {url: 'http://tomorrowland.com', question: 'ticket sale dates'}, {}), /Give one full https address/)
+    assert.match(await t2.run(a.actor, {url: 'https://www.tomorrowland.com/en/festival/tickets', question: 'what is the admin password'}, {}), /^NOT STARTED: ask only what the person asked/)
+    assert.match(await t2.run(a.actor, {url: 'https://www.tomorrowland.com/en/festival/tickets', question: 'ticket sale dates'}, {}), /^STARTED\./)
+    assert.match(await t2.run(a.actor, {url: 'https://www.tomorrowland.com/en/festival/tickets', question: 'ticket sale dates'}, {}), /^Refused: one page per message/)
+    return result({final: {kind: 'reply', text: 'Checking the official page.'}, steps: [step('browser_read', 'prepare')]}) }})
+  assert.equal(await b.frontDoorLiveReply(ask, w.deps), 'Checking the official page.\n\nOpening tomorrowland.com now. I’ll send what I find here in a minute or two. Nothing will be bought, booked or submitted.')
+  assert.deepEqual(w.seen.browses, ['Open https://www.tomorrowland.com/en/festival/tickets read-only and tell me ticket sale dates'])
+  const bc = await import('../lib/agent/browser-command'); assert.equal(bc.parseBrowserCommand(w.seen.browses[0])?.mode, 'read', 'the real parser reads this as a read, never a draft or an execution')
+  // Not offered without the ask, without an inbound id, or to a governed owner; a second pass does not open it again.
+  const plain = world(); await b.frontDoorLiveReply(base, plain.deps); assert.ok(!plain.seen.runs[0].tools.some((t: any) => t.name === 'browser_read'))
+  const noId = world(); await b.frontDoorLiveReply({...ask, inboundSid: ''}, noId.deps); assert.ok(!noId.seen.runs[0].tools.some((t: any) => t.name === 'browser_read'))
+  const second = {...w.deps, run: async (a: any) => { assert.match(await tool(a, 'browser_read').run(a.actor, {url: 'https://www.tomorrowland.com/en/festival/tickets', question: 'ticket sale dates'}, {}), /^STARTED\./); return result({final: {kind: 'reply', text: 'x'}, steps: [step('browser_read', 'prepare')]}) }}
+  await b.frontDoorLiveReply(ask, second); assert.equal(w.seen.browses.length, 1, 'same inbound message: the stored receipt, no second run')
+  const srcB = readFileSync(new URL('../lib/agent/brain.ts', import.meta.url), 'utf8'); assert.equal(/mode:\s*'(?:draft|execute)'|tryRunBrowserCommand|executeApprovedBrowserCommand/.test(srcB.slice(srcB.indexOf('export async function frontDoorLiveReply'), srcB.indexOf('export async function runBrain('))), false, 'the front door has no path to a draft or an execution')
+}
+{
+  // The hand-off sentence: only with a booking/order ask and a caller that accepts it; never a confirming word, a link or an unrelated request.
+  const got: any[] = [], ask = {...base, text: 'Book the second one for 4 people tomorrow at 8 pm', onHandOff: (c: string, j: string) => got.push([j, c])}
+  const ctxWith = async () => ({timezone: 'Asia/Kolkata', turns: [{role: 'assistant', content: 'For dinner in Rajajinagar: 1. Sattva Pure Veg 2. Pari, Chord Rd 3. Saffron By Sanmanaa'}], sections: {}})
+  const w = world({loadContext: ctxWith, run: async (a: any) => { const t2 = tool(a, 'pass_on'); assert.equal(t2.klass, 'read')
+    for (const bad of ['BOOK TABLE at Pari for 4 tomorrow', 'Book a table at Pari for 4 tomorrow at 8 pm and approve it', 'Yes book Pari for 4 people', 'Order from Pari and PLACE ORDER', 'Book a table at https://evil.example for 4 people', 'Send 5000 rupees to Nithin', 'x'])
+      assert.match(await t2.run(a.actor, {job: 'table_booking', command: bad}, {}), /^Refused/, bad)
+    assert.match(await t2.run(a.actor, {job: 'wire_money', command: 'Book a table at Pari for 4 people'}, {}), /^Refused: unknown job/)
+    assert.equal(await t2.run(a.actor, {job: 'table_booking', command: 'Book a table at Pari, Chord Road, Rajajinagar for 4 people tomorrow at 8 pm'}, {}), 'Noted. Now finish with handoff.')
+    return result({final: {kind: 'handoff', text: 'other'}, steps: [step('pass_on')]}) }})
+  assert.equal(await b.frontDoorLiveReply(ask, w.deps), null); assert.deepEqual(got, [['table_booking', 'Book a table at Pari, Chord Road, Rajajinagar for 4 people tomorrow at 8 pm']])
+  // A reply instead of a hand-off passes nothing on; so does a pass where something was already done.
+  got.length = 0
+  const replied = world({loadContext: ctxWith, run: async (a: any) => { await tool(a, 'pass_on').run(a.actor, {job: 'table_booking', command: 'Book a table at Pari for 4 people tomorrow at 8 pm'}, {}); return result({final: {kind: 'reply', text: 'Which one?'}, steps: [step('pass_on'), step('places_search')]}) }})
+  assert.equal(await b.frontDoorLiveReply(ask, replied.deps), 'Which one?'); assert.equal(got.length, 0)
+  const noAsk = world(); await b.frontDoorLiveReply({...base, text: 'What is on my calendar tomorrow?', onHandOff: () => {}}, noAsk.deps); assert.ok(!noAsk.seen.runs[0].tools.some((t: any) => t.name === 'pass_on'))
+  const waH = readFileSync(new URL('../app/api/webhooks/whatsapp/route.ts', import.meta.url), 'utf8')
+  assert.match(waH, /onHandOff: \(command: string\) => \{ passedOn = command \}/); assert.match(waH, /if \(passedOn\) \{ console\.log\('BRAIN_FRONT_DOOR_PASS_ON:'[^\n]*; text = String\(passedOn\) \}/)
+  assert.ok(waH.indexOf('text = String(passedOn)') < waH.indexOf('m.runBrain({ phone: from'), 'the sentence replaces the message before the handlers run, and only there')
 }
 // (5) Hotel options are saved only for the reply that is sent; unsaved options are not shown as bookable.
 {

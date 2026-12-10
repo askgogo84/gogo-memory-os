@@ -1496,13 +1496,18 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
     // existing brain call sits: after saved-trip memory, phone replies and event asks, before every general handler. Orders,
     // payments, bookings and approvals are never done here. One reply: if it answers, nothing below runs.
     if (!preserveFriendFlow && !callCommand && !explicitMemoryForget && !explicitGmailSearch && !explicitFlightResearch && process.env.GOGO_BRAIN_FRONT_DOOR_LIVE && numMedia <= 0 && !incoming.wasVoice && text) {
-      const looked = await import('@/lib/agent/brain').then(m => m.frontDoorLiveReply({ phone: from, telegramId: resolvedUser.telegramId, text, name: resolvedUser.name || profileName, timezone: (resolvedUser as any).timezone || null, userId: String(resolvedUser.id), whatsappId: String(resolvedUser.whatsappId || from), forwarded: forwardedMessage, inboundSid: inboundMessageSid }), () => null)
+      let passedOn: string | null = null
+      const looked = await import('@/lib/agent/brain').then(m => m.frontDoorLiveReply({ phone: from, telegramId: resolvedUser.telegramId, text, name: resolvedUser.name || profileName, timezone: (resolvedUser as any).timezone || null, userId: String(resolvedUser.id), whatsappId: String(resolvedUser.whatsappId || from), forwarded: forwardedMessage, inboundSid: inboundMessageSid, onHandOff: (command: string) => { passedOn = command } }), () => null)
       if (looked) {
         await saveConversation(resolvedUser.telegramId, 'user', text)
         await saveConversation(resolvedUser.telegramId, 'assistant', looked)
         await sendWhatsAppMessage(from, looked)
         return new NextResponse(emptyTwiml(), { status: 200, headers: { 'Content-Type': 'text/xml' } })
       }
+      // The model handed a booking or an order back with the sentence it should start from (details that lived in the
+      // conversation, spelled out). The handlers below run on that sentence; they still show the details and wait for the
+      // person's own confirming word. The sentence can never contain one (checked in frontDoorLiveReply).
+      if (passedOn) { console.log('BRAIN_FRONT_DOOR_PASS_ON:', JSON.stringify({ chars: String(passedOn).length })); text = String(passedOn) }
     }
     if (!preserveFriendFlow && !callCommand && !explicitMemoryForget && !explicitGmailSearch && !explicitFlightResearch && (globalThis as any).process?.env?.GOGO_BRAIN !== 'off' && ((globalThis as any).process?.env?.GOGO_BRAIN_USERS || (globalThis as any).process?.env?.VERCEL_ENV === 'production')) {
       const brain = await import('@/lib/agent/brain').then(m => m.runBrain({ phone: from, telegramId: resolvedUser.telegramId, text, name: resolvedUser.name || profileName, timezone: (resolvedUser as any).timezone || null, userId: String(resolvedUser.id), whatsappId: String(resolvedUser.whatsappId || from), surface: 'whatsapp', forwarded: forwardedMessage,directLiteral:!forwardedMessage&&!incoming.wasVoice&&text===originalText })).catch((err: any) => { console.error('BRAIN_FAILED:', String(err?.message || err).slice(0, 160)); return null })

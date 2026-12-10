@@ -635,7 +635,7 @@ export function frontDoorPair(turns: BrainTurn[], messageAt: number): { history:
 }
 /** A short message with a code-shaped number next to a code, PIN or password word may carry a secret: not compared. */
 export const FRONT_DOOR_CODE_WORDS = /\b(?:code|otp|pin|cvv|cvc|pass(?:word|code)?|login|passwd)\b/i
-type FrontDoorDeps = { pendingApprovals?: (telegramId: number) => Promise<number>; setReminder?: (actor: any, r: { date: string; time: string; message: string }) => Promise<string>; findMine?: (actor: any, term: string) => Promise<string>; findPlaces?: (query: string) => Promise<any[]>; hotelRates?: (actor: any, request: string) => Promise<any>; startCompare?: (actor: any, request: string) => Promise<any>; startWatch?: (actor: any, command: string, page: boolean) => Promise<any>; settleMs?: number; ops?: FrontDoorOpStore; findReminders?: (actor: any, term: string) => Promise<Array<{ message: string; remind_at: string }>>; run?: (a: any) => Promise<any>; countToday?: (telegramId: number) => Promise<number>; start?: (row: Record<string, unknown>) => Promise<string | null>; finish?: (id: string, row: Record<string, unknown>) => Promise<void>; loadContext?: typeof loadBrainContext; defer?: (job: () => Promise<void>) => Promise<void>; env?: Record<string, string | undefined>; tools?: any[]; now?: () => number; settle?: () => Promise<void>; secret?: (text: string) => Promise<boolean> }
+type FrontDoorDeps = { pendingApprovals?: (telegramId: number) => Promise<number>; setReminder?: (actor: any, r: { date: string; time: string; message: string }) => Promise<string>; findMine?: (actor: any, term: string) => Promise<string>; findPlaces?: (query: string) => Promise<any[]>; hotelRates?: (actor: any, request: string) => Promise<any>; startCompare?: (actor: any, request: string) => Promise<any>; startWatch?: (actor: any, command: string, page: boolean) => Promise<any>; settleMs?: number; queueRead?: (actor: any, command: string) => Promise<any>; ops?: FrontDoorOpStore; findReminders?: (actor: any, term: string) => Promise<Array<{ message: string; remind_at: string }>>; run?: (a: any) => Promise<any>; countToday?: (telegramId: number) => Promise<number>; start?: (row: Record<string, unknown>) => Promise<string | null>; finish?: (id: string, row: Record<string, unknown>) => Promise<void>; loadContext?: typeof loadBrainContext; defer?: (job: () => Promise<void>) => Promise<void>; env?: Record<string, string | undefined>; tools?: any[]; now?: () => number; settle?: () => Promise<void>; secret?: (text: string) => Promise<boolean> }
 export async function scheduleFrontDoorShadow(p: { phone: string; telegramId: number; text: string; name?: string | null; timezone?: string | null; userId?: string; whatsappId?: string; forwarded?: boolean }, deps: FrontDoorDeps = {}): Promise<void> {
   const env = deps.env || process.env
   const messageAt = (deps.now || Date.now)()
@@ -726,6 +726,15 @@ export const FRONT_DOOR_LIVE_TOOLS: readonly string[] = ['web_search', 'events_l
 export const FRONT_DOOR_LIVE_MS = 25_000
 export const FRONT_DOOR_REMINDERS = 5
 export const FRONT_DOOR_UNSURE = 'One step took too long and I could not confirm it. It may still have gone through, so please do not repeat it yet: say "show my reminders" or "show my watches" to check.'
+/** Whether the person's own message asks to have a site or page opened and read, or to book or order something. */
+export function frontDoorWants(text: string): { read: boolean; act: boolean } {
+  const t = String(text || '').replace(/["“”][^"“”]{0,400}["“”]/g, ' ')
+  const no = (verbs: string) => new RegExp(`\\b(?:don'?t|do\\s+not|never|stop|cancel|no\\s+need\\s+to)\\s+(?:\\w+\\s+){0,2}(?:${verbs})`, 'i').test(t)
+  return {
+    read: /\b(?:open|check|read|look\s+at|visit|go\s+to|browse)\b[^.?!]{0,60}\b(?:site|website|web\s?page|page|official|portal)\b/i.test(t) && !no('open|check|read|look|visit|go|browse'),
+    act: /\b(?:book|reserve|order|buy)\b|\bget\s+me\b|\btable\s+for\b/i.test(t) && !no('book|reserve|order|buy|get') && !/\b(?:where|status|track|did|has|have|when\s+will|is|are|show|list)\b[^.?!]{0,30}\b(?:order|orders|booking|bookings|reservation)\b/i.test(t),
+  }
+}
 /** What the person's own latest message plainly asks to have saved or started. A positive request to create one, in
  *  their own words: quoted text is ignored, and so is a question about, a list of, or a stop/negation of the same thing. */
 export function frontDoorAsks(text: string): { reminder: boolean; watch: boolean; compare: boolean } {
@@ -740,7 +749,7 @@ export function frontDoorAsks(text: string): { reminder: boolean; watch: boolean
 export const FRONT_DOOR_MINE = 'my_things_search'
 export const FRONT_DOOR_PLACES = 'places_search'
 const FRONT_DOOR_READS: readonly string[] = [...FRONT_DOOR_LIVE_TOOLS, FRONT_DOOR_MINE, FRONT_DOOR_PLACES, 'hotel_rates', 'reminders_find']
-const FRONT_DOOR_PREPARES: readonly string[] = ['reminder', 'price_compare', 'watch_start']
+const FRONT_DOOR_PREPARES: readonly string[] = ['reminder', 'price_compare', 'watch_start', 'browser_read']
 // 9 Dec live: a calendar answer came as one paragraph ("Tomorrow: 1. … 2. … 3. …"). On WhatsApp a numbered list that was
 // written on one line is put one item per line. Only when the text has no line break and counts 1, 2 in order.
 export function frontDoorLines(text: string): string {
@@ -752,6 +761,7 @@ export function frontDoorLines(text: string): string {
 export const FRONT_DOOR_HANDLERS_TITLE = 'Jobs the rest of Gogo does (finish with handoff for these; do not answer them yourself)'
 export const FRONT_DOOR_HANDLERS = [
   'Ordering food or groceries, a cart, a delivery address, anything about an order in progress or its payment (PLACE ORDER, PAID).',
+  'For a table booking, a food order or a grocery order whose details live in the conversation rather than in the message, call pass_on with the full sentence first, then handoff.',
   'Booking a restaurant table or a hotel room (BOOK …), cancelling a booking, event or movie tickets on Swiggy Scenes, a flight search, a cab (FINDING places is yours with places_search; hotel rates for dates are yours with hotel_rates).',
   'Stopping, changing or listing watches, and the status of a comparison already running (STARTING a watch or a price comparison is yours).',
   'Planning a trip or a day, and anything about a trip, booking or ticket the person already saved.',
@@ -764,7 +774,7 @@ export function frontDoorLiveFor(phone: string, env: Record<string, string | und
   const me = digits(phone)
   return !!me && String(env.GOGO_BRAIN_FRONT_DOOR_LIVE || '').split(',').map(digits).filter(Boolean).includes(me)
 }
-export async function frontDoorLiveReply(p: { phone: string; telegramId: number; text: string; name?: string | null; timezone?: string | null; userId?: string; whatsappId?: string; forwarded?: boolean; inboundSid?: string | null }, deps: FrontDoorDeps & { deadlineMs?: number } = {}): Promise<string | null> {
+export async function frontDoorLiveReply(p: { phone: string; telegramId: number; text: string; name?: string | null; timezone?: string | null; userId?: string; whatsappId?: string; forwarded?: boolean; inboundSid?: string | null; onHandOff?: (command: string, job: string) => void }, deps: FrontDoorDeps & { deadlineMs?: number } = {}): Promise<string | null> {
   const env = deps.env || process.env
   const say = (outcome: string, extra: Record<string, unknown> = {}) => { console.log('BRAIN_FRONT_DOOR_LIVE:', JSON.stringify({ outcome, ...extra })); return null }
   try {
@@ -790,7 +800,7 @@ export async function frontDoorLiveReply(p: { phone: string; telegramId: number;
     const c = { ...c0, sections: { ...c0.sections, [FRONT_DOOR_HANDLERS_TITLE]: FRONT_DOOR_HANDLERS } }
     const loop = await import('./brain-loop'), { firstSliceTools } = await import('./brain-loop-tools')
     // Explicit allowlist, and read class only: a tool that is renamed or reclassified drops out instead of slipping in.
-    const made: string[] = []; let asked = 0; const instants = new Set<string>()
+    const made: string[] = []; let asked = 0, reads = 0; const instants = new Set<string>()
     // Set when the deadline passes: a tool call that is still queued then does nothing, so a message that is handed
     // on to the old handlers is not also acted on here.
     let closed = false
@@ -920,14 +930,50 @@ export async function frontDoorLiveReply(p: { phone: string; telegramId: number;
           return (out.state === 'denied' ? 'NOT STARTED. The reason is attached under your reply in the handler\'s own words; do not say it started.\n' : 'STARTED (attached under your reply exactly as below; do not repeat it):\n') + out.text.slice(0, 500)
         })
       } }
+    // Browser, read only (owner's go, 10 Dec): the existing background public-page read (tryQueueWhatsAppPublicRead:
+    // read mode, sentinel, saved-login sites excluded, result sent on WhatsApp by the worker). Nothing is filled,
+    // submitted, bought or booked. One per message, claimed once like every other start.
+    const queueRead = deps.queueRead || (async (a: any, command: string) => (await import('./browser-command')).tryQueueWhatsAppPublicRead({ actor: a, text: command }))
+    const browse = { name: 'browser_read', klass: 'prepare', description: 'Open one public web page in Gogo\'s own browser, read only, and have what it finds sent to the person in a minute or two. Use it when they ask you to open, check or read a site or page and a web search is not enough. Give the https address and what to find out. It cannot sign in, fill, submit, buy or book. Once per message.',
+      input_schema: { type: 'object', properties: { url: { type: 'string', description: 'https address of the page' }, question: { type: 'string', description: 'What to find out on that page, in the person\'s words' } }, required: ['url', 'question'] },
+      run: async (a: any, input: Record<string, unknown>) => {
+        if (closed || reads >= 1) return 'Refused: one page per message.'
+        const url = String(input.url || '').trim(), question = String(input.question || '').replace(/\s+/g, ' ').trim().slice(0, 200)
+        if (!/^https:\/\/[a-z0-9.-]+\.[a-z]{2,}(?:[/?#]\S*)?$/i.test(url) || url.length > 300) return 'Give one full https address.'
+        if (question.length < 6 || !bound(question)) return 'NOT STARTED: ask only what the person asked for in their message.'
+        reads += 1
+        return tracked(async () => {
+          const out = await once('browser_read', '1', async () => { const got: any = await queueRead(a, `Open ${url} read-only and tell me ${question}`), words = exact(got); if (!words) return { state: 'denied' as const, text: '' }; return { state: got.status === 'failed' || got.status === 'paused' || got.blockedReason ? 'denied' as const : 'verified' as const, text: words } })
+          if (out.state === 'unknown') return UNKNOWN
+          if (!out.text) return 'NOT STARTED: that page cannot be opened this way (it may need the person\'s sign-in). Say so, or answer from a web search.'
+          attach.push(out.text)
+          return (out.state === 'denied' ? 'NOT STARTED. The reason is attached under your reply in the handler\'s own words.\n' : 'STARTED. Its confirmation is attached under your reply; the findings will arrive by themselves. Do not guess what the page says.\n') + out.text.slice(0, 400)
+        })
+      } }
+    // Booking a table and ordering food or groceries stay with their handlers. What the model may add is the sentence
+    // those handlers start from, when the person's message leans on the conversation ("book the second one at 8 for
+    // four"). The sentence is handed to the old pipeline in place of the message; the handler still shows the details
+    // and waits for the person's own confirming word, which this sentence can never contain.
+    let passed: { job: string; command: string } | null = null
+    const passOn = { name: 'pass_on', klass: 'read', description: 'Before finishing with handoff for a table booking, a food order or a grocery order, give the one plain sentence the handler should start from, with the names and details the person meant spelled out (restaurant and area, date, time, number of people; or the dish, the restaurant or store). Use it only when their message alone would not be clear to someone who has not read the conversation. Then finish with handoff. It books and orders nothing.',
+      input_schema: { type: 'object', properties: { job: { type: 'string', enum: ['table_booking', 'food_order', 'grocery_order'] }, command: { type: 'string', description: 'One plain sentence, for example "Book a table at Pari, Chord Road, Rajajinagar for 4 people tomorrow at 8 pm"' } }, required: ['job', 'command'] },
+      run: async (_a: any, input: Record<string, unknown>) => {
+        const job = String(input.job || ''), command = String(input.command || '').replace(/\s+/g, ' ').trim()
+        if (!['table_booking', 'food_order', 'grocery_order'].includes(job)) return 'Refused: unknown job.'
+        if (command.length < 8 || command.length > 240 || /https?:|www\./i.test(command)) return 'Refused: one plain sentence, no links.'
+        // The confirming words are the person's alone.
+        if (/\b(?:place\s+order|paid|pay\s+now|approved?|book\s+table|book\s+\d|confirm(?:ed)?|yes|go\s+ahead|proceed)\b/i.test(command)) return 'Refused: the sentence must describe the request, not confirm it. Only the person can confirm.'
+        if (!bound(command)) return 'Refused: the sentence must be about what the person asked for.'
+        passed = { job, command }; return 'Noted. Now finish with handoff.'
+      } }
     // A tool that saves or starts something is offered only when the person's own latest message asks for that kind of
     // thing in plain words (checked here, not left to the model), so nothing a web page or a search result says can
     // start one. An owner selected for Hachi gets only the three reviewed look-ups: the governed runtime refuses the
     // rest, and that list is not widened here.
     const governedOwner = !!currentGovernedRun() || currentGovernedForeground()?.governanceRequired === true || env.GOGO_HACHI_ENFORCEMENT === '1' && String(env.GOGO_HACHI_PERSONAL_OWNERS || '').split(',').map(x => x.trim()).includes(String(p.telegramId))
-    const asks = frontDoorAsks(text)
+    const asks = frontDoorAsks(text), wants = frontDoorWants(text)
     const tools = [...(deps.tools || firstSliceTools({ userText: text })).filter((t: any) => t.klass === 'read' && FRONT_DOOR_LIVE_TOOLS.includes(t.name)),
-      ...(governedOwner ? [] : [mine, places, hotels, due, ...(sid && asks.compare ? [compare] : []), ...(sid && asks.watch ? [watch] : []), ...(sid && asks.reminder ? [reminder] : [])])] // no inbound message id, no tool that saves or starts
+      ...(governedOwner ? [] : [mine, places, hotels, due, ...(sid && asks.compare ? [compare] : []), ...(sid && asks.watch ? [watch] : []), ...(sid && asks.reminder ? [reminder] : []), ...(sid && wants.read ? [browse] : []), ...(wants.act && p.onHandOff ? [passOn] : [])])] // no inbound message id, no tool that saves or starts
     const actor = { userId: String(p.userId || ''), legacyTelegramId: p.telegramId, whatsappId: String(p.whatsappId || p.phone), name: String(p.name || ''), timezone: c.timezone }
     const onModelCall = (e: { model: string; ms: number; ok: boolean; usage: BrainUsage }) => meterBrainCall({ telegramId: p.telegramId, source: 'brain_shadow', ...e })
     let late = false
@@ -945,12 +991,19 @@ export async function frontDoorLiveReply(p: { phone: string; telegramId: number;
     const steps: any[] = Array.isArray(r.steps) ? r.steps : []
     // Used only when it actually looked something up or saved a reminder: plain chat stays with the existing reply.
     const searched = made.length > 0 || attach.length > 0 || !!hotel || steps.some(x => x.klass === 'read' && FRONT_DOOR_READS.includes(x.tool) && x.executed && x.ok)
-    const onlyReads = steps.every(x => (x.klass === 'read' && FRONT_DOOR_READS.includes(x.tool)) || (x.klass === 'prepare' && FRONT_DOOR_PREPARES.includes(x.tool)))
+    const onlyReads = steps.every(x => (x.klass === 'read' && FRONT_DOOR_READS.includes(x.tool)) || (x.klass === 'prepare' && FRONT_DOOR_PREPARES.includes(x.tool)) || (x.klass === 'read' && x.tool === 'pass_on'))
     const words = frontDoorLines(redactSecretShapedText(String(r.final?.text || '').replace(/\u0000/g, '')).trim().slice(0, 1500))
     const why = r.governance ? 'governance_' + String(r.governance.reason || 'refused') : r.stop !== 'final' ? 'stop_' + String(r.stop) : !['reply', 'ask'].includes(r.final?.kind) ? 'final_' + String(r.final?.kind)
       : (r.prepared || []).length || !onlyReads ? 'not_read_only' : !searched ? 'no_search' : !words ? 'empty' : ''
     await finish({ message: why ? `front door live not used: ${why}` : `front door live replied after ${steps.length} tool calls`, metadata_json: { ...startRow.metadata_json, ...report, status: why ? 'not_used' : 'replied', reason: why || undefined, reminders: made.length } })
-    if (why) { closed = true; await settle(); say('not_used', { reason: why, reminders: made.length, dispatched, settled, ...report }); return saved() }
+    if (why) {
+      closed = true; await settle(); const done = saved()
+      // Nothing was done here and the model handed a booking or order back with its sentence: the old pipeline starts
+      // from that sentence. If anything was done or is unknown, the person gets that instead and nothing is passed on.
+      const pass = passed as { job: string; command: string } | null
+      if (!done && pass && why === 'final_handoff' && p.onHandOff) { say('passed_on', { job: pass.job, chars: pass.command.length, ...report }); p.onHandOff(pass.command, pass.job); return null }
+      say('not_used', { reason: why, reminders: made.length, dispatched, settled, ...report }); return done
+    }
     closed = true; await settle()
     // The hotel list is saved now, for this reply only. Unsaved options are not shown as bookable.
     const held = hotel as { text: string; save?: () => Promise<string | null> } | null
