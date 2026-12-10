@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
+import {retiredRunReason} from '../lib/agent/task-lifecycle'
 import ts from 'typescript'
 import {browserHandoffIsLive} from '../lib/agent/browser-handoff-health'
 
@@ -59,7 +60,7 @@ const db = {from(table: string) {
   return query
 }}
 const exports: any = {}
-runInNewContext(program, {exports, Date, URL, console, require: (name: string) => {
+runInNewContext(program, {exports, Date, URL, console, retiredRunReason, require: (name: string) => {
   if (name === '@/lib/commerce/task') return {readCommerceTask: async () => ({metadata_json: {state: 'browser_research', browser_runs: {zepto: row.id}}})}
   if (name === '@/lib/commerce/price-comparison') return {assertComparisonChild: async () => {parentChecks++}}
   if (name === './browser-handoff-health') return {browserHandoffIsLive: async () => live}

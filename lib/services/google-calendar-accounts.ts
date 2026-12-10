@@ -101,9 +101,10 @@ export async function fetchMergedCalendarEventsPage(accounts: CalendarAccountAcc
 }
 
 /** Same as getCalendarAccountAccess, reading the primary token from the user row. */
-export async function getAllCalendarAccountAccess(telegramId: number | string): Promise<CalendarAccountAccess[]> {
-  const { data } = await supabaseAdmin.from('users').select('google_calendar_connected,google_refresh_token').eq('telegram_id', telegramId as any).maybeSingle()
-  return getCalendarAccountAccess(telegramId, data?.google_calendar_connected ? data?.google_refresh_token : null)
+export async function getAllCalendarAccountAccess(telegramId: number | string, onUnavailable?: () => void): Promise<CalendarAccountAccess[]> {
+  const { data, error } = await supabaseAdmin.from('users').select('google_calendar_connected,google_refresh_token').eq('telegram_id', telegramId as any).maybeSingle()
+  if (error || (data?.google_calendar_connected && !data.google_refresh_token)) onUnavailable?.()
+  return getCalendarAccountAccess(telegramId, data?.google_calendar_connected ? data?.google_refresh_token : null, onUnavailable)
 }
 
 /** "Account: a@x.com" / "Accounts: a@x.com, b@y.com" lines for replies. */

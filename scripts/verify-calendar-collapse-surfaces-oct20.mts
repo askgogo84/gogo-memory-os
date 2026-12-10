@@ -127,7 +127,14 @@ assert.equal(direct.output.events.length, 6); assert.equal(direct.output.entryCo
 assert.equal((direct.text.match(/Daily Connect-Standup Call/g) || []).length, 1)
 for (const title of ['ONDC l Tipplr weekly connect', 'Cohort Connect', 'Lunch with Divya', 'Review with Nithin', 'Ops sync']) assert.ok(direct.text.includes(title), title)
 assert.doesNotMatch(direct.text, /Showing \d+ of/)
-console.log('PASS canonical reader collapses before bounding the display')
+const aggregateAsk = 'For tomorrow in Asia/Kolkata, check my connected calendars read only. Return only the total number of events, earliest start time, and whether events overlap. Leave out titles, people and locations. Do not change anything.'
+assert.equal(read.isStandaloneCalendarReadRequest(aggregateAsk), true)
+assert.equal(read.isStandaloneCalendarReadRequest(aggregateAsk + ' Then send an email.'), false)
+const aggregate = await read.executeReadOnlyCalendarStep({actor,instruction:aggregateAsk,missionText:aggregateAsk})
+assert.match(aggregate.text, /^Calendar events: 14\nEarliest timed start: .+\nOverlaps: Yes$/)
+assert.doesNotMatch(aggregate.text,/Daily Connect|Tipplr|account/i)
+assert.equal(aggregate.output.events.length,0)
+console.log('PASS canonical reader collapses before bounding the display and preserves aggregate-only output')
 
 // 2. "Plan my day" (dashboard-day) — same collapse; a daily 11:30–11:45 slot is not "ongoing" at 10:43 PM.
 const day = load('lib/dashboard/day-chat.ts', {'@/lib/dashboard/queries': {}, '@/lib/supabase-admin': {supabaseAdmin: db}, '@/lib/calendar-intervals': intervals, '@/lib/timezone': timezone, '@/lib/dashboard/session-access': {exactDashboardOwnerId}})

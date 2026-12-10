@@ -21,7 +21,8 @@ const js = ts.transpileModule(original, {
 assert.ok(source.includes('actorForTelegramId(String(run.telegram_id))'), 'approved-run callsite absent')
 assert.ok(source.includes('actorForTelegramId(String(claimed.telegram_id))'), 'background-read callsite absent')
 assert.ok(source.includes('executeApprovedBrowserCommand({ actor, runId: String(run.id) })'), 'approved browser execution absent')
-assert.ok(source.includes('sendWhatsApp(actor.whatsappId, outcome)'), 'outcome notification target absent')
+assert.ok(source.includes('notifyBrowser(actor, runId, meta, outcome)'), 'outcome must pass the exact resolved actor to delivery')
+assert.ok(source.includes('sendWhatsApp(actor.whatsappId, text)'), 'legacy sender must use the resolved actor destination')
 
 const even = {
   id: 'synthetic-even-owner', telegram_id: '9007199254740992',

@@ -11,6 +11,11 @@ const { shouldPreferSpecialistTravel } = await import('../lib/agent/specialist-r
 const now = new Date('2026-10-14T04:00:00Z')
 const tz = 'Asia/Kolkata'
 
+const shortlist = t.parseFlightBriefText('Find one-way nonstop flights from Bengaluru to Delhi on 12 December 2026 for one adult in economy. Show two departures and fares only if verified, with sources. Search only. Do not book.', now, tz)
+assert.equal(shortlist.flightOptionLimit, 2)
+assert.equal(t.flightSearchPreferences(t.flightLegs(shortlist)[0].text).flightOptionLimit, 2)
+assert.equal(t.flightSearchPreferences('Find flights from Bengaluru to Delhi for two adults.').flightOptionLimit, undefined)
+
 // Recognition: flights plus a route is a flight search, whatever the verb.
 for (const s of ['Check Singapore flight from Bangalore on 27th October', 'Flights from Bangalore to Singapore on 27 Oct', 'cheapest flight from bangalore to singapore 27th october', 'any flights bangalore → dubai tomorrow'])
   assert.equal(t.isPublicTravelResearchRequest(s), true, s)

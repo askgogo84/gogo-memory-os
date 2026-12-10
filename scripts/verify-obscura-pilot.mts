@@ -41,7 +41,7 @@ assert.match(commandSource,/await tryObscuraBrowserRead\(/)
 // 26 Oct: the public probe and the comparison attempt share the fallback deadline (verify-obscura-reach-oct26).
 assert.match(commandSource,/fallbackReadDeadline=publicReadDeadline\|\|comparisonReadDeadline/)
 assert.match(commandSource,/readDeadline:fallbackReadDeadline/)
-assert.match(commandSource,/reservePasswordHandoff:true,reserveHumanHandoff:true/)
+assert.match(commandSource,/reservePasswordHandoff:!resumeManagedSessionId,reserveHumanHandoff:!resumeManagedSessionId/)
 
 const row = (url=req.url, title='A real research page',
   text='Exact product or restaurant source evidence was observed on this page.',

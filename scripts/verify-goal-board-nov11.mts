@@ -1,6 +1,7 @@
 // Addendum 5 (Goal-to-Done), phase 1: ownership and "done" states, the Tasks › Overview board. Fixtures only.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
 const o = await import('../lib/agent/task-ownership')
 const g = await import('../lib/dashboard/goal-board')
 let checks = 0
@@ -100,8 +101,9 @@ eq(b.metrics.minutesSaved, g.TIME_SAVED_MINUTES.reminder + g.TIME_SAVED_MINUTES.
   const fs = await import('node:fs'), path = await import('node:path')
   const walk = (d: string): string[] => fs.readdirSync(d, { withFileTypes: true }).flatMap(e => e.isDirectory() ? walk(path.join(d, e.name)) : e.name.endsWith('.ts') ? [path.join(d, e.name)] : [])
   const written = new Set<string>()
-  for (const f of walk(new URL('../lib', import.meta.url).pathname)) for (const m of fs.readFileSync(f, 'utf8').matchAll(/from\('agent_runs'\)\s*\.insert\(\{[^}]{0,400}?type:\s*'([a-z_]+)'/g)) written.add(m[1])
-  for (const f of walk(new URL('../lib', import.meta.url).pathname)) { const src = fs.readFileSync(f, 'utf8'); if (/from\('agent_runs'\)\s*\.insert\(/.test(src)) for (const m of src.matchAll(/const TYPE\s*=\s*'([a-z_]+)'/g)) written.add(m[1]) }
+  const libraryFiles = walk(fileURLToPath(new URL('../lib', import.meta.url)))
+  for (const f of libraryFiles) for (const m of fs.readFileSync(f, 'utf8').matchAll(/from\('agent_runs'\)\s*\.insert\(\{[^}]{0,400}?type:\s*'([a-z_]+)'/g)) written.add(m[1])
+  for (const f of libraryFiles) { const src = fs.readFileSync(f, 'utf8'); if (/from\('agent_runs'\)\s*\.insert\(/.test(src)) for (const m of src.matchAll(/const TYPE\s*=\s*'([a-z_]+)'/g)) written.add(m[1]) }
   ok(written.size >= 18, `the scan really finds the inserts (${written.size} types)`)
   // secure_browser is handled by isBoardTask (open runs only); the rest are background or hand-over steps.
   const NOT_TASKS = new Set(['secure_browser', 'watcher', 'background_goal_review', 'workspace_drive_context', 'restaurant_reservation_slot'])

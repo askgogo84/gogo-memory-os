@@ -5,7 +5,7 @@ import {ensureManagedBrowser,managedBrowserEnabled} from './managed-browser'
 import { obscuraPilotEligible, type ObscuraRequest } from './obscura-public-read'
 import { tryObscuraPublicRead } from './obscura-pilot-runtime'
 import {ensurePersistentCommerceBrowser, COMMERCE_CDP_URL} from './persistent-commerce-browser'
-import { isLoginDestination, isLoginUrl, isBrowserLoginShell, isBrowserRegistrationBarrier, hasSignInEntry, isTitleOnlyObjective, verifiedBrowserAnswer, publicCromaProductUrl, browserEvidenceChoices, selectedBrowserEvidence, parseBrowserEvidenceResponse } from './browser-evidence'
+import { isLoginDestination, isLoginUrl, isBrowserLoginShell, isBrowserRegistrationBarrier, hasSignInEntry, isHeadingOnlyObjective, isTitleOnlyObjective, verifiedBrowserAnswer, publicCromaProductUrl, browserEvidenceChoices, selectedBrowserEvidence, parseBrowserEvidenceResponse } from './browser-evidence'
 import { blockedHostsLogLine } from './browser-blocked-hosts'
 import { completeAgentPlanPrompt, completeVisionPrompt } from './planner-provider'
 import { Sandbox } from '@vercel/sandbox'
@@ -114,6 +114,8 @@ export type SecureBrowserResult = {
   // For an account sign-up with a generated password: whether it was saved to the Vault.
   signupVault?:SignupVaultResult
   url:string
+  // 6 Dec: set only with stopAtReservegoWidget, when the first page embeds a ReserveGo widget; nothing was clicked.
+  reservegoWidgetUrl?:string
   sourceUrl?:string
   originalUrl?:string
   handoffReservation?:string
@@ -477,6 +479,32 @@ async function model(page){
 // 16 Oct: the person's sign-in code (texted by Swiggy, Amazon…) typed into the code box of the page Gogo left open.
 // It arrives as a command-scoped variable, is typed key by key, and is never logged, returned or stored.
 /** Product name + first price after it, as exact page text, when the page is the requested model's product page. */
+/** 7 Dec live: Croma's iPhone 17 (256GB, Black) page read "This item has been discontinued" and showed no price, and
+ *  the person was told only "couldn't find a confirmed price". True when the page is the asked product's own page and
+ *  says, right after its name, that it is discontinued / unavailable / out of stock, before any price. Pure. */
+export function productPageUnavailable(objective:string,title:string,pageText:string):boolean{
+  const ask=String(objective||'').match(/^Find the listed price of this product on [^:]{2,40}: "([^"]{2,200})"/)
+  if(!ask)return false
+  const heading=String(title||'').replace(/^Buy\s+/i,'').replace(/\s*(?:\s:\s*Amazon\.in\b.*|\s-\s*Buy at\b.*|\sOnline\b.*|\s-\s*Croma\b.*|\s\|.*)$/i,'').trim()
+  if(heading.length<12||!productIdentityMatches(ask[1],heading))return false
+  const text=String(pageText||'').replace(/\s+/g,' ')
+  const at=text.indexOf(heading)
+  if(at<0)return false
+  const near=text.slice(at+heading.length,at+heading.length+160).split('₹')[0]
+  return /\b(?:this item has been discontinued|discontinued|currently unavailable|out of stock|sold out|no longer available)\b/i.test(near)
+}
+/** Store-page diagnostics for a delivery-location box that will not close (Blinkit, 7 Dec). Public store text only:
+ *  field labels, the text around the location prompt, nearby control labels and the last actions taken. Pure. */
+export function locationBoxState(page:any,actionLog:any[]=[]){
+  const text=String(page?.text||'').replace(/\s+/g,' ')
+  const at=text.search(/\b(?:delivery\s+(?:location|address)|your location|detect my location|use my current location)\b/i)
+  const fields=(page?.forms||[]).flatMap((f:any)=>f.inputs||[]).map((i:any)=>String(i.label||i.name||'').slice(0,50)+(i.value?'='+String(i.value).slice(0,20):'')).slice(0,8)
+  const controls=(page?.controls||[]).map((c:any)=>String(c.label||'').replace(/\s+/g,' ').slice(0,60)).filter((l:string)=>/\b(?:location|address|detect|pincode|bengaluru|bangalore|karnataka|india|\d{6})\b/i.test(l)).slice(0,12)
+  const last=(actionLog||[]).slice(-4).map((a:any)=>String(a?.kind||'')+':'+String(a?.status||'')+':'+String(a?.detail||a?.label||a?.selector||'').replace(/\s+/g,' ').slice(0,50))
+  return {fields,near:at<0?'':text.slice(Math.max(0,at-80),at+320),controls,controlCount:(page?.controls||[]).length,last}
+}
+/** Waves a read may spend entering a delivery pincode it was given before it pauses for the person. */
+export const LOCATION_ENTRY_WAVES=5
 export function comparisonReadEvidenceMatches(objective:string,evidence:string):boolean{
   const subject=String(objective||'').match(/^Find the listed price of this product on [^:]{2,40}: "([^"]{2,200})"/)?.[1]
   if(!subject)return true
@@ -594,7 +622,11 @@ export function productPagePriceEvidence(objective:string,title:string,pageText:
   // 16 Oct 9:02 pm live: the first ₹ after the name was not the selling price. Prefer the price marked
   // "(Incl. all Taxes)"; otherwise the first ₹ that is not an EMI, saving, MRP or "off" figure.
   const after=text.slice(at+heading.length,at+heading.length+6000)
-  const spans=[...after.matchAll(/₹\s?\d[\d,]*(?:\.\d{1,2})?[^₹]{0,60}/g)].map(m=>({span:m[0].trim(),before:after.slice(Math.max(0,m.index!-25),m.index!)}))
+  // 7 Dec live: Flipkart's iPhone 17 page read "Top Discount of the Sale ₹82,900 +₹299 Protect Promise Fee Buy at ₹78,900".
+  // The sale banner is a label, not a discount amount, so it no longer hides the selling price; and an amount
+  // added with "+" (the Protect Promise Fee) is a fee, never the item price.
+  const spans=[...after.matchAll(/₹\s?\d[\d,]*(?:\.\d{1,2})?[^₹]{0,60}/g)].map(m=>({span:m[0].trim(),before:after.slice(Math.max(0,m.index!-25),m.index!).replace(/\b(?:Top\s+)?Discount of the Sale\b/i,' ')}))
+    .filter(x=>!/\+\s*$/.test(x.before)&&!/^₹\s?\d[\d,]*(?:\.\d{1,2})?\s*Protect Promise Fee\b/i.test(x.span))
   // 16 Oct live: Reliance prints "MRP ₹89,900.00 (Inclusive of all taxes)"; the MRP is not the selling price.
   const notMrp=(x:{before:string})=>!/\b(?:MRP|M\.R\.P|was|save|saving|EMI|off|cashback|discount)\b[^₹]*$/i.test(x.before)
   const listed=spans.find(x=>notMrp(x)&&/^₹\s?\d[\d,]*(?:\.\d{1,2})?\s*\(?\s*Incl/i.test(x.span))
@@ -602,7 +634,10 @@ export function productPagePriceEvidence(objective:string,title:string,pageText:
     // "Flat off ₹500" / "10% off up to ₹1,500" are offer amounts; "Extra ₹3000 off ₹26,990" is the selling price (offerAmountBefore).
     ||spans.find(x=>!/\b(?:MRP|M\.R\.P|save|saving|EMI|from|starting|cashback|discount)\b[^₹]*$/i.test(x.before)&&!offerAmountBefore(x.before)&&!/(?:\b(?:delivery|handling|platform|convenience|packaging|surge|small cart)\s*)?\b(?:fee|charges?)\s*:?\s*$|\btip\s*:?\s*$/i.test(x.before)&&!/^₹\s?\d[\d,]*(?:\.\d{1,2})?\s*(?:\/\s*m(?:o|onth)?\b|per month|off\b|EMI\b|or\b|x\s?\d|\/\s*\d|per\s*\d|(?:delivery|handling|platform)?\s*(?:fee|charges?)\b|with\s+\w+\s+(?:pass|one|plus|membership))/i.test(x.span))
   if(!listed)return miss('no_price_after_heading')
-  const span=listed.span.replace(/\s+(?:MRP|M\.R\.P)\b.*$/i,'').trim()
+  // "₹82,900 +₹299 Protect Promise Fee": the fee stays attached as exact page text (the comparison reports it as
+  // "+ ₹299 Protect Promise Fee"); a bare "₹82,900" is too short to be accepted as a page quote.
+  const withFee=/\+\s*$/.test(listed.span)?(text.slice(text.indexOf(listed.span,at)).match(/^₹\s?\d[\d,]*(?:\.\d{1,2})?\s*\+\s*₹\s?\d[\d,]*(?:\.\d{1,2})?\s*Protect Promise Fee\b/i)?.[0]||''):''
+  const span=withFee||listed.span.replace(/\s+(?:MRP|M\.R\.P)\b.*$/i,'').replace(/\s*\+\s*$/,'').trim()
   // 13 Nov live: a grocery price like "₹325" is 4 characters; the old length>=6 floor dropped every price under ₹1,000.
   return /^₹\s?\d/.test(span)&&text.includes(span)?(pack?[heading,pack,span]:[heading,span]):miss('span_not_in_text')
 }
@@ -890,13 +925,19 @@ async function model(page){
       if(!/^₹\s?\d/.test(price))price=price?rupee(price):'';
       return name&&price&&name.length>=6?{name:name.slice(0,300),price:price.slice(0,40)}:undefined;
     }catch{return undefined}})();
+    const primaryHeadings=openDialog?[]:Array.from(document.querySelectorAll('h1,[role="heading"][aria-level="1"]'))
+      .filter(el=>visible(el)&&!el.closest('[aria-hidden="true"],[inert]')&&getComputedStyle(el).opacity!=='0')
+      .map(el=>clean(el.innerText)).filter(Boolean);
+    const primaryHeading=primaryHeadings.length===1&&primaryHeadings[0].length<=300?primaryHeadings[0]:undefined;
     return {
-      url:location.href,title:document.title,
+      url:location.href,title:document.title,primaryHeading,
       ...(flightEvidence?{flightEvidence}:{}),
       ...(productEvidence?{productEvidence}:{}),
       ...(activeDialog?{activeDialog:clean(activeDialog.getAttribute('aria-label')||activeDialog.getAttribute('aria-labelledby')||'Public flight picker')}:{}),
       text:((openDialog?'[Open dialog] '+String(openDialog.innerText||'').trim()+'\n\n':'')+String(document.body?.innerText||'')).replace(/\r\n?/g,'\n').replace(/[^\S\n]+/g,' ').trim().slice(0,18000),
       links:Array.from(document.querySelectorAll('a[href]')).filter(actionable).map(a=>({text:clean(a.textContent).slice(0,180),href:a.href})).sort((a,b)=>relevance(b.text)-relevance(a.text)).slice(0,100),
+      // 6 Dec: an embedded ReserveGo booking widget, so a slot read can use its public times feed instead of clicking.
+      reservegoWidgets:Array.from(document.querySelectorAll('iframe[src],a[href]')).map(el=>String(el.getAttribute('src')?el.src:el.href||'')).filter(u=>/^https:\/\/widget\.reservego\.co\/reserveOutlets\/[a-f0-9]{24}(?:[/?#]|$)/i.test(u)).slice(0,5),
       controls,
       forms:[...Array.from(document.forms).filter(form=>visible(form)||Array.from(form.querySelectorAll('input,textarea,select')).some(visible)),...(Array.from(document.querySelectorAll('input,textarea,select')).some(el=>!el.form&&actionable(el))?[document.body]:[])].slice(0,16).map(f=>({
         action:f.action||location.href,method:(f.method||'get').toLowerCase(),
@@ -1316,6 +1357,7 @@ async function instagramPublicRead(page,url,navTimeout){
     // Managed action waves run under the same owner lock and retain dynamic DOM.
     // Cross-request commerce resume additionally requires the task marker below.
     if((__env.GOGO_BROWSER_CDP_URL||payload.reservationPublicRead)&&!payload.keepAlive&&payload.reusePage){if(!page.url().startsWith('http'))throw new Error('browser_live_session_expired');reuse=true;}
+    if(payload.sameOriginResume&&(!reuse||new URL(page.url()).origin!==new URL(payload.url).origin))throw new Error('browser_live_session_expired');
     if(payload.keepAlive){
       const fs=require('fs');let active='';try{active=fs.readFileSync('${SANDBOX_WORKDIR}/commerce-active-task','utf8')}catch{}
       if(payload.reusePage){if(active!==payload.taskId||!page.url().startsWith('http'))throw new Error('browser_live_session_expired');reuse=true;}
@@ -1754,7 +1796,7 @@ export async function ensureBrowserSessionWindow(sandbox:any,keepAlive=false){
   if(remaining<window)await sandbox.extendTimeout(Math.ceil(window-remaining))
 }
 
-async function getComputer(userId:string,targetUrl:string,keepAlive=false,reservationPublicRead?:PublicReservationReadScope){
+async function getComputer(userId:string,targetUrl:string,keepAlive=false,reservationPublicRead?:PublicReservationReadScope,resumeSessionId?:string){
   const canonicalUserId=await canonicalBrowserOwnerId(userId)
   const name=userSandboxName(reservationPublicRead?canonicalUserId+':restaurant-public-read':canonicalUserId)
   const sandbox=await Sandbox.getOrCreate({
@@ -1767,7 +1809,7 @@ async function getComputer(userId:string,targetUrl:string,keepAlive=false,reserv
   // Extend only after ownership is acquired, before bootstrap or any page work.
   await ensureBrowserSessionWindow(sandbox,keepAlive)
   await ensureBrowserRuntime(sandbox,!reservationPublicRead&&managedBrowserEnabled()?{'*.browserbase.com':[]}: {})
-  if(!reservationPublicRead)managed=await ensureManagedBrowser(sandbox,name,targetUrl,keepAlive)
+  if(!reservationPublicRead)managed=await ensureManagedBrowser(sandbox,name,targetUrl,keepAlive,userId,resumeSessionId)
   if(reservationPublicRead||keepAlive&&!managed)await ensurePersistentCommerceBrowser(sandbox,targetUrl,reservationPublicRead)
   await sandbox.writeFiles([
     {path:`${SANDBOX_WORKDIR}/gogo-browser.js`,content:Buffer.from(BROWSER_SCRIPT)},
@@ -1879,10 +1921,10 @@ async function attemptVaultCode(params:{sandbox:any;url:string;code:string;manag
   return JSON.parse(lines[lines.length-1])
 }
 
-async function inspect(userId:string,url:string,keepAlive=false,taskId='',reusePage=false,readDeadline?:number,reservationPublicRead?:PublicReservationReadScope,reservationVenueOnly=false){
-  const {sandbox,name,releaseOwnerLock,managed}=await getComputer(userId,url,keepAlive,reservationPublicRead)
+async function inspect(userId:string,url:string,keepAlive=false,taskId='',reusePage=false,readDeadline?:number,reservationPublicRead?:PublicReservationReadScope,reservationVenueOnly=false,resumeSessionId?:string){
+  const {sandbox,name,releaseOwnerLock,managed}=await getComputer(userId,url,keepAlive,reservationPublicRead,resumeSessionId)
   try{
-  const payload=Buffer.from(JSON.stringify({url,mode:'read',actions:[],keepAlive,taskId,reusePage,readDeadline,reservationPublicRead:Boolean(reservationPublicRead),reservationVenueOnly})).toString('base64')
+  const payload=Buffer.from(JSON.stringify({url,mode:'read',actions:[],keepAlive,taskId,reusePage:reusePage||!!resumeSessionId,sameOriginResume:!!resumeSessionId,readDeadline,reservationPublicRead:Boolean(reservationPublicRead),reservationVenueOnly})).toString('base64')
   const result=await sandbox.runCommand({cmd:'bash',args:['-lc',`cd ${SANDBOX_WORKDIR} && node gogo-browser.js "$1"`,'--',payload],env:{...browserProxyEnv(url),...managed?.env}} as any)
   if(result.exitCode===124&&readDeadline!==undefined)throw new Error('browser_read_deadline')
   if(result.exitCode!==0)throw new Error(`secure_browser_read_failed:${safeText(await result.stderr(),700)}`)
@@ -2284,6 +2326,12 @@ export async function assessReadOutcome(objective:string,page:any,diagnose:(even
     (typeof detectHumanAuthGate==='function'&&detectHumanAuthGate(page).required)){
     diagnose({phase:'assessment',reason:'source_unusable'});return null
   }
+  if(isHeadingOnlyObjective(objective)){
+    const heading=typeof page.primaryHeading==='string'?safeText(page.primaryHeading,300):''
+    const body=safeText(page.text,18000)
+    if(!heading||detectProviderAccessBlock(page)||/^(?:loading|please wait|just a moment)(?:[.!…\s]|$)/i.test(heading)||!body.includes(heading))return null
+    return heading
+  }
   if(productLinkNeedsDetail(objective,page.url)){diagnose({phase:'assessment',reason:'needs_product_detail'});return null}
   if(/\b(?:link|url)\b/i.test(objective)&&!browserSourceUrl(page.url)){diagnose({phase:'assessment',reason:'source_unusable'});return null}
   // Google keeps selected airports, date, cabin and passenger count in ARIA
@@ -2331,6 +2379,9 @@ export async function assessReadOutcome(objective:string,page:any,diagnose:(even
     if(direct){diagnose({phase:'assessment',reason:'verified',pageChars:pageText.length});return direct}
   }
   const directPrice=productPagePriceEvidence(objective,title,pageText,productLines.length===2?{name:productLines[0],price:productLines[1]}:null)
+  // The store lists the asked item without a price (discontinued / out of stock): recorded as a fixed code so the
+  // comparison can say so. The read itself still fails; no price is ever inferred.
+  if(!directPrice&&productPageUnavailable(objective,title,pageText))diagnose({phase:'assessment',reason:'item_unavailable'})
   if(directPrice){
     // The reader matched on whitespace-collapsed text, so verify against the same form (line breaks inside a price were the miss).
     const flat=pageText.replace(/\s+/g,' ')
@@ -2492,7 +2543,8 @@ export async function tryObscuraBrowserRead(
   }
 }
 
-export async function runSecureBrowser(params:{userId:string;runId?:string;accountCreation?:boolean;providerBooking?:boolean;rehearsal?:boolean;slotCheck?:boolean;bookingPhone?:string|null;bookingOtp?:string|null;loginCode?:string|null;phoneLogin?:{number:string;telegramId:string}|null;url:string;objective:string;mode:BrowserMode;vaultCredentialId?:string|null;objectiveTrust?:TrustClass;reserveHumanHandoff?:boolean;reservePasswordHandoff?:boolean;keepAlive?:boolean;keepAliveOwner?:string;sessionTaskId?:string;resumePage?:boolean;recoverFlightSearch?:boolean;reservationPublicRead?:boolean;reservationVenueOnly?:boolean;restaurantReservationExecution?:boolean;readDeadline?:number;publicOnly?:boolean;googleDiningDiscovery?:{restaurant:string}}):Promise<SecureBrowserResult>{
+export async function runSecureBrowser(params:{userId:string;runId?:string;accountCreation?:boolean;providerBooking?:boolean;rehearsal?:boolean;slotCheck?:boolean;bookingPhone?:string|null;bookingOtp?:string|null;loginCode?:string|null;phoneLogin?:{number:string;telegramId:string}|null;url:string;objective:string;mode:BrowserMode;vaultCredentialId?:string|null;objectiveTrust?:TrustClass;reserveHumanHandoff?:boolean;reservePasswordHandoff?:boolean;keepAlive?:boolean;keepAliveOwner?:string;sessionTaskId?:string;resumePage?:boolean;resumeManagedSessionId?:string;recoverFlightSearch?:boolean;reservationPublicRead?:boolean;reservationVenueOnly?:boolean;restaurantReservationExecution?:boolean;stopAtReservegoWidget?:boolean;readDeadline?:number;publicOnly?:boolean;googleDiningDiscovery?:{restaurant:string}}):Promise<SecureBrowserResult>{
+  if(params.resumeManagedSessionId&&(params.mode!=='read'||params.keepAlive||params.reservationPublicRead||params.publicOnly))throw new Error('browser_live_session_expired')
   if(params.reservationVenueOnly&&(!params.reservationPublicRead||!reserveXPublicVenueId(params.url)))throw new Error('restaurant_venue_read_scope_invalid')
   if(params.reservationPublicRead){
     if(params.mode!=='read'||params.keepAlive||params.resumePage||params.accountCreation||params.providerBooking||params.reserveHumanHandoff||params.reservePasswordHandoff)throw new Error('restaurant_public_read_scope_invalid')
@@ -2509,6 +2561,7 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
   if(typeof capabilityPaused==='function'){
     if(params.providerBooking===true&&capabilityPaused('booking'))throw new Error('capability_paused:booking')
     if(capabilityPaused('logged_in_browser')){
+      if(params.resumeManagedSessionId)throw new Error('capability_paused:logged_in_browser')
       if(params.providerBooking===true||params.accountCreation===true||(params.mode!=='read'&&String(params.vaultCredentialId||'').trim()))throw new Error('capability_paused:logged_in_browser')
       if(params.mode==='read'&&!params.publicOnly)params={...params,publicOnly:true,vaultCredentialId:null,phoneLogin:null}
     }
@@ -2519,7 +2572,7 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
   const readDeadline=params.mode==='read'?Math.min(Date.now()+(publicFlightRead?FLIGHT_READ_BUDGET_MS:READ_BUDGET_MS),Number.isFinite(params.readDeadline)?params.readDeadline!:Infinity):undefined
   // The optional public read shares the original read budget and has no
   // authority to intercept a saved login, handoff, booking or execution.
-  const obscuraResult=readDeadline!==undefined&&!params.googleDiningDiscovery&&!params.reservationPublicRead
+  const obscuraResult=readDeadline!==undefined&&!params.googleDiningDiscovery&&!params.reservationPublicRead&&!params.resumeManagedSessionId
     ? await tryObscuraBrowserRead(params,readDeadline):null
   if(obscuraResult)return obscuraResult
   const readDiagnostics:BrowserReadDiagnostic[]=[]
@@ -2547,12 +2600,18 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
     if(!['http:','https:'].includes(target.protocol))throw new Error('browser_url_not_http')
     if(params.keepAlive&&!params.sessionTaskId)throw new Error('persistent_browser_task_required')
     const reservationPublicRead=params.reservationPublicRead?reservationPublicReadScope(target.toString()):undefined
-    const first=await inspect(params.keepAlive?(params.keepAliveOwner||params.userId+':commerce'):params.userId,target.toString(),params.keepAlive,params.sessionTaskId,params.resumePage,readDeadline,reservationPublicRead,params.reservationVenueOnly)
+    const first=await inspect(params.keepAlive?(params.keepAliveOwner||params.userId+':commerce'):params.userId,target.toString(),params.keepAlive,params.sessionTaskId,params.resumePage,readDeadline,reservationPublicRead,params.reservationVenueOnly,params.resumeManagedSessionId)
     releaseOwnerLock=first.releaseOwnerLock
     activeSandbox=first.sandbox
     releaseManaged=first.managed?.release
     let page=first.page
     if(params.reservationVenueOnly)return {status:'completed',url:safeText(page.url,1200),title:safeText(page.title,300),summary:'',pageText:safeText(page.text,2000),forms:[],actions:[],sandboxName:first.name}
+    // 6 Dec: a venue page that embeds ReserveGo (Toit's did) is read through the widget's public times feed by the
+    // caller; driving the 3-step widget one click per planning round ran out the read deadline. Read mode only.
+    if(params.stopAtReservegoWidget&&params.mode==='read'){
+      const widget=(Array.isArray((page as any).reservegoWidgets)?(page as any).reservegoWidgets:[]).find((u:unknown)=>typeof u==='string'&&/^https:\/\/widget\.reservego\.co\/reserveOutlets\/[a-f0-9]{24}(?:[/?#]|$)/i.test(u))
+      if(widget){console.log('RESERVEGO_WIDGET_SEEN:',JSON.stringify({host:safeText(new URL(page.url).hostname,120)}));return {status:'completed',url:safeText(page.url,1200),title:safeText(page.title,300),summary:'',pageText:'',forms:[],actions:[],sandboxName:first.name,reservegoWidgetUrl:widget}}
+    }
     const blockedHostsAll:Record<string,number>={}
     const failedWhyAll:Record<string,string>={}
     const mergeBlocked=(p:any)=>{if(p&&p.blockedHosts)for(const [h,n] of Object.entries(p.blockedHosts))blockedHostsAll[h]=(blockedHostsAll[h]||0)+(Number(n)||0);if(p&&p.failedWhy)for(const [h,w] of Object.entries(p.failedWhy))if(!failedWhyAll[h]&&/^[a-z0-9.-]{1,120}$/i.test(h))failedWhyAll[h]=String(w||'').replace(/[^A-Za-z0-9_:. -]/g,'').slice(0,40)}
@@ -2913,7 +2972,13 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
         return {status:'blocked',url:safeText(page.url||target,1200),originalUrl:params.url,handoffReservation,title:safeText(page.title,300),summary,pageText:'Gogo paused before authentication. No password, OTP, passkey or payment-auth value was requested, inferred or stored.',forms:[],actions:normalizeActionLog(actionLog),sandboxName:first.name,blockReason:'human_auth_required',authReason:reason,credentialSelectionRequired}
       }
 
-      if(params.mode==='read'&&needsBrowserDeliveryLocation(page)){
+      // 7 Dec live: "Compare Amul butter 500g on Zepto and Blinkit for 560086" stopped at Blinkit's location box with
+      // no step taken, although the read had been given the pincode to enter. When the objective carries a delivery
+      // pincode, the first waves may set it (type it, pick the first suggestion); setting a delivery location is not
+      // a purchase. If the box is still there after that, the read pauses as before (and the final check below holds).
+      const pincodeGiven=/\benter [1-9]\d{5}\b/.test(String(params.objective||''))
+      if(params.mode==='read'&&needsBrowserDeliveryLocation(page)&&pincodeGiven&&wave<LOCATION_ENTRY_WAVES)console.log('BROWSER_LOCATION_ENTRY:',JSON.stringify({runId:params.sessionTaskId||null,wave,...locationBoxState(page,actionLog)}))
+      if(params.mode==='read'&&needsBrowserDeliveryLocation(page)&&!(pincodeGiven&&wave<LOCATION_ENTRY_WAVES)){
         const handoffReservation=params.reserveHumanHandoff===true?await releaseOwnerLock.reserveHandoff():undefined
         return {status:'blocked',url:safeText(page.url||target,1200),originalUrl:params.url,handoffReservation,
           title:safeText(page.title,300),summary:'Choose your delivery location in the provider browser, then resume this same task. Prices and availability depend on that location.',
@@ -2930,6 +2995,11 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
       if(params.googleDiningDiscovery){
         diningObservation=googleDiningObservation(page,params.googleDiningDiscovery.restaurant)
         if(diningObservation){readAnswer='Observed restaurant booking options on Google Maps. Availability and booking are not confirmed.';assessedReadPage=page;break}
+      }
+      if(params.mode==='read'&&!params.googleDiningDiscovery&&isHeadingOnlyObjective(params.objective)){
+        readAnswer=await withinReadBudget(readDeadline,()=>assessReadOutcome(params.objective,page,diagnose))
+        assessedReadPage=page
+        break
       }
       if(params.mode==='read'&&!params.googleDiningDiscovery&&wave>0&&(!flightProgress||flightProgress.rowSignals)){
         readAnswer=await withinReadBudget(readDeadline,()=>assessReadOutcome(params.objective,page,diagnose))
@@ -3326,6 +3396,7 @@ export async function runSecureBrowser(params:{userId:string;runId?:string;accou
     if(finalHumanCheck&&finalProviderBlock&&params.reserveHumanHandoff===true)return {status:'blocked',url:safeText(page.url||target,1200),originalUrl:params.url,handoffReservation:await releaseOwnerLock.reserveHandoff(),title:safeText(page.title,300),summary:finalHumanCheck,pageText:'Gogo paused at a human verification check. Nothing was submitted.',forms:[],actions:normalizeActionLog(actionLog),sandboxName:first.name,blockReason:'human_auth_required',authReason:'captcha'}
     if(finalProviderBlock)return {status:'blocked',url:safeText(page.url||target,1200),title:safeText(page.title,300),summary:finalProviderBlock,pageText:'',forms:[],actions:normalizeActionLog(actionLog),sandboxName:first.name,blockReason:'provider_access_limited'}
     if(params.mode==='read'&&needsBrowserDeliveryLocation(page)){
+      console.log('BROWSER_LOCATION_STILL_OPEN:',JSON.stringify({runId:params.sessionTaskId||null,...locationBoxState(page,actionLog)}))
       const handoffReservation=params.reserveHumanHandoff===true?await releaseOwnerLock.reserveHandoff():undefined
       return {status:'blocked',url:safeText(page.url||target,1200),originalUrl:params.url,handoffReservation,
         title:safeText(page.title,300),summary:'Choose your delivery location in the provider browser, then resume this same task. Prices and availability depend on that location.',

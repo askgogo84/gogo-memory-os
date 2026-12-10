@@ -71,7 +71,7 @@ import { tryProductDiscovery } from '@/lib/agent/product-discovery'
 import { mayBeAccountRequest, mentionsExternalAccountCreation, parseAccountProfile, parseExternalAccountRequest, parseLooseAccountProfile, tryRunExternalAccountFlow } from '@/lib/agent/external-account'
 import { contextualizeSavedItemReply } from '@/lib/agent/contextual-association'
 import { observeShadowBrainTurn, type ShadowBrainObservation } from '@/lib/agent/shadow-brain'
-import { jevClarificationReply, promotedJevIntent, recordJevRoutingHint } from '@/lib/agent/jev-router'
+import { jevClarificationReply, promotedJevIntent, recordJevRoutingHint, sameChatReminderCommand } from '@/lib/agent/jev-router'
 import { isFollowUpCommand, isFollowUpAnswer } from '@/lib/agent/follow-up-command'
 import { autoResolveOpenLoopsFromTurn, captureExplicitOpenLoopFromTurn, captureJevOpenLoopFromTurn, isOpenLoopActionCandidate, isOpenLoopQuery, isOpenLoopResolutionCandidate } from '@/lib/agent/open-loops'
 import { recordShadowRouterOutcome } from '@/lib/agent/shadow-router-outcome'
@@ -101,7 +101,8 @@ import { indexMemory } from '@/lib/services/memory-index'
 import { buildThrowbackLine, isThrowbackReply, handleThrowbackReply, getLastAssistantMessage } from '@/lib/bot/handlers/throwback'
 import { detectPreferenceForget, forgetPreference } from '@/lib/bot/handlers/preferences'
 import { handleBucketCommand } from '@/lib/bot/handlers/shared-memory'
-import { parsePdfTicket, parseImageTicket, classifyPdfDocument, readAndSummarizePdfDocument, type PdfClass } from '@/lib/services/pdf-reader'
+import { parsePdfTicket, parseImageTicket, classifyPdfDocument, isReadOnlyPdfCaption, readAndSummarizePdfDocument, type PdfClass } from '@/lib/services/pdf-reader'
+import { redactSecretShapedText } from '@/lib/bot/memory-redaction'
 import { persistAndRemindTicket } from '@/lib/services/travel-tickets'
 import { saveDocumentNote, saveTicketDocument, deriveNoteTitleFromReader } from '@/lib/services/document-store'
 import { tryHandleAssetSave, isAssetRetrievalCommand, buildAssetRetrievalReply, buildAssetFieldReply, isTicketRetrievalAsk, buildTicketRetrievalReply } from '@/lib/services/asset-memory'
@@ -279,7 +280,9 @@ const TASTE_GATE=/^\s*(?:(?:please\s+)?(?:remember|note|save|forget|avoid|keep|m
 export async function POST(req: NextRequest) {
   // QA: replies to simulated messages (MessageSid SMqa…) are logged as QA_REPLY.
   const qaSid=String((await req.clone().formData().catch(()=>null))?.get('MessageSid')||'')
-  return runWithQaTrace(qaSid,()=>handleWhatsAppPost(req))
+  return runWithQaTrace(qaSid,()=> (globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT==='1'
+    ?import('@/lib/agent/governed-run-context').then(m=>m.withGovernedForeground(()=>handleWhatsAppPost(req)))
+    :handleWhatsAppPost(req))
 }
 
 async function makeDocWasLastReply(telegramId: number | string) {
@@ -389,6 +392,7 @@ async function handleWhatsAppPost(req: NextRequest) {
 
     const resolvedUser = await resolveUser({ channel: 'whatsapp', externalUserId: from, userName: profileName })
     meterAs(resolvedUser.telegramId, 'whatsapp')
+    if((globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT==='1')await import('@/lib/agent/governed-run-context').then(m=>m.bindGovernedForegroundOwner(resolvedUser.telegramId))
 
     brainUserKey = `user:${resolvedUser.telegramId}`
     // Several photos forwarded together arrive as separate webhooks while the first is still
@@ -909,11 +913,18 @@ async function handleWhatsAppPost(req: NextRequest) {
 
     // ── PDF / Document handler (BEFORE voice transcription) ──────────────
     if (numMedia > 0 && firstMediaUrl && (firstMediaType.includes('pdf') || firstMediaType.includes('document'))) {
+      const readOnly = isReadOnlyPdfCaption(bodyText)
       // Type-neutral: at this point we don't yet know whether it's a ticket.
       await sendWhatsAppMessage(from, '📄 Reading your document...')
       try {
         const accountSid = process.env.TWILIO_ACCOUNT_SID!
         const authToken = process.env.TWILIO_AUTH_TOKEN!
+
+        if (readOnly) {
+          const reply = await readAndSummarizePdfDocument({mediaUrl:firstMediaUrl,accountSid,authToken,userCaption:bodyText,readOnly:true})
+          await sendWhatsAppMessage(from,redactSecretShapedText(reply))
+          return new NextResponse(emptyTwiml(), { status: 200, headers: { 'Content-Type': 'text/xml' } })
+        }
 
         // Classify the first page before assuming it's a travel ticket. Non-tickets
         // (leases, licences, bills, forms…) go to the summarise-and-save note path,
@@ -981,6 +992,10 @@ async function handleWhatsAppPost(req: NextRequest) {
         }
       } catch (err: any) {
         console.error('PDF_PARSE_ERROR:', err?.message)
+        if (readOnly) {
+          await sendWhatsAppMessage(from, 'I could not reliably read that PDF. Try a clearer copy or paste the fields you want read.')
+          return new NextResponse(emptyTwiml(), { status: 200, headers: { 'Content-Type': 'text/xml' } })
+        }
         await sendWhatsAppMessage(from, `📄 I received your PDF but had trouble reading it.
 
 Tell me the details and I'll save + set reminders:
@@ -1167,6 +1182,198 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
       const offered = await import('@/lib/agent/image-offer').then(m => m.isImageOfferReply(text) ? m.takeImageOffer(String(resolvedUser.telegramId), text) : null, () => null)
       if (offered) text = offered
     }
+    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /\bdeliver it back in this chat\b/i.test(text)) {
+      const reminder = sameChatReminderCommand(text)
+      if (reminder) {
+        const reply = await processIncomingMessage({channel:'whatsapp',externalUserId:from,text:reminder,userName:profileName,messageType:'text',memorySource:'derived',memorySurface:'whatsapp',messageId:inboundMessageSid || null})
+        await sendWhatsAppMessage(from,reply.text)
+        return new NextResponse(emptyTwiml(),{status:200,headers:{'Content-Type':'text/xml'}})
+      }
+    }
+    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /^(?:please\s+)?(?:draft|preview|write)\b.*\btest call (?:plan|script)\b/i.test(text)) {
+      const draft = await import('@/lib/agent/voice-call').then(m => m.draftSelfAudioCall(text))
+      if (draft) {
+        await saveConversation(resolvedUser.telegramId,'user',text)
+        await saveConversation(resolvedUser.telegramId,'assistant',draft)
+        await sendWhatsAppMessage(from,draft)
+        return new NextResponse(emptyTwiml(),{status:200,headers:{'Content-Type':'text/xml'}})
+      }
+    }
+    // 4 Dec (owner: cart from chat, and no need to say "Swiggy"). Same two checks as the Dashboard route.
+    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /^\s*(?:(?:add|pick|choose|select|take|order)\s+)?(?:the\s+)?(?:(?:option|number|no\.?|item)\s*)?#?\s*(?:[1-5](?:st|nd|rd|th)?|first|second|third|fourth|fifth)(?:\s+(?:one|option|item))?(?:\s+please)?\s*[.!]?\s*$|^\s*replace(?:\s+(?:it|cart|my cart|the cart))?[.!]?\s*$/i.test(originalText)) {
+      const foodPick: any = await import('@/lib/commerce/swiggy-food-cart').then((m: any) => typeof m?.tryFoodCartPick === 'function' ? m.tryFoodCartPick({telegramId: resolvedUser.telegramId, text: originalText, surface: 'whatsapp'}) : null)
+        .catch((err: any) => { console.error('SWIGGY_FOOD_CART_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+      if (foodPick?.text) {
+        await saveConversation(resolvedUser.telegramId, 'user', text)
+        await saveConversation(resolvedUser.telegramId, 'assistant', foodPick.text)
+        await sendWhatsAppMessage(from, foodPick.text)
+        return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
+      }
+    }
+    // 6 Dec (owner: one flow for a trip). "Plan a trip to Goa next weekend": live hotels (BOOK n), live fares as a
+    // follow-up, things to do and weather in one reply. Nothing is booked here. Typed text only.
+    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /^\s*(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+|can you\s+|could you\s+)?(?:help me\s+)?(?:plan|organi[sz]e|arrange)\s+(?:a\s+|my\s+|our\s+|me\s+a\s+|us\s+a\s+)?(?:short\s+|quick\s+|family\s+|weekend\s+)?(?:trip|getaway|holiday|vacation|break)\s+to\s/i.test(originalText)) {
+      const tripReply: any = await import('@/lib/agent/trip-planner').then(async (m: any) => typeof m?.tryPlanTrip === 'function' ? m.tryPlanTrip({
+        actor: await resolveAgentActor({ telegramId: String(resolvedUser.telegramId), whatsappId: resolvedUser.whatsappId || from, surface: 'whatsapp' }), surface: 'whatsapp', text: originalText}) : null)
+        .catch((err: any) => { console.error('TRIP_PLAN_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+      if (tripReply?.text) {
+        await saveConversation(resolvedUser.telegramId, 'user', text)
+        await saveConversation(resolvedUser.telegramId, 'assistant', tripReply.text)
+        await sendWhatsAppMessage(from, tripReply.text)
+        return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
+      }
+    }
+    // 6 Dec: "cancel my hotel" shows the cost of cancelling; only CANCEL HOTEL, answering it, cancels. Typed text only.
+    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /^\s*(?:(?:please\s+)?cancel\s+(?:my|the)\s+(?:hotel|stay)\b|cancel\s+hotel\s*[.!]*\s*$)/i.test(originalText)) {
+      const cancelReply: any = await import('@/lib/agent/hotel-booking').then((m: any) => typeof m?.tryHotelCancel === 'function' ? m.tryHotelCancel({telegramId: resolvedUser.telegramId, text: originalText}) : null)
+        .catch((err: any) => { console.error('HOTEL_CANCEL_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+      if (cancelReply?.text) {
+        await saveConversation(resolvedUser.telegramId, 'user', text)
+        await saveConversation(resolvedUser.telegramId, 'assistant', cancelReply.text)
+        await sendWhatsAppMessage(from, cancelReply.text)
+        return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
+      }
+    }
+    // 6 Dec (owner: all use cases live). "BOOK 2" after a live hotel list: prebook that offer and send the private
+    // payment link. Binds only to the hotel list it answers; otherwise the module returns nothing. Typed text only.
+    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /^\s*book\s+(?:hotel\s+|option\s+|#)?[1-5]\s*[.!]*\s*$/i.test(originalText)) {
+      const hotelReply: any = await import('@/lib/agent/hotel-booking').then((m: any) => typeof m?.tryHotelBooking === 'function' ? m.tryHotelBooking({telegramId: resolvedUser.telegramId, text: originalText, surface: 'whatsapp'}) : null)
+        .catch((err: any) => { console.error('HOTEL_BOOKING_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+      if (hotelReply?.text) {
+        await saveConversation(resolvedUser.telegramId, 'user', text)
+        await saveConversation(resolvedUser.telegramId, 'assistant', hotelReply.text)
+        await sendWhatsAppMessage(from, hotelReply.text)
+        return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
+      }
+    }
+    // 6 Dec (owner: all use cases live). Event tickets: "book 2 tickets for <event>", then a show number, BOOK TICKETS
+    // and PAID, each bound only to the step Gogo just showed; otherwise the module returns nothing. Typed text only.
+    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /^\s*(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+)?(?:(?:can|could)\s+you\s+)?(?:book|buy|get(?:\s+me)?)\s+(?:\d{1,2}|an?|one|two|three|four|five|six|seven|eight|nine|ten)\s+tickets?\s+(?:for|to)\s|^\s*book\s+(?:the\s+)?tickets?\s*[.!]*\s*$|^\s*(?:option\s+|number\s+|#)?\d{1,2}\s*[.!]*\s*$|^\s*(?:paid|i(?:'ve| have)? paid|payment (?:is )?done|done paying|check (?:my |the )?payment)\s*[.!]*\s*$/i.test(originalText)) {
+      const ticketReply: any = await import('@/lib/commerce/scenes-tickets').then((m: any) => typeof m?.tryEventTickets === 'function' ? m.tryEventTickets({telegramId: resolvedUser.telegramId, text: originalText, surface: 'whatsapp'}) : null)
+        .catch((err: any) => { console.error('EVENT_TICKETS_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+      if (ticketReply?.text) {
+        await saveConversation(resolvedUser.telegramId, 'user', text)
+        await saveConversation(resolvedUser.telegramId, 'assistant', ticketReply.text)
+        await sendWhatsAppMessage(from, ticketReply.text)
+        return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
+      }
+    }
+    // 5 Dec (owner: order from chat with a payment link). "Place my Instamart order" shows the live cart; PLACE ORDER
+    // and PAID bind only to the summary or payment message they answer. Typed text only, never voice.
+    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /^\s*(?:place order|paid|i(?:'ve| have)? paid|payment (?:is )?done|done paying|i have made the payment|check (?:my |the )?payment|check\s*out|(?:please\s+)?(?:place|confirm|check\s*out|order|buy)\s+(?:(?:my|the|an?|this)\s+(?:(?:instamart|grocery|groceries|swiggy\s+food|food|swiggy)\s+)?(?:order|cart)(?:\s+(?:on|from|in)\s+instamart)?|it|this|these|them)(?:\s+now)?)\s*[.!]*\s*$/i.test(originalText)) {
+      const orderReply: any = await import('@/lib/commerce/instamart-order').then((m: any) => typeof m?.tryInstamartOrder === 'function' ? m.tryInstamartOrder({telegramId: resolvedUser.telegramId, text: originalText, surface: 'whatsapp'}) : null)
+        .catch((err: any) => { console.error('INSTAMART_ORDER_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+        || await import('@/lib/commerce/food-order').then((m: any) => typeof m?.tryFoodOrder === 'function' ? m.tryFoodOrder({telegramId: resolvedUser.telegramId, text: originalText, surface: 'whatsapp'}) : null)
+        .catch((err: any) => { console.error('FOOD_ORDER_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+      if (orderReply?.text) {
+        await saveConversation(resolvedUser.telegramId, 'user', text)
+        await saveConversation(resolvedUser.telegramId, 'assistant', orderReply.text)
+        await sendWhatsAppMessage(from, orderReply.text)
+        return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
+      }
+    }
+    // 5 Dec (owner: full booking). A time or BOOK TABLE binds only while Gogo's last message was the table times or
+    // the booking summary; otherwise the module returns nothing and the message carries on as usual.
+    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /^\s*(?:(?:book|reserve)\s+(?:(?:it|the table|a table)\s+)?(?:(?:for|at)\s+)?)?\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)\s*[.!]*\s*$|^\s*book\s+(?:the\s+)?table\s*[.!]*\s*$/i.test(originalText)) {
+      const tableReply: any = await import('@/lib/commerce/swiggy-dineout-book').then((m: any) => typeof m?.tryTableBookingReply === 'function' ? m.tryTableBookingReply({telegramId: resolvedUser.telegramId, text: originalText, surface: 'whatsapp'}) : null)
+        .catch((err: any) => { console.error('SWIGGY_TABLE_BOOK_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+      if (tableReply?.text) {
+        await saveConversation(resolvedUser.telegramId, 'user', text)
+        await saveConversation(resolvedUser.telegramId, 'assistant', tableReply.text)
+        await sendWhatsAppMessage(from, tableReply.text)
+        return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
+      }
+    }
+    // 5 Dec production: "What is in my Swiggy cart" was answered by general chat ("I can't see your cart"). Read-only.
+    if (!forwardedMessage && !preserveFriendFlow && /^\s*(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+)?(?:(?:can|could)\s+you\s+)?(?:what|show|view|check|see|read|open)\b[^\n]{0,60}\bcart\b/i.test(originalText)) {
+      const cartView: any = await import('@/lib/commerce/swiggy-cart-view').then((m: any) => typeof m?.trySwiggyCartView === 'function' ? m.trySwiggyCartView({telegramId: resolvedUser.telegramId, text: originalText}) : null)
+        .catch((err: any) => { console.error('SWIGGY_CART_VIEW_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+      if (cartView?.text) {
+        await saveConversation(resolvedUser.telegramId, 'user', text)
+        await saveConversation(resolvedUser.telegramId, 'assistant', cartView.text)
+        await sendWhatsAppMessage(from, cartView.text)
+        return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
+      }
+    }
+    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /^(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+|pls\s+)?(?:(?:can|could|will)\s+you\s+)?(?:please\s+)?(?:order|buy|get|add|find|show\s+(?!(?:me\s+)?(?:my|all|the|our|your)\b)|i\s|i')/i.test(originalText) && !/\b(?:swiggy|instamart|dineout|scenes|zomato|zepto|blinkit)\b/i.test(originalText)) {
+      const chooser: any = await import('@/lib/commerce/provider-choice').catch(() => null)
+      const ready = typeof chooser?.defaultProviderReady === 'function' ? await chooser.defaultProviderReady(resolvedUser.telegramId) : false
+      const kind = ready && typeof chooser?.classifyCommerceAsk === 'function' ? chooser.classifyCommerceAsk(originalText) : null
+      const sentence = kind === 'grocery' ? chooser.groceryOrderSentence(originalText) : null
+      const defaulted: any = kind === 'food'
+        ? await import('@/lib/commerce/swiggy-food-chat').then((m: any) => m.trySwiggyFoodChat({telegramId: resolvedUser.telegramId, text: originalText, defaultProvider: true, surface: 'whatsapp'})).catch((err: any) => { console.error('SWIGGY_FOOD_CHAT_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+        : sentence
+          ? await import('@/lib/commerce/instamart-chat').then((m: any) => m.tryInstamartChat({telegramId: resolvedUser.telegramId, text: sentence, surface: 'whatsapp'})).catch((err: any) => { console.error('INSTAMART_CHAT_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+          : null
+      if (defaulted?.text) {
+        await saveConversation(resolvedUser.telegramId, 'user', text)
+        await saveConversation(resolvedUser.telegramId, 'assistant', defaulted.text)
+        await sendWhatsAppMessage(from, defaulted.text)
+        return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
+      }
+    }
+    // 4 Dec: tables and events with no provider named, for accounts with Swiggy connected (see provider-choice.ts).
+    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /\btables?\b.{0,80}\b(?:at|in)\s+\S|\b(?:concerts?|gigs?|live\s+music|comedy|stand-?up|part(?:y|ies)|karaoke|open\s+mics?|workshops?|festivals?|events?)\b.{0,60}\b(?:in|near|around)\s+\S/i.test(originalText) && !/\b(?:remind|reminder|calendar|meetings?|schedule|invite|rsvp|my|add|create|flight|hotel|train|cab|mail|inbox|connected|accounts?|watch|monitor|saved?)\b/i.test(originalText) && !/\b(?:swiggy|instamart|dineout|scenes|zomato|zepto|blinkit)\b/i.test(originalText)) {
+      const chooser: any = await import('@/lib/commerce/provider-choice').catch(() => null)
+      const table = typeof chooser?.tableSentence === 'function' ? chooser.tableSentence(originalText) : null
+      const scene = !table && typeof chooser?.eventsSentence === 'function' ? chooser.eventsSentence(originalText) : null
+      const outing: any = (table || scene) && typeof chooser?.defaultProviderReady === 'function' && await chooser.defaultProviderReady(resolvedUser.telegramId)
+        ? await (table
+          ? import('@/lib/commerce/swiggy-dineout-chat').then((m: any) => m.trySwiggyDineoutChat({telegramId: resolvedUser.telegramId, text: table}))
+          : import('@/lib/commerce/swiggy-scenes-chat').then((m: any) => m.trySwiggyScenesChat({telegramId: resolvedUser.telegramId, text: scene}))).catch((err: any) => { console.error('SWIGGY_OUTING_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+        : null
+      // A table ask that never named Dineout, for a venue Dineout does not list or has no slots for, continues to the
+      // venue's own booking page.
+      if (outing?.text && !(table && (outing.notFound || outing.noSlots))) {
+        await saveConversation(resolvedUser.telegramId, 'user', text)
+        await saveConversation(resolvedUser.telegramId, 'assistant', outing.text)
+        await sendWhatsAppMessage(from, outing.text)
+        return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
+      }
+    }
+    const dineout = !forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /\bdineout\b/i.test(originalText)
+      ? await import('@/lib/commerce/swiggy-dineout-chat').then(module => module.trySwiggyDineoutChat({telegramId: resolvedUser.telegramId, text: originalText}))
+      // Swiggy Scenes (events) is a read-only lookup with the same shape of reply.
+      : !forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && /\bscenes\b/i.test(originalText)
+        ? await import('@/lib/commerce/swiggy-scenes-chat').then(module => module.trySwiggyScenesChat({telegramId: resolvedUser.telegramId, text: originalText}))
+        : null
+    if (dineout) {
+      await saveConversation(resolvedUser.telegramId, 'user', text)
+      await saveConversation(resolvedUser.telegramId, 'assistant', dineout.text)
+      await sendWhatsAppMessage(from, dineout.text)
+      return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
+    }
+    const instamartLookup = !forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && text === originalText && /\binstamart\b/i.test(text)
+      ? await import('@/lib/commerce/instamart-chat').then(module => module.tryInstamartLookup?.(resolvedUser.telegramId, text)).catch(() => null)
+      : null
+    if (instamartLookup) {
+      await saveConversation(resolvedUser.telegramId, 'user', text)
+      await saveConversation(resolvedUser.telegramId, 'assistant', instamartLookup.text)
+      await sendWhatsAppMessage(from, instamartLookup.text)
+      return new NextResponse(emptyTwiml(), {status: 200, headers: {'Content-Type': 'text/xml'}})
+    }
+    if (!forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && text === originalText && /^what (?:heading|title) did you find\b/i.test(text)) {
+      const recalled = await import('@/lib/agent/browser-result-recall').then(module => module.tryRecallBrowserMetadata(resolvedUser.telegramId, text))
+      if (recalled) {
+        await saveConversation(resolvedUser.telegramId,'user',text)
+        await saveConversation(resolvedUser.telegramId,'assistant',recalled)
+        await sendWhatsAppMessage(from,recalled)
+        return new NextResponse(emptyTwiml(),{status:200,headers:{'Content-Type':'text/xml'}})
+      }
+    }
+    const readNamedSwiggyFood = async (request: string, explicitProvider = false) => {
+      if (!/\bswiggy\b/i.test(request) || /\b(?:instamart|dineout)\b/i.test(request)) return null
+      return import('@/lib/commerce/swiggy-food-chat').then(m => m.trySwiggyFoodChat({ telegramId: resolvedUser.telegramId, text: request, explicitProvider }))
+        .catch((err: any) => { console.error('SWIGGY_FOOD_CHAT_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+    }
+    const checkedFoodText = !forwardedMessage && !preserveFriendFlow && !incoming.wasVoice && text === originalText ? text : null
+    const namedSwiggyFood = checkedFoodText === null ? null : await readNamedSwiggyFood(checkedFoodText, true)
+    if (namedSwiggyFood) {
+      await saveConversation(resolvedUser.telegramId, 'user', text)
+      await saveConversation(resolvedUser.telegramId, 'assistant', namedSwiggyFood.text)
+      await sendWhatsAppMessage(from, namedSwiggyFood.text)
+      return new NextResponse(emptyTwiml(), { status: 200, headers: { 'Content-Type': 'text/xml' } })
+    }
     // Context-first brain (lib/agent/brain.ts): reads the conversation and saved context BEFORE any keyword rule.
     // It answers, asks one question, or rewrites the message into an explicit instruction for the handlers below.
     // Canary users only; exact commands (yes/approve/1/2/3) and any failure keep today's pipeline untouched.
@@ -1272,8 +1479,38 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
         return new NextResponse(emptyTwiml(), { status: 200, headers: { 'Content-Type': 'text/xml' } })
       }
     }
-    if (!preserveFriendFlow && !callCommand && (globalThis as any).process?.env?.GOGO_BRAIN !== 'off' && ((globalThis as any).process?.env?.GOGO_BRAIN_USERS || (globalThis as any).process?.env?.VERCEL_ENV === 'production')) {
-      const brain = await import('@/lib/agent/brain').then(m => m.runBrain({ phone: from, telegramId: resolvedUser.telegramId, text, name: resolvedUser.name || profileName, timezone: (resolvedUser as any).timezone || null, userId: String(resolvedUser.id), whatsappId: String(resolvedUser.whatsappId || from), surface: 'whatsapp', forwarded: forwardedMessage })).catch((err: any) => { console.error('BRAIN_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+    if (/^(?:remember|show|forget) (?:my )?dated preference\b/i.test(text)) {
+      const reply = !forwardedMessage && !incoming.wasVoice && text === originalText
+        ? await (await import('@/lib/agent/dated-preferences')).handleDatedPreference(
+          resolvedUser.telegramId, text, 'whatsapp', (resolvedUser as any).timezone || undefined)
+        : 'Type the dated preference command directly to manage it.'
+      await sendWhatsAppMessage(from, reply)
+      return new NextResponse(emptyTwiml(), { status: 200, headers: { 'Content-Type': 'text/xml' } })
+    }
+    const explicitMemoryForget = !forwardedMessage && /^forget\s+that\s+\S/i.test(text.trim())
+    const explicitGmailSearch = !forwardedMessage && /^(?:please\s+)?(?:search\s+(?:my\s+)?(?:connected\s+)?(?:gmail|inbox)\s+for|find\s+(?:my\s+)?e-?mails?\s+(?:from|about))\b/i.test(text.trim())
+    const explicitFlightResearch = !forwardedMessage && /^(?:please\s+)?find\s+(?:(?:me|non[- ]?stop|direct|one[- ]way)\s+)*flights?\s+from\b/i.test(text.trim()) && /[.!?]\s+do not book[.!]?$/i.test(text.trim())
+    // Front door, live (owner's decision, 9 Dec): for an owner listed in GOGO_BRAIN_FRONT_DOOR_LIVE (off unless set) the
+    // model sees a typed message first. It may look things up (web, the person's events and calendar) and set the
+    // person's own reminders; every other job it hands back, and then the handlers below run exactly as before. It sits where the
+    // existing brain call sits: after saved-trip memory, phone replies and event asks, before every general handler. Orders,
+    // payments, bookings and approvals are never done here. One reply: if it answers, nothing below runs.
+    if (!preserveFriendFlow && !callCommand && !explicitMemoryForget && !explicitGmailSearch && !explicitFlightResearch && process.env.GOGO_BRAIN_FRONT_DOOR_LIVE && numMedia <= 0 && !incoming.wasVoice && text) {
+      let passedOn: string | null = null
+      const looked = await import('@/lib/agent/brain').then(m => m.frontDoorLiveReply({ phone: from, telegramId: resolvedUser.telegramId, text, name: resolvedUser.name || profileName, timezone: (resolvedUser as any).timezone || null, userId: String(resolvedUser.id), whatsappId: String(resolvedUser.whatsappId || from), forwarded: forwardedMessage, inboundSid: inboundMessageSid, onHandOff: (command: string) => { passedOn = command } }), () => null)
+      if (looked) {
+        await saveConversation(resolvedUser.telegramId, 'user', text)
+        await saveConversation(resolvedUser.telegramId, 'assistant', looked)
+        await sendWhatsAppMessage(from, looked)
+        return new NextResponse(emptyTwiml(), { status: 200, headers: { 'Content-Type': 'text/xml' } })
+      }
+      // The model handed a booking or an order back with the sentence it should start from (details that lived in the
+      // conversation, spelled out). The handlers below run on that sentence; they still show the details and wait for the
+      // person's own confirming word. The sentence can never contain one (checked in frontDoorLiveReply).
+      if (passedOn) { console.log('BRAIN_FRONT_DOOR_PASS_ON:', JSON.stringify({ chars: String(passedOn).length })); text = String(passedOn) }
+    }
+    if (!preserveFriendFlow && !callCommand && !explicitMemoryForget && !explicitGmailSearch && !explicitFlightResearch && (globalThis as any).process?.env?.GOGO_BRAIN !== 'off' && ((globalThis as any).process?.env?.GOGO_BRAIN_USERS || (globalThis as any).process?.env?.VERCEL_ENV === 'production')) {
+      const brain = await import('@/lib/agent/brain').then(m => m.runBrain({ phone: from, telegramId: resolvedUser.telegramId, text, name: resolvedUser.name || profileName, timezone: (resolvedUser as any).timezone || null, userId: String(resolvedUser.id), whatsappId: String(resolvedUser.whatsappId || from), surface: 'whatsapp', forwarded: forwardedMessage,directLiteral:!forwardedMessage&&!incoming.wasVoice&&text===originalText })).catch((err: any) => { console.error('BRAIN_FAILED:', String(err?.message || err).slice(0, 160)); return null })
       if (brain?.reply) {
         await saveConversation(resolvedUser.telegramId, 'user', text)
         await saveConversation(resolvedUser.telegramId, 'assistant', brain.reply)
@@ -1315,8 +1552,7 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
     }
 
     // 22 Nov: Swiggy Food (read-only search and menu, then the Swiggy app). Returns null while Swiggy access is off.
-    const swiggyFoodChat: any = (/\bswiggy\b/i.test(text) && !/\b(?:instamart|dineout)\b/i.test(text)) ? await import('@/lib/commerce/swiggy-food-chat').catch(() => null) : null
-    const swiggyFood = typeof swiggyFoodChat?.trySwiggyFoodChat === 'function' ? await Promise.resolve().then(() => swiggyFoodChat.trySwiggyFoodChat({ telegramId: resolvedUser.telegramId, text })).catch((err: any) => { console.error('SWIGGY_FOOD_CHAT_FAILED:', String(err?.message || err).slice(0, 160)); return null }) : null
+    const swiggyFood = text === checkedFoodText ? null : await readNamedSwiggyFood(text)
     if (swiggyFood) {
       await saveConversation(resolvedUser.telegramId, 'user', text)
       await saveConversation(resolvedUser.telegramId, 'assistant', swiggyFood.text)
@@ -1677,8 +1913,9 @@ _"${originalText}"_
         return new NextResponse(emptyTwiml(), { status: 200, headers: { 'Content-Type': 'text/xml' } })
       }
     }
+    // Dated stay requests skip this shortcut (mirrors lib/agent/dated-stay.ts, inlined because route harnesses stub imports).
     // Local places: Google local results in the area asked (same as the dashboard).
-    if (text.length <= 200 && (/^(?:(?:a|an|the|some|good|best|top|nice|cheap|open|veg|non-veg|\d{1,2})\s+){0,3}\b(restaurants?|caf(?:e|é)s?|coffee (?:shops?|places?)|bars?|pubs?|breweries|brewery|bakery|bakeries|places? to eat|dhabas?|darshinis?|mess(?:es)?|biryani|dosa|pizza|burgers?|ice ?cream|desserts?|sweets? shops?|gyms?|salons?|spas?|parks?|hospitals?|clinics?|pharmac(?:y|ies)|chemists?|hotels?|stays?|co-?working spaces?|malls?|supermarkets?|barbers?|barber ?shops?|dentists?|dental clinics?|doctors?|pediatricians?|dermatologists?|physiotherapists?|plumbers?|electricians?|carpenters?|mechanics?|car service(?: centres?| centers?)?|bike service(?: centres?| centers?)?|tailors?|laundr(?:y|ies)|dry cleaners?|vets?|veterinar(?:y|ians?)(?: clinics?)?|pet shops?|opticians?|florists?|atms?|petrol (?:pumps?|bunks?)|ev chargers?|charging stations?)\b\s*(?:near|nearby|in|around|close to)\b/i.test(text) || text.length <= 200 && /^(?:please\s+)?(?:can you\s+|could you\s+)?(?:suggest|recommend|find|show|list|give me|what are|which are|any|best|top|good|nice|where can i)\b/i.test(text)&&/\b(?:restaurants?|caf|bars?\b|pubs?|bakery|bakeries|dhaba|darshini|biryani|dosa|pizza|gyms?|salons?|spas?|hospitals?|clinics?|pharmac|hotels?|malls?|supermarkets?|places? to eat|coffee|brewer|ice ?cream|dessert|barber|dentist|dental|doctor|pediatrician|dermatologist|physio|plumber|electrician|carpenter|mechanic|car service|bike service|tailor|laundr|dry clean|vets?\b|veterinar|pet shop|optician|florist|atms?\b|petrol|ev charg|charging station)/i.test(text)&&(/\b(?:in|near|around|at)\s+[a-z]/i.test(text)||/\b(?:nearby|near\s+by|close\s+by)\b/i.test(text))&&!/\b(?:shows?|showtimes?|movies?|films?|screening|tickets?|seats?|playing)\b/i.test(text))) {
+    if (text.length <= 200 && !(/\b(?:hotels?|stays?|resorts?|homestays?|hostels?)\b/i.test(text)&&/\b\d{1,2}(?:st|nd|rd|th)?\s*(?:to|-|–|until|till)\s*\d{1,2}(?:st|nd|rd|th)?\s+[a-z]{3,9}\b|\b\d{4}-\d{2}-\d{2}\b|\b\d+\s+adults?\b|\bper\s+night\b|\bcheck[\s-]?(?:in|out)\b/i.test(text))&&(/^(?:(?:a|an|the|some|good|best|top|nice|cheap|open|veg|non-veg|\d{1,2})\s+){0,3}\b(restaurants?|caf(?:e|é)s?|coffee (?:shops?|places?)|bars?|pubs?|breweries|brewery|bakery|bakeries|places? to eat|dhabas?|darshinis?|mess(?:es)?|biryani|dosa|pizza|burgers?|ice ?cream|desserts?|sweets? shops?|gyms?|salons?|spas?|parks?|hospitals?|clinics?|pharmac(?:y|ies)|chemists?|hotels?|stays?|co-?working spaces?|malls?|supermarkets?|barbers?|barber ?shops?|dentists?|dental clinics?|doctors?|pediatricians?|dermatologists?|physiotherapists?|plumbers?|electricians?|carpenters?|mechanics?|car service(?: centres?| centers?)?|bike service(?: centres?| centers?)?|tailors?|laundr(?:y|ies)|dry cleaners?|vets?|veterinar(?:y|ians?)(?: clinics?)?|pet shops?|opticians?|florists?|atms?|petrol (?:pumps?|bunks?)|ev chargers?|charging stations?)\b\s*(?:near|nearby|in|around|close to)\b/i.test(text) || text.length <= 200 && /^(?:please\s+)?(?:can you\s+|could you\s+)?(?:suggest|recommend|find|show|list|give me|what are|which are|any|best|top|good|nice|where can i)\b/i.test(text)&&/\b(?:restaurants?|caf|bars?\b|pubs?|bakery|bakeries|dhaba|darshini|biryani|dosa|pizza|gyms?|salons?|spas?|hospitals?|clinics?|pharmac|hotels?|malls?|supermarkets?|places? to eat|coffee|brewer|ice ?cream|dessert|barber|dentist|dental|doctor|pediatrician|dermatologist|physio|plumber|electrician|carpenter|mechanic|car service|bike service|tailor|laundr|dry clean|vets?\b|veterinar|pet shop|optician|florist|atms?\b|petrol|ev charg|charging station)/i.test(text)&&(/\b(?:in|near|around|at)\s+[a-z]/i.test(text)||/\b(?:nearby|near\s+by|close\s+by)\b/i.test(text))&&!/\b(?:shows?|showtimes?|movies?|films?|screening|tickets?|seats?|playing)\b/i.test(text))) {
       const pl: any = await import('@/lib/agent/places-context').catch(() => null)
       const out = pl?.answerPlacesWithContext ? await Promise.resolve().then(() => pl.answerPlacesWithContext({ text, telegramId: String(resolvedUser.telegramId) })).catch(() => null) : null
       if (typeof out === 'string' && out) {
@@ -1753,6 +1990,41 @@ _"${originalText}"_
         await saveConversation(resolvedUser.telegramId, 'user', text)
         await saveConversation(resolvedUser.telegramId, 'assistant', pendingAnswer.text)
         await sendWhatsAppMessage(from, pendingAnswer.text)
+        return new NextResponse(emptyTwiml(), { status: 200, headers: { 'Content-Type': 'text/xml' } })
+      }
+    }
+
+    if (!preserveFriendFlow && explicitMemoryForget && isMemoryControlCommand(text)) {
+      const reply = await buildMemoryControlReply(resolvedUser.telegramId, text)
+      await saveConversation(resolvedUser.telegramId, 'user', text)
+      await saveConversation(resolvedUser.telegramId, 'assistant', reply)
+      await sendWhatsAppMessage(from, reply)
+      return new NextResponse(emptyTwiml(), { status: 200, headers: { 'Content-Type': 'text/xml' } })
+    }
+
+    if (!preserveFriendFlow && explicitGmailSearch) {
+      const actor = await resolveAgentActor({ telegramId: String(resolvedUser.telegramId), whatsappId: resolvedUser.whatsappId || from, surface: 'whatsapp' })
+      const reply = await import('@/lib/agent/same-brain').then(m => m.tryExplicitGmailSearch(actor, text))
+      if (reply) {
+        await saveConversation(resolvedUser.telegramId, 'user', text)
+        await saveConversation(resolvedUser.telegramId, 'assistant', reply)
+        await sendWhatsAppMessage(from, reply)
+        return new NextResponse(emptyTwiml(), { status: 200, headers: { 'Content-Type': 'text/xml' } })
+      }
+    }
+
+    if (!preserveFriendFlow && explicitFlightResearch) {
+      const { shouldPreferSpecialistTravel, tryRunTravelResearch } = await import('@/lib/agent/travel-research')
+      const travel = shouldPreferSpecialistTravel(text) ? await tryRunTravelResearch({
+        actor: await resolveAgentActor({ telegramId: String(resolvedUser.telegramId), whatsappId: resolvedUser.whatsappId || from, surface: 'whatsapp' }),
+        surface: 'whatsapp',
+        text,
+      }) : null
+      if (travel) {
+        await recordShadowRouterOutcome({ telegramId: resolvedUser.telegramId, surface: 'whatsapp', eventId: inboundMessageSid, actualHandler: travel.handledBy, actualCapability: 'travel', status: travel.status, runId: travel.runId || null }).catch(() => {})
+        await saveConversation(resolvedUser.telegramId, 'user', text)
+        await saveConversation(resolvedUser.telegramId, 'assistant', travel.text)
+        await sendWhatsAppMessage(from, travel.text)
         return new NextResponse(emptyTwiml(), { status: 200, headers: { 'Content-Type': 'text/xml' } })
       }
     }
@@ -2482,7 +2754,7 @@ _Reminder cancelled._`
     }
 
     await sendThinkingIfNeeded(from, text)
-    const result = await processIncomingMessage({ channel: 'whatsapp', externalUserId: from, text, userName: profileName, messageType: incoming.wasVoice ? 'voice' : 'text', messageId: inboundMessageSid || null, pendingQuestionChecked: pendingQuestionCheckedFor === text, eventsChecked: eventsCheckedFor === text, semantic: brainObservation?.jev })
+    const result = await processIncomingMessage({ channel: 'whatsapp', externalUserId: from, text, userName: profileName, messageType: incoming.wasVoice ? 'voice' : 'text', memorySource:forwardedMessage?'forwarded':!incoming.wasVoice&&text===originalText?'direct':'derived',memorySurface:'whatsapp', messageId: inboundMessageSid || null, pendingQuestionChecked: pendingQuestionCheckedFor === text, eventsChecked: eventsCheckedFor === text, semantic: brainObservation?.jev })
     await recordShadowRouterOutcome({
       telegramId:resolvedUser.telegramId,
       surface:'whatsapp',

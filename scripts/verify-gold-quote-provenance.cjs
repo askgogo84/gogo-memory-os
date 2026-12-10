@@ -36,6 +36,16 @@ check('a dated past quote never becomes today\'s price',()=>{
 check('valid dated purity quotes retain amount, unit, date and source',()=>{
  const result=answer('1. Bangalore rates\nAs of 18 October 2026: 24K gold per gram ₹14000; 22K gold per gram ₹12800\nSource: https://synthetic.invalid/current');assert.match(result,/24K: ₹14,?000(?:\.00)?\b/);assert.match(result,/22K: ₹12,?800(?:\.00)?\b/);assert.match(result,/per gram|per 1 ?g|\/g\b/i);assert.match(result,/18 October 2026|18 Oct 2026|2026-10-18/);assert.match(result,/https:\/\/synthetic\.invalid\/current/);
 });
+check('a request for specific purities excludes unrequested quotes and reports missing ones',()=>{
+ const context='1. Bangalore rates\nAs of 18 October 2026: 24K gold per gram ₹14000; 22K gold per gram ₹12800; 18K gold per gram ₹10000\nSource: https://synthetic.invalid/current';
+ const result=actual.formatGoldAnswer('Gold rate today in Bangalore. Show 22K and 24K.',context);
+ assert.match(result,/24K: ₹14,?000/);
+ assert.match(result,/22K: ₹12,?800/);
+ assert.doesNotMatch(result,/18K/);
+ const missing=actual.formatGoldAnswer('Gold rate today in Bangalore. Show 22K and 24K.',context.replace('22K gold per gram ₹12800; ',''));
+ assert.match(missing,/couldn't verify a per-gram quote for 22K/);
+ assert.doesNotMatch(missing,/18K/);
+});
 check('conflicting same-date source quotes remain visible or explicitly uncertain',()=>{
  const result=answer('1. Bangalore rates\n18 October 2026: 24K gold per gram ₹14000\nSource: https://synthetic.invalid/a\n\n2. Bangalore rates\n18 October 2026: 24K gold per gram ₹14100\nSource: https://synthetic.invalid/b');assert.match(result,/https:\/\/synthetic\.invalid\/a/);assert.match(result,/https:\/\/synthetic\.invalid\/b/);assert(/14,?000/.test(result)&&/14,?100/.test(result)||/conflict|differ|uncertain|couldn.t verify/i.test(result));
 });

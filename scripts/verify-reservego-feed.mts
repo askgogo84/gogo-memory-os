@@ -52,3 +52,27 @@ assert.ok(fast > 0 && fast < browser, 'feed read runs before the browser read')
 assert.match(src, /RESERVEGO_FEED_FAILED/, 'feed failure falls back to the browser read')
 assert.match(src, /reservego\\\.co\(\?:m\)\?\$/, 'widget.reservego.co counts as first party')
 process.stdout.write('ReserveGo feed: outlet discovery, slot parsing (open/full/closed/fee), errors, wired before the browser read.\n')
+
+// 6 Dec live: Toit's own page (no fetcher in production) now maps to its observed ReserveGo outlet.
+for (const page of ['https://toit.in/bangalore-reservation', 'https://www.toit.in/bangalore-reservation/', 'https://TOIT.in/Bangalore-Reservation'])
+  assert.deepEqual(await rg.findReservegoWidget(page), {outletId: OUTLET, widgetUrl: WIDGET}, page)
+for (const page of ['http://toit.in/bangalore-reservation', 'https://toit.in/mumbai-reservation', 'https://toit.in.evil.example/bangalore-reservation', 'https://toit.in:8443/bangalore-reservation'])
+  assert.equal(await rg.findReservegoWidget(page), null, page)
+console.log('ReserveGo known venue pages: Toit Bengaluru reads the feed without a browser.')
+
+// 6 Dec: the browser stops at its first look when the venue page embeds a ReserveGo widget (read mode only).
+{
+  const {readFileSync} = await import('node:fs')
+  const engine = readFileSync('lib/agent/secure-computer.ts', 'utf8')
+  assert.match(engine, /reservegoWidgets:Array\.from\(document\.querySelectorAll\('iframe\[src\],a\[href\]'\)\)/)
+  assert.match(engine, /if\(params\.stopAtReservegoWidget&&params\.mode==='read'\)\{/)
+  assert.match(engine, /\/\^https:\\\/\\\/widget\\\.reservego\\\.co\\\/reserveOutlets\\\/\[a-f0-9\]\{24\}/)
+  // 8 Dec: Toit Mahadevapura's own reservation page maps to its own outlet, never Indiranagar's.
+{
+  const {knownEmbeddedReservego} = await import('../lib/agent/reservego')
+  assert.equal(knownEmbeddedReservego('https://toit.in/toit-bangalore-mahadevapura-reservation/')?.outletId, '66c353316529285142f82077')
+  assert.equal(knownEmbeddedReservego('https://www.toit.in/bangalore-reservation/')?.outletId, '63c18b9791da76efde2d82ec')
+  assert.equal(knownEmbeddedReservego('https://toit.in/pune-reservation/'), null, 'an unobserved outlet is never guessed')
+}
+console.log('ReserveGo widget seen by the browser: stop at first look, read the feed')
+}

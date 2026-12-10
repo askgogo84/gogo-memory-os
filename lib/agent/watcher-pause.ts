@@ -26,5 +26,8 @@ export function parseWatcherAction(body: unknown): 'pause' | 'resume' | null {
 
 /** Postgres "column does not exist" (42703): the migration has not been run yet. */
 export function isMissingColumnError(error: { code?: string | null; message?: string | null } | null | undefined) {
-  return !!error && (error.code === '42703' || /column .*paused_at.* does not exist/i.test(String(error.message || '')))
+  if (!error) return false
+  const message = String(error.message || '')
+  return error.code === '42703' || /column .*paused_at.* does not exist/i.test(message) ||
+    (error.code === 'PGRST204' && /\bpaused_at\b/.test(message))
 }

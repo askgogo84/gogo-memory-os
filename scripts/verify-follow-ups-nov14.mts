@@ -84,6 +84,35 @@ const base = () => ({ now, users: [{ telegram_id: -884501501, whatsapp_id: '9188
 const sends: any[] = []
 const logs: any[] = []
 const deps = (state: any, env: any) => ({ now: () => state.now, env, db: fakeDb(state), events: async () => [], newerMail: async () => false, quiet: async () => false, session: async () => true, shadowHistory: async () => [], log: async (_o: string, m: any) => { logs.push(m); return true }, send: async (to: string, text: string) => { sends.push({ to, text }); return { sid: 'SM' + sends.length } } })
+{
+  const { supabaseAdmin } = await import('../lib/supabase-admin')
+  const savedRpc = supabaseAdmin.rpc
+  const calls: Record<string, unknown>[] = []
+  supabaseAdmin.rpc = (async (name: string, args: Record<string, unknown>) => {
+    assert.equal(name, 'claim_notification_delivery')
+    calls.push(args)
+    return { data: false, error: null }
+  }) as unknown as typeof supabaseAdmin.rpc
+  try {
+    const state = base()
+    const selection = { GOGO_HACHI_ENFORCEMENT: '1', GOGO_HACHI_PERSONAL_OWNERS: '-884501501', GOGO_FOLLOWUPS_LIVE: '-884501501' }
+    eq(await fu.runFollowUps('-884501501', deps(state, selection)), { ok: false, reason: 'skipped' }, 'governed follow-ups honor an existing notification claim')
+    eq(sends.length, 0, 'a skipped governed claim never falls back to legacy WhatsApp')
+    eq(calls.length, 1, 'exactly one receipt-backed claim')
+    eq(calls[0].p_owner, '-884501501', 'receipt is owner-bound')
+    eq(calls[0].p_key, 'followup:' + state.agent_activity[0].id, 'receipt pins the original daily claim')
+    eq(state.agent_activity[0].metadata_json.delivery_key, calls[0].p_key, 'reply routing can check the exact receipt')
+    const pending = { ...state, notification_deliveries: [
+      { delivery_key: calls[0].p_key, owner_id: '-884501501', state: 'pending', attempts: 1, send_started_at: null, retry_at: new Date(now - 1).toISOString() },
+    ] }
+    eq(await fu.runFollowUps('-884501501', deps(pending, selection)), { ok: false, reason: 'skipped' }, 'retry uses the same receipt claim')
+    eq(calls[1].p_key, calls[0].p_key, 'retry does not open a new daily slot')
+    eq(state.agent_activity.length, 1, 'the original follow-up source is retained')
+    eq(await fu.runFollowUps('-884501501', deps({ ...pending, agent_open_loops: [] }, selection)), { ok: true, reason: 'nothing_due' }, 'a resolved follow-up is no longer retried')
+    eq(calls.length, 2, 'the old receipt is never reclaimed after the source stops qualifying')
+    sends.length = 0
+  } finally { supabaseAdmin.rpc = savedRpc }
+}
 
 const src = readFileSync('lib/agent/follow-ups.ts', 'utf8')
 ok(/if \(!live\) \{\s*const logged = await \(deps\.log \|\| \(\(id, meta\) => logProactiveShadow\(id, 'followup', meta\)\)\)/.test(src), 'shadow owners only log; nothing is sent')
@@ -183,12 +212,13 @@ ok(/const cutoff=new Date\(Date\.now\(\)-10\*60_000\)\.toISOString\(\)/.test(loo
   eq([fc.parseFollowUpAnswerDetail('yes')?.doneWord, fc.parseFollowUpAnswerDetail('done')?.doneWord, fc.parseFollowUpAnswerDetail('yes, paid')?.doneWord], [false, true, true], 'yes vs a done-word')
   const sentAt = Date.parse('2026-11-17T02:40:00Z'), at = (ms: number) => new Date(ms).toISOString()
   // A small fake that really applies gte / gt / in / order, so the window and ordering are tested.
-  const mk = (activity: any[], talk: any[] = [], reminders: any[] = [], fail: { insert?: boolean; talk?: boolean; reminders?: boolean } = {}) => {
+  const mk = (activity: any[], talk: any[] = [], reminders: any[] = [], fail: { insert?: boolean; talk?: boolean; reminders?: boolean } = {}, receipts: any[] = []) => {
     const inserted: any[] = []
     const from = (table: string) => {
-      let rows: any[] = table === 'conversations' ? talk : table === 'reminders' ? reminders : activity
+      let rows: any[] = table === 'conversations' ? talk : table === 'reminders' ? reminders : table === 'notification_deliveries' ? receipts : activity
       const broken = (table === 'conversations' && fail.talk) || (table === 'reminders' && fail.reminders)
-      const o: any = { select: () => o, eq: () => o,
+      const o: any = { select: () => o, eq: (k: string, v: string) => { if (table === 'notification_deliveries') rows = rows.filter(r => r[k] === v); return o },
+        maybeSingle: async () => ({ data: rows[0] ?? null, error: null }),
         in: (k: string, vs: string[]) => { rows = rows.filter(r => vs.includes(r[k])); return o },
         gte: (k: string, v: string) => { rows = rows.filter(r => r[k] >= v); return o },
         gt: (k: string, v: string) => { rows = rows.filter(r => r[k] > v); return o },
@@ -204,6 +234,12 @@ ok(/const cutoff=new Date\(Date\.now\(\)-10\*60_000\)\.toISOString\(\)/.test(loo
   const live = mk([sent()])
   eq(await fu.handleFollowUpAnswer(O, 'Yes', live.db, t3), "Good, that's sorted. I won't ask about the Twilio mail again.", 'the live case: "Yes" three minutes after the follow-up')
   eq([live.inserted[0]?.row?.event_type, live.inserted[0]?.row?.metadata_json?.ref], ['followup_answered', 'f1'], 'the answer is recorded against that follow-up')
+  const governed = { ...sent(), metadata_json: { ...sent().metadata_json, delivery_key: 'followup:f1' } }
+  const receipt = { delivery_key: 'followup:f1', owner_id: O, state: 'delivered' }
+  eq(await fu.handleFollowUpAnswer(O, 'Yes', mk([governed]).db, t3), null, 'a claim alone never binds an answer')
+  eq(await fu.handleFollowUpAnswer(O, 'Yes', mk([governed], [], [], {}, [{ ...receipt, state: 'provider_accepted' }]).db, t3), null, 'provider acceptance is not delivery')
+  eq(await fu.handleFollowUpAnswer(O, 'Yes', mk([governed], [], [], {}, [{ ...receipt, owner_id: '101' }]).db, t3), null, 'another owner’s receipt never binds an answer')
+  ok(await fu.handleFollowUpAnswer(O, 'Yes', mk([governed], [], [], {}, [receipt]).db, t3), 'the exact delivered follow-up binds the answer')
   eq(await fu.handleFollowUpAnswer(O, 'Recharged', mk([sent()]).db, t3), "Good, that's sorted. I won't ask about the Twilio mail again.", 'a done-word answers a deadline follow-up')
   ok(/still open on your side/.test(String(await fu.handleFollowUpAnswer(O, 'not yet', mk([sent()]).db, t3))), 'not yet: offers a nudge')
   eq(await fu.handleFollowUpAnswer(O, 'Yes', mk([sent()], [{ role: 'assistant', created_at: at(sentAt + 60_000) }]).db, t3), null, 'Gogo said something else since: the yes is not taken')

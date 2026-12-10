@@ -3,6 +3,7 @@ import {
   parsePdfTicket as parsePdfTicketWithProviderFallback,
   parseImageTicket,
   classifyPdfDocument,
+  isReadOnlyPdfCaption,
   readAndSummarizePdfDocument,
   type TicketInfo,
   type FlightInfo,
@@ -10,7 +11,7 @@ import {
 } from './pdf-reader'
 import { extractServerlessPdfText } from './pdf-js-serverless'
 
-export { parseImageTicket, classifyPdfDocument, readAndSummarizePdfDocument }
+export { parseImageTicket, classifyPdfDocument, isReadOnlyPdfCaption, readAndSummarizePdfDocument }
 export type { PdfClass, TicketInfo, FlightInfo, TrainInfo, EventInfo } from './pdf-reader'
 
 const AIRPORT_CITY: Record<string, string> = {

@@ -1,3 +1,10 @@
+import { googleOAuthOrigin, googleOAuthStateKey } from '@/lib/services/google-oauth-origin'
+import { currentGovernedForeground, currentGovernedRun } from '@/lib/agent/governed-run-context'
+
+async function governedRead(operation:import('@/lib/agent/governed-connector-shapes').GoogleOperation,url:string,init:RequestInit={},owner?:string|number){
+  if((globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT!=='1'&&!currentGovernedRun()&&!currentGovernedForeground()?.governanceRequired)return fetch(url,init)
+  return (await import('@/lib/agent/governed-google-read')).governedGoogleFetch(operation,url,init,owner)
+}
 import { createHmac, randomBytes, timingSafeEqual } from 'crypto'
 
 function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
@@ -15,7 +22,6 @@ function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   })
 }
 
-const GMAIL_CALLBACK_URL = 'https://app.askgogo.in/api/gmail/callback'
 const CONNECT_TTL_MS = 15 * 60 * 1000
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000
 
@@ -39,7 +45,7 @@ type SignedGoogleState = {
 }
 
 function stateSecret() {
-  return process.env.GMAIL_OAUTH_STATE_SECRET || process.env.CRON_SECRET || ''
+  return googleOAuthStateKey(process.env.GMAIL_OAUTH_STATE_SECRET || process.env.CRON_SECRET || '')
 }
 
 function sign(encoded: string) {
@@ -89,7 +95,7 @@ export function buildGmailConnectUrl(telegramId: number): string | null {
     exp: Date.now() + CONNECT_TTL_MS,
     nonce: randomBytes(16).toString('base64url'),
   })
-  return token ? `https://app.askgogo.in/api/gmail/connect?token=${encodeURIComponent(token)}` : null
+  return token ? `${googleOAuthOrigin()}/api/gmail/connect?token=${encodeURIComponent(token)}` : null
 }
 
 export function verifyGmailConnectToken(token: string): number | null {
@@ -104,7 +110,7 @@ export function buildGmailSendConnectUrl(telegramId:number):string|null {
     exp:Date.now()+CONNECT_TTL_MS,
     nonce:randomBytes(16).toString('base64url'),
   })
-  return token?`https://app.askgogo.in/api/gmail/send/connect?token=${encodeURIComponent(token)}`:null
+  return token?`${googleOAuthOrigin()}/api/gmail/send/connect?token=${encodeURIComponent(token)}`:null
 }
 
 export function verifyGmailSendConnectToken(token:string):number|null {
@@ -141,10 +147,11 @@ export function consumeGmailSendOauthState(state:string):number|null {
 
 export function getGmailAuthUrl(telegramId: number): string | null {
   const state = issueGmailOauthState(telegramId)
-  if (!state) return null
+  const origin = googleOAuthOrigin()
+  if (!state || !origin) return null
   const params = new URLSearchParams({
     client_id: process.env.GOOGLE_CLIENT_ID || '',
-    redirect_uri: GMAIL_CALLBACK_URL,
+    redirect_uri: origin + '/api/gmail/callback',
     response_type: 'code',
     scope: GOOGLE_WORKSPACE_READ_SCOPES.join(' '),
     access_type: 'offline',
@@ -158,10 +165,11 @@ export function getGmailAuthUrl(telegramId: number): string | null {
 
 export function getGmailSendAuthUrl(telegramId:number):string|null {
   const state=issueGmailSendOauthState(telegramId)
-  if(!state)return null
+  const origin=googleOAuthOrigin()
+  if(!state||!origin)return null
   const params=new URLSearchParams({
     client_id:process.env.GOOGLE_CLIENT_ID||'',
-    redirect_uri:GMAIL_CALLBACK_URL,
+    redirect_uri:origin + '/api/gmail/callback',
     response_type:'code',
     scope:[...GOOGLE_WORKSPACE_READ_SCOPES,GOOGLE_GMAIL_SEND_SCOPE].join(' '),
     access_type:'offline',
@@ -176,6 +184,8 @@ export async function exchangeGmailCode(
   code: string
 ): Promise<{ access_token: string; refresh_token?: string; expires_in?: number; scope?: string; token_type?: string } | null> {
   try {
+    const origin = googleOAuthOrigin()
+    if (!origin) return null
     const response = await fetch('https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -183,7 +193,7 @@ export async function exchangeGmailCode(
         code,
         client_id: process.env.GOOGLE_CLIENT_ID || '',
         client_secret: process.env.GOOGLE_CLIENT_SECRET || '',
-        redirect_uri: GMAIL_CALLBACK_URL,
+        redirect_uri: origin + '/api/gmail/callback',
         grant_type: 'authorization_code',
       }),
       cache: 'no-store',
@@ -237,7 +247,7 @@ export async function revokeGoogleToken(token:string):Promise<boolean> {
 
 export async function refreshGmailAccessToken(refreshToken: string): Promise<string | null> {
   try {
-    const response = await fetch('https://oauth2.googleapis.com/token', {
+    const response = await governedRead('google.workspace.refresh','https://oauth2.googleapis.com/token', {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
@@ -264,7 +274,7 @@ function getHeader(headers: any[], name: string) {
 
 async function gmailFetchJson(accessToken: string, url: string) {
   const res = await withTimeout(
-    fetch(url, {
+    governedRead('google.gmail.read',url, {
       headers: { Authorization: `Bearer ${accessToken}` },
       cache: 'no-store',
     }),
@@ -510,7 +520,7 @@ export type GmailReplyDraft = {
   newMessage?:boolean
 }
 
-export async function sendGmailReply(accessToken:string,draft:GmailReplyDraft){
+export function gmailSendWireBody(draft:GmailReplyDraft){
   const subject=draft.newMessage||/^re:/i.test(draft.subject)?draft.subject:`Re: ${draft.subject}`
   const headers=[
     `To: ${sanitizeHeader(draft.to)}`,
@@ -524,12 +534,15 @@ export async function sendGmailReply(accessToken:string,draft:GmailReplyDraft){
     headers.push(`References: ${mid}`)
   }
   const raw=base64Url(`${headers.join('\r\n')}\r\n\r\n${draft.body}`)
-  const res=await withTimeout(fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send',{
-    method:'POST',
-    headers:{Authorization:`Bearer ${accessToken}`,'Content-Type':'application/json'},
-    body:JSON.stringify(draft.newMessage?{raw}:{raw,threadId:draft.threadId}),
-    cache:'no-store',
-  }),12000)
+  return JSON.stringify(draft.newMessage?{raw}:{raw,threadId:draft.threadId})
+}
+
+export async function sendGmailReply(accessToken:string,draft:GmailReplyDraft,approvedFetch?:typeof fetch){
+  const url='https://gmail.googleapis.com/gmail/v1/users/me/messages/send'
+  const init:RequestInit={method:'POST',headers:{Authorization:'Bearer '+accessToken,'Content-Type':'application/json'},body:gmailSendWireBody(draft),cache:'no-store'}
+  // A governed adapter has its own pre-dispatch deadline and transport timeout;
+  // do not race it with a caller timer that could expire before authorization.
+  const res=approvedFetch?await approvedFetch(url,init):await withTimeout(fetch(url,init),12000)
   const data=await res.json().catch(()=>({}))
   if(!res.ok||!data?.id){
     const err=res.status===403?'gmail_send_scope_required':`gmail_send_failed_${res.status}`

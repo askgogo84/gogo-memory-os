@@ -1,6 +1,7 @@
 import { getSession } from '@/lib/dashboard/session'
 import { getWorkspaceDetail, listMyInvites, listMyWorkspaces, UUID_RE, WorkspaceError, type MyInvite, type MyWorkspace, type WorkspaceDetail } from '@/lib/workspaces/access'
 import { BusinessWorkspace, CreateWorkspaceForm, InviteBanner } from './business-client'
+import {HachiSkillReview} from '@/components/dashboard/hachi-skill-review'
 
 export const dynamic = 'force-dynamic'
 
@@ -28,6 +29,8 @@ export default async function BusinessPage({ searchParams }: { searchParams?: Pr
   const session = await getSession()
   const wanted = (await searchParams)?.ws
   const loaded = await load(String(session?.telegramId || ''), wanted)
+  const hachi = loaded.state === 'ok' && !!loaded.detail && process.env.GOGO_HACHI_ENFORCEMENT === '1' &&
+    String(process.env.GOGO_HACHI_WORKSPACES || '').split(',').some(id => id.trim() === loaded.detail?.id)
   return (
     <div className="mx-auto w-full max-w-[1000px] pb-10">
       {loaded.state === 'setup' && <Header />}
@@ -46,7 +49,9 @@ export default async function BusinessPage({ searchParams }: { searchParams?: Pr
           <CreateWorkspaceForm />
         </section>
       </>}
-      {loaded.state === 'ok' && loaded.detail && <BusinessWorkspace workspaces={loaded.workspaces} detail={loaded.detail} />}
+      {loaded.state === 'ok' && loaded.detail && process.env.GOGO_LIVING_KNOWLEDGE_ENABLED === '1' && (process.env.GOGO_LIVING_KNOWLEDGE_WORKSPACES || '').split(',').map(s=>s.trim()).includes(loaded.detail.id) && <a href={'/dashboard/business/'+encodeURIComponent(loaded.detail.id)+'/knowledge'} className="my-3 inline-block rounded-xl border px-4 py-3 font-medium">Living Knowledge · Search shared evidence</a>}
+      {loaded.state === 'ok' && loaded.detail && <BusinessWorkspace workspaces={loaded.workspaces} detail={loaded.detail} hachi={hachi} />}
+      {loaded.state==='ok'&&loaded.detail&&['owner','admin'].includes(loaded.detail.myRole)&&hachi&&<HachiSkillReview key={loaded.detail.id} workspaceId={loaded.detail.id}/>}
     </div>
   )
 }

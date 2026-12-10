@@ -34,7 +34,7 @@ export function goalBoardEnabledFor(owner: string, env: Env = process.env): bool
  *  kinds Tasks asks the owner to confirm. Background checks, watcher setup, page reads and context fetches are not
  *  counted, listed or credited with time. A pending approval is always shown, whatever kind of run it belongs to. */
 export const OUTCOME_RUN_TYPES: ReadonlySet<string> = new Set([...CONFIRMABLE_RUN_TYPES,
-  'command', 'general_plan', 'price_comparison', 'food_comparison', 'grocery_comparison', 'restaurant_reservation', 'workspace_meeting_prep'])
+  'command', 'general_plan', 'price_comparison', 'food_comparison', 'grocery_comparison', 'food_cart', 'table_booking', 'grocery_order', 'food_order', 'event_tickets', 'hotel_booking', 'restaurant_reservation', 'workspace_meeting_prep'])
 
 /** Minutes a person would typically spend doing this kind of task by hand. Conservative, fixed, documented in
  *  docs/architecture/same-brain-3/06-goal-to-done.md. Unknown kinds count 5. */

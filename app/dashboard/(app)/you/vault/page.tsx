@@ -33,6 +33,14 @@ export default async function VaultPage(){
       </div>
     </header>
 
+    <Link href="/dashboard/you/vault/payments" className="mt-6 flex min-h-[64px] items-center justify-between gap-3 rounded-[20px] border border-gogo-ink/10 bg-gogo-surface/78 p-5">
+      <span>
+        <span className="block text-[16px] font-semibold text-gogo-ink">Payments and spending limits</span>
+        <span className="mt-1 block text-[15px] leading-5 text-gogo-ink-3">Set how much Gogo may prepare for payment: per payment, per day and per month.</span>
+      </span>
+      <span aria-hidden="true" className="text-[20px] text-gogo-ink-3">→</span>
+    </Link>
+
     <section className="mt-6">
       <div className="flex items-center justify-between">
         <h2 className="text-[16px] font-semibold text-gogo-ink">Saved logins</h2>

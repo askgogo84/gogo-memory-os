@@ -104,7 +104,14 @@ export function isTrainDeviceHandoffFollowup(text:string){
 }
 function trainPreference(text:string):boolean|null{const t=String(text||'').trim().toLowerCase();if(/\b(direct|direct only|non[- ]?stop|no change|without change)\b/.test(t))return true;if(/\b(connections? (?:are )?okay|connections? ok|change(?:s)? (?:are )?okay|any train|doesn'?t matter|either is fine|both are fine)\b/.test(t))return false;return null}
 
-function context(text:string){const from=station(seg(text,'from'));const to=station(seg(text,'to'));const date=parseDate(text);return{from,to,date,routeLabel:from&&to?`${from.code||from.label} → ${to.code||to.label}`:'Train search'}}
+export function trainResearchContext(text:string){
+  const route = text.split(/[.;!?]\s+(?=(?:show|list|search only|read only|do not)\b)/i, 1)[0]
+  const implicit = route.match(/\b(?:trains?|railways?)\s+(?:options?\s+)?([a-z][a-z .'-]{1,42}?)\s+to\s+/i)?.[1]
+  const from = station(seg(route,'from') || (implicit && STATIONS[implicit.trim().toLowerCase()] ? implicit : undefined))
+  const to = station(seg(route,'to'))
+  const date = parseDate(route)
+  return {from,to,date,routeLabel:from&&to?`${from.code||from.label} → ${to.code||to.label}`:'Train search'}
+}
 function parseJsonArray(text:string){const c=String(text||'').replace(/```json|```/g,'').trim();try{const v=JSON.parse(c);return Array.isArray(v)?v:[]}catch{}const m=c.match(/\[[\s\S]*\]/);if(!m)return[];try{const v=JSON.parse(m[0]);return Array.isArray(v)?v:[]}catch{return[]}}
 function fareNumber(v:unknown){const m=String(v||'').replace(/,/g,'').match(/(?:₹|INR|Rs\.?\s*)?\s*(\d{2,6})/i);return m?Number(m[1]):Number.POSITIVE_INFINITY}
 function durationMinutes(v:unknown){const s=String(v||'');const h=Number(s.match(/(\d+)\s*h/i)?.[1]||0),m=Number(s.match(/(\d+)\s*m/i)?.[1]||0);return h*60+m||99999}
@@ -205,19 +212,21 @@ async function latestPreferenceRun(tg:number){
   return (data||[]).find((r:any)=>r?.metadata_json?.state==='awaiting_train_preference'&&Date.now()-Date.parse(String(r?.updated_at||''))<2*3600_000)||null
 }
 
-export async function executeTrainRun(params:{actor:AgentActor;surface:AgentSurface;runId:string;c:any;inputText:string;directOnly:boolean;fromWorker?:boolean}){
+export async function executeTrainRun(params:{actor:AgentActor;surface:AgentSurface;runId:string;c:any;inputText:string;directOnly:boolean;fromWorker?:boolean;hachiNoticeRequired?:boolean}){
   const tg=params.actor.legacyTelegramId,runId=params.runId,now=new Date().toISOString()
   // The WhatsApp webhook has a 42s budget and Vercel kills the function after it replies,
   // so a browser session started here dies mid-flight. For WhatsApp we only ENQUEUE:
   // the run row is marked 'queued' and /api/cron/autonomous-runs executes it in the
   // background with a 300s budget, then pushes the result back over WhatsApp.
   if(params.surface==='whatsapp'&&!params.fromWorker){
-    const queuedMeta:any={plan_type:'train_research',input_text:safe(params.inputText,1800),context:params.c,task_based:true,state:'queued',directOnly:params.directOnly,queued_at:now}
+    const requiresNotice = (globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT === '1' &&
+      (await import('./governed-model-call')).selectedModelOwner(String(tg)).kind !== 'legacy'
+    const queuedMeta:any={plan_type:'train_research',input_text:safe(params.inputText,1800),context:params.c,task_based:true,state:'queued',directOnly:params.directOnly,queued_at:now,...(requiresNotice?{hachi_governance_required:true}:{})}
     await supabaseAdmin.from('agent_runs').update({status:'queued',summary:'Queued: Gogo will open the rail provider in the background.',progress:5,metadata_json:queuedMeta,updated_at:now}).eq('id',runId)
     await activity(tg,runId,'run_queued',`Train search for ${params.c.routeLabel} queued for background execution.`,{date:params.c.date,directOnly:params.directOnly})
     return{runId,status:'queued' as const,capability:'travel' as const,risk:'low' as const,text:`On it. Checking the rail provider for ${params.c.routeLabel} on ${params.c.date} in the background. I'll message you here as soon as I have verified rows, usually within a couple of minutes.`,handledBy:'train-research' as const}
   }
-  const baseMeta:any={plan_type:'train_research',input_text:safe(params.inputText,1800),context:params.c,task_based:true,state:'executing',directOnly:params.directOnly}
+  const baseMeta:any={plan_type:'train_research',input_text:safe(params.inputText,1800),context:params.c,task_based:true,state:'executing',directOnly:params.directOnly,...(params.hachiNoticeRequired?{hachi_governance_required:true}:{})}
   await supabaseAdmin.from('agent_runs').update({status:'running',summary:'Gogo is working through the rail provider in the secure browser.',progress:20,metadata_json:baseMeta,updated_at:now}).eq('id',runId)
   const {count:priorSteps}=await supabaseAdmin.from('agent_steps').select('id',{count:'exact',head:true}).eq('run_id',runId)
   const {data:step,error:stepError}=await supabaseAdmin.from('agent_steps').insert({telegram_id:String(tg),run_id:runId,ordinal:(priorSteps||0)+1,tool_name:'secure_browser',title:'Work through live train search',status:'running',input_json:{context:params.c,directOnly:params.directOnly},output_json:{},started_at:now}).select('id').single();if(stepError||!step?.id)throw new Error(`train_step_create_failed:${stepError?.message||'unknown'}`)
@@ -288,7 +297,7 @@ export async function tryRunTrainResearch(params:{actor:AgentActor;surface:Agent
   // 22 Oct run, because "direct" read as the answer to an old "direct or connections?" question.
   // A message that names its own route is a new search; only a bare answer resumes a recent run.
   const pref=trainPreference(params.text)
-  const ownRoute=context(params.text)
+  const ownRoute=trainResearchContext(params.text)
   if(pref!==null&&!(ownRoute.from&&ownRoute.to)){
     const pending=await latestPreferenceRun(params.actor.legacyTelegramId)
     if(pending?.id&&pending?.metadata_json?.context){
@@ -298,7 +307,7 @@ export async function tryRunTrainResearch(params:{actor:AgentActor;surface:Agent
   }
 
   if(!isTrainResearchRequest(params.text))return null
-  const c=context(params.text)
+  const c=trainResearchContext(params.text)
   if(!c.from||!c.to||!c.date)return{runId:'',status:'paused' as const,capability:'travel' as const,risk:'low' as const,text:'I can run the train task, but I still need the missing origin, destination or travel date.',handledBy:'train-research' as const}
   const tg=params.actor.legacyTelegramId,now=new Date().toISOString()
   const explicitPreference=trainPreference(params.text)
@@ -320,5 +329,5 @@ export async function runQueuedTrainResearch(params:{actor:AgentActor;runId:stri
   if(error||!run?.id)throw new Error(`train_queued_run_missing:${error?.message||params.runId}`)
   const meta:any=run.metadata_json||{}
   if(!meta?.context?.date)throw new Error('train_queued_run_no_context')
-  return executeTrainRun({actor:params.actor,surface:'whatsapp',runId:params.runId,c:meta.context,inputText:String(meta.input_text||''),directOnly:Boolean(meta.directOnly),fromWorker:true})
+  return executeTrainRun({actor:params.actor,surface:'whatsapp',runId:params.runId,c:meta.context,inputText:String(meta.input_text||''),directOnly:Boolean(meta.directOnly),fromWorker:true,hachiNoticeRequired:meta.hachi_governance_required===true})
 }

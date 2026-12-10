@@ -359,15 +359,24 @@ await check('C: complete context still arms; non-disclosable gaps, past dates, r
   assert.equal(h.mod.disclosedLiveSlotContext({...base,diningContext:{...ctx,ownerId:'not-a-number'}}),false,'structural checks still apply')
 })
 
-await check('C: worker re-check — a fresh read may not add a restriction or a new kind of gap',async()=>{
+await check('C: worker re-check — after APPROVE a live slot is re-checked on the slot itself',async()=>{
+  // 6 Dec live: exact equality of the whole snapshot refused an approved Toit booking. Gaps were disclosed; what
+  // still stops the booking is travel at that time or a new short Calendar block over the slot.
+  const {h}=await preparedToit(true)
   const ctx=(await preparedToit(true)).action.payload_json.diningContext
-  const now=new Date(CNOW)
-  assert.equal(dining.sameDisclosedGapRestrictions(ctx,ctx,now),true)
-  assert.equal(dining.sameDisclosedGapRestrictions(ctx,{...ctx,incomplete:false,reasons:[]},now),true,'the gap closing is fine')
-  assert.equal(dining.sameDisclosedGapRestrictions(ctx,{...ctx,reasons:['calendar_retrieval_incomplete','travel_retrieval_incomplete']},now),false,'a new gap kind needs a new approval')
-  assert.equal(dining.sameDisclosedGapRestrictions(ctx,{...ctx,calendar:{connected:true,windows:[{startAt:ctx.from,endAt:ctx.until,sourceRefs:[{type:'calendar_event',id:'x'}]}]}},now),false,'a new busy window needs a new approval')
+  const payload={slotMission:true,guestName:'Goverdhan',contextGapDisclosed:true,preferredStart:'19:00',preferredEnd:'19:00',requestedDate:'2026-10-20',diningContext:ctx}
+  const clear=(fresh:any)=>h.mod.liveSlotStillClear(payload,ctx,fresh)
+  assert.equal(clear(ctx),true)
+  assert.equal(clear({...ctx,incomplete:false,reasons:[]}),true,'the gap closing is fine')
+  assert.equal(clear({...ctx,reasons:['calendar_retrieval_incomplete','travel_retrieval_incomplete']}),true,'another coverage gap of a disclosed kind is fine')
+  assert.equal(clear({...ctx,reasons:['calendar_retrieval_incomplete','dining_date_unverified']}),false,'a non-disclosable gap still stops it')
+  assert.equal(clear({...ctx,calendar:{connected:true,windows:[{startAt:ctx.from,endAt:ctx.until,sourceRefs:[{type:'calendar_event',id:'x'}]}]}}),true,'a multi-day block is not a dinner conflict')
+  assert.equal(clear({...ctx,calendar:{connected:true,windows:[{startAt:'2026-10-20T13:00:00.000Z',endAt:'2026-10-20T14:30:00.000Z',sourceRefs:[{type:'calendar_event',id:'y'}]}]}}),false,'a new short block over 7pm IST needs a new approval')
+  assert.equal(clear({...ctx,calendar:{connected:true,windows:[{startAt:'2026-10-20T03:00:00.000Z',endAt:'2026-10-20T04:00:00.000Z',sourceRefs:[{type:'calendar_event',id:'z'}]}]}}),true,'a morning meeting is not a dinner conflict')
+  assert.equal(clear({...ctx,ownerId:'999'}),false,'another owner never passes')
+  assert.equal(h.mod.liveSlotStillClear({...payload,contextGapDisclosed:false},ctx,ctx),false,'only a disclosed live-slot mission takes this path')
   const worker=readFileSync('lib/agent/restaurant-reservation-worker.ts','utf8')
-  assert.match(worker,/disclosedGap\?sameDisclosedGapRestrictions\(snapshot,fresh,new Date\(\)\):sameReservationRestrictions/)
+  assert.match(worker,/disclosedGap\?liveSlotStillClear\(payload,snapshot,fresh\):sameReservationRestrictions/)
   assert.match(worker,/contextGapDisclosed:payload\.contextGapDisclosed===true\}\)\n  assertApprovalBinding\(input,approval\)/)
   assert.match(worker,/If any fee, deposit, payment[^`]*CAPTCHA[^`]*stop before it/,'fee/CAPTCHA/OTP stop unchanged')
   assert.match(worker,/Never submit a second time if the result is uncertain\./,'no blind retry')

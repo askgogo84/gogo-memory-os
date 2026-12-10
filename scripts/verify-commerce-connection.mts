@@ -53,16 +53,40 @@ const client = new CommerceMcpClient('swiggy', 'food', 'fixture-secret', (async 
   if (body.method === 'notifications/initialized') return new Response(null, {status: 202})
   if (body.method === 'tools/list') return Response.json({jsonrpc: '2.0', id: body.id, result: {tools: [{name: 'get_addresses'}]}})
   assert.equal(body.params.name, 'get_addresses')
+  if (body.params.arguments.page === 1) return Response.json({
+    jsonrpc: '2.0', id: body.id, result: {
+      structuredContent: {addresses: [{id: 'work'}], pagination: {hasMore: false}},
+      content: [{type: 'text', text: 'One saved address.'}],
+    },
+  })
+  if (body.params.arguments.page === 2) return Response.json({
+    jsonrpc: '2.0', id: body.id, result: {
+      structuredContent: {success: false, error: {message: 'Fixture provider error'}},
+      content: [{type: 'text', text: JSON.stringify({success: true, data: {addresses: []}})}],
+    },
+  })
   const result = {jsonrpc: '2.0', id: body.id, result: {content: [{type: 'text', text: JSON.stringify({success: true, data: {addresses: [{id: 'home'}]}})}]}}
   return new Response(`event: message\ndata: ${JSON.stringify(result)}\n\n`, {headers: {'Content-Type': 'text/event-stream'}})
 }) as typeof fetch)
 assert.equal((await client.listTools())[0].name, 'get_addresses')
 assert.equal((await client.readTool('get_addresses', {})).addresses[0].id, 'home')
+assert.equal((await client.readTool('get_addresses', {page: 1})).addresses[0].id, 'work')
+await assert.rejects(() => client.readTool('get_addresses', {page: 2}), /provider_unavailable/)
 const before = methods.length
 await assert.rejects(() => client.readTool('place_food_order', {}), /tool_not_allowed/)
 await assert.rejects(() => client.readTool('update_food_cart', {}), /tool_not_allowed/)
 assert.equal(methods.length, before, 'write tools cannot reach the network through the read client')
 assert.equal(methods.filter(x => x === 'initialize').length, 1)
+const negotiated = new CommerceMcpClient('swiggy', 'food', 'fixture-secret', (async (_url, init) => {
+  const body = JSON.parse(String(init?.body))
+  if (body.method === 'initialize') {
+    return Response.json({jsonrpc: '2.0', id: body.id, result: {protocolVersion: '2025-11-25'}})
+  }
+  assert.equal(new Headers(init?.headers).get('MCP-Protocol-Version'), '2025-11-25')
+  if (body.method === 'notifications/initialized') return new Response(null, {status: 202})
+  return Response.json({jsonrpc: '2.0', id: body.id, result: {tools: []}})
+}) as typeof fetch)
+assert.deepEqual(await negotiated.listTools(), [])
 const expired = new CommerceMcpClient('zepto', 'grocery', 'expired', (async () => new Response(null, {status: 401})) as typeof fetch)
 await assert.rejects(() => expired.listTools(), /reauth_required/)
 
@@ -129,6 +153,39 @@ assert.equal(callbackCookie,'')
 const replay=await callback.GET(request,{params:Promise.resolve({provider:'swiggy'})})
 assert.match(replay.location,/connection_failed/)
 assert.equal(callbackExchanges,1,'consumed browser flow does not exchange again')
+const priorVercelEnv = process.env.VERCEL_ENV
+const priorPilot = process.env.COMMERCE_SWIGGY_PILOT_OWNERS
+try {
+  process.env.VERCEL_ENV = 'production'
+  delete process.env.COMMERCE_SWIGGY_PILOT_OWNERS
+  assert.equal(commerceEnabled('swiggy', '9223372036854775807'), false, 'a flag alone cannot open the hosted pilot')
+  process.env.COMMERCE_SWIGGY_PILOT_OWNERS = ' -101, 9223372036854775807, invalid '
+  assert.equal(commerceEnabled('swiggy', -101), true)
+  assert.equal(commerceEnabled('swiggy', '9223372036854775807'), true)
+  assert.equal(commerceEnabled('swiggy', '9223372036854775806'), false)
+  assert.equal(commerceEnabled('swiggy', Number.MAX_SAFE_INTEGER + 1), false)
+  assert.equal(commerceEnabled('swiggy'), false)
+  assert.equal(commerceEnabled('swiggy', '-0101'), false)
+  const pilotFlow = newCommerceFlow('swiggy', '-101', 'registered-client')
+  const pilotRequest = {url: `https://app.askgogo.in/api/commerce/swiggy/callback?code=fixture-code&state=${pilotFlow.state}`}
+  callbackOwner = '-101'
+  callbackCookie = vaultCrypto.encryptVaultValue(JSON.stringify(pilotFlow))
+  process.env.COMMERCE_SWIGGY_PILOT_OWNERS = '-102'
+  const removed = await callback.GET(pilotRequest, {params:Promise.resolve({provider:'swiggy'})})
+  assert.match(removed.location,/connection_failed/)
+  assert.equal(callbackExchanges,1,'removing an owner blocks an in-flight OAuth callback before exchange')
+  assert.equal(callbackCookie,'')
+  process.env.COMMERCE_SWIGGY_PILOT_OWNERS = '-101'
+  callbackCookie = vaultCrypto.encryptVaultValue(JSON.stringify(pilotFlow))
+  const pilot = await callback.GET(pilotRequest, {params:Promise.resolve({provider:'swiggy'})})
+  assert.match(pilot.location,/result=authorized/)
+  assert.equal(callbackExchanges,2)
+} finally {
+  if (priorVercelEnv === undefined) delete process.env.VERCEL_ENV
+  else process.env.VERCEL_ENV = priorVercelEnv
+  if (priorPilot === undefined) delete process.env.COMMERCE_SWIGGY_PILOT_OWNERS
+  else process.env.COMMERCE_SWIGGY_PILOT_OWNERS = priorPilot
+}
 const quoteScope={owner:'owner-a',runId:'run-a',basketKey:'milk-1L',deliveryContextId:'confirmed-home',service:'grocery' as const}
 const quote:CommerceQuote={...quoteScope,provider:'swiggy',addressId:'swiggy-home',observedAt:Date.now(),currency:'INR',evidence:'provider_cart',available:true,
   itemPaise:7700,deliveryPaise:2000,otherFeesPaise:500,discountPaise:0,payablePaise:10200,payableIncludesDelivery:true,
@@ -151,6 +208,13 @@ assert(!JSON.stringify(addressPage).includes('secret-phone'))
 assert.equal(chooseSavedAddress(addressPage.addresses,'Home')?.id,'a1')
 assert.equal(chooseSavedAddress([...addressPage.addresses,{id:'a2',addressLine:'Other address',label:'Home'}],'Home'),null,'ambiguous Home requires selection')
 assert.equal(chooseSavedAddress(addressPage.addresses,'unknown-id'),null)
+const categorized = swiggyAddressPage({addresses:[
+  {id:'primary',addressLine:'First fixture address',addressTag:'Flat',addressCategory:'HOME'},
+  {id:'other',addressLine:'Second fixture address',addressTag:'Old home',addressCategory:'OTHER'},
+],pagination:{hasMore:false}})
+assert.equal(categorized.addresses[0].category,'Home')
+assert.equal(chooseSavedAddress(categorized.addresses,'home')?.id,'primary')
+assert.equal(chooseSavedAddress([...categorized.addresses,{...categorized.addresses[0],id:'second-home'}],'Home'),null)
 assert.throws(()=>swiggyAddressPage({addresses:[{addressLine:'No id'}],pagination:{hasMore:false}}),/response_invalid/)
 console.log('PASS: commerce OAuth owner/state/provider/expiry binding, encrypted owner-scoped storage, callback continuation, MCP JSON/SSE, and write rejection by the read-only tool interface')
 console.log('PASS: equivalent-basket delivered-total comparison, fresh owner-bound cart readback, exact quantity and honest fee/link evidence')

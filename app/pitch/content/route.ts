@@ -1,4 +1,6 @@
-const DECK_URL = 'https://qenhjcooyecmatwducpu.supabase.co/storage/v1/object/public/pitch-assets/askgogo-2026/AskGogo-Pitch-Deck.html'
+// 10 Dec: the database is moving region (new project address). The address comes from the same setting the rest of
+// the app uses, so a move needs no code change. The old address stays as the fallback until the setting is present.
+const DECK_URL = `${(process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://qenhjcooyecmatwducpu.supabase.co').replace(/\/+$/, '')}/storage/v1/object/public/pitch-assets/askgogo-2026/AskGogo-Pitch-Deck.html`
 
 export const dynamic = 'force-dynamic'
 

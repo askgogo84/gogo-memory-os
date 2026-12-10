@@ -14,6 +14,11 @@ export function resolveSonnetModel(configured: string | undefined, fallback = DE
 export const SONNET_MODEL = resolveSonnetModel(process.env.GOGO_MODEL_SONNET)
 export const HAIKU_MODEL: string = (process.env.GOGO_MODEL_HAIKU || '').trim() || 'claude-haiku-4-5'
 
+/** Exact receipt identity for the supported Haiku 4.5 convenience alias. */
+export function verifiedClaudeAliasSnapshot(model: string): string | undefined {
+  return model === 'claude-haiku-4-5' ? 'claude-haiku-4-5-20251001' : undefined
+}
+
 // ---- Sonnet 5.5 request compatibility (10 Nov) ------------------------------------------------------------------
 // Verified from Anthropic's Sonnet 5.5 migration guide: the model runs adaptive thinking unless told otherwise (so the
 // first content block can be a thinking block with empty text), returns 400 for temperature/top_p/top_k, for

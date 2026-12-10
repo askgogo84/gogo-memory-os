@@ -419,9 +419,15 @@ async function writeActivity(telegramId: string, message: string, metadata: Reco
   if (error) console.error('AGENT_WATCHER_ACTIVITY_FAILED:', error.message)
 }
 
-async function createDeadlineIdea(telegramId: string, condition: DeadlineWatcherCondition, watcherId: string) {
+function watchIdeaId(key: string) {
+  const hex = createHash('sha256').update(key).digest('hex')
+  return `${hex.slice(0,8)}-${hex.slice(8,12)}-5${hex.slice(13,16)}-a${hex.slice(17,20)}-${hex.slice(20,32)}`
+}
+
+async function createDeadlineIdea(telegramId: string, condition: DeadlineWatcherCondition, watcherId: string, deliveryKey: string) {
   const reason = `${condition.title} is approaching its deadline.`
-  const { error } = await supabaseAdmin.from('agent_ideas').insert({
+  const { error } = await supabaseAdmin.from('agent_ideas').upsert({
+    id: watchIdeaId(deliveryKey),
     telegram_id: telegramId,
     title: condition.title,
     reason,
@@ -430,8 +436,8 @@ async function createDeadlineIdea(telegramId: string, condition: DeadlineWatcher
     action_label: 'Review',
     source_refs: [{ type: 'watcher', id: watcherId }],
     status: 'new',
-  })
-  if (error) console.error('AGENT_WATCHER_IDEA_FAILED:', error.message)
+  }, { onConflict: 'id', ignoreDuplicates: true })
+  if (error) throw new Error('watch_deadline_idea_write_failed')
 }
 
 async function createWebIdea(telegramId: string, condition: WebSearchWatcherCondition, watcherId: string, result: WebSearchResult | null, matchedKeywords: string[], relevance = 0.8, deliveryKey?: string) {
@@ -440,8 +446,7 @@ async function createWebIdea(telegramId: string, condition: WebSearchWatcherCond
     : 'A new result materially matched this watch.'
   const sourceRefs:any[] = [{ type:'watcher', id:watcherId }]
   if (result?.url) sourceRefs.push({ type:'url', url:result.url })
-  const hex = createHash('sha256').update(deliveryKey || `${watcherId}:${result?.url}`).digest('hex')
-  const id = `${hex.slice(0,8)}-${hex.slice(8,12)}-5${hex.slice(13,16)}-a${hex.slice(17,20)}-${hex.slice(20,32)}`
+  const id = watchIdeaId(deliveryKey || `${watcherId}:${result?.url}`)
   const { error } = await supabaseAdmin.from('agent_ideas').upsert({
     id,
     telegram_id: telegramId,
@@ -498,9 +503,15 @@ async function activeWebWatchCount(telegramId:string) {
 }
 
 async function processDeadlineWatcher(watcher:any, now:Date) {
+  const owner = exactWatcherOwner(watcher.telegram_id)
+  if (!owner) return {triggered:false, failed:true}
+  const update = (patch: Record<string, unknown>) => supabaseAdmin.from('agent_watchers').update(patch)
+    .eq('id', watcher.id).eq('telegram_id', owner).eq('active', true)
+    .eq('next_check_at', watcher.next_check_at).eq('condition_json', JSON.stringify(watcher.condition_json))
+    .select('id').maybeSingle()
   const condition = normalizeDeadlineWatcher(watcher.condition_json)
   if (!condition) {
-    await supabaseAdmin.from('agent_watchers').update({ active:false, last_checked_at:now.toISOString(), last_state_json:{ error:'invalid_condition' } }).eq('id', watcher.id)
+    await update({ active:false, last_checked_at:now.toISOString(), next_check_at:null, last_state_json:{ error:'invalid_condition' } })
     return { triggered:false, failed:true }
   }
   const deadline = new Date(condition.deadline)
@@ -509,26 +520,44 @@ async function processDeadlineWatcher(watcher:any, now:Date) {
   const alreadyTriggered = watcher.last_state_json?.triggered === true
 
   if (due && !alreadyTriggered) {
-    await createDeadlineIdea(String(watcher.telegram_id), condition, String(watcher.id))
-    await sendWhatsAppIfWanted(watcher.telegram_id, condition.delivery, `⏳ Gogo noticed a deadline coming up\n\n${condition.title}\n\nI’ve also added this to your Gogo Activity/Ideas in the app.`).catch(err => console.error('AGENT_WATCHER_WHATSAPP_FAILED:', err?.message || err))
-    await writeActivity(String(watcher.telegram_id), `Background Gogo surfaced: ${condition.title}`, { watcher_id: watcher.id, type:'deadline', delivery:condition.delivery })
-    await supabaseAdmin.from('agent_watchers').update({
+    const watcherId = String(watcher.id)
+    const key = 'watch/deadline/' + watcherId + '/' + createHash('sha256').update(JSON.stringify(condition)).digest('hex')
+    await createDeadlineIdea(owner, condition, watcherId, key)
+    const delivery = condition.delivery === 'app' ? { state:'app_only', accepted:true, providerId:null } : await deliverWatchAlert({
+      watcherId, owner, key, due:new Date(thresholdMs).toISOString(), condition:watcher.condition_json, requireScheduled:true,
+      message:`⏳ Gogo noticed a deadline coming up\n\n${condition.title}\n\nI’ve also added this to your Gogo Activity/Ideas in the app.`,
+    })
+    const alertDelivery = {state:delivery.state, providerId:delivery.providerId, key}
+    if (!delivery.accepted && !['failed','outcome_unknown','suppressed','cancelled'].includes(delivery.state)) {
+      const {error} = await update({
+        last_state_json:{...(watcher.last_state_json || {}), alertDelivery}, last_checked_at:now.toISOString(),
+        next_check_at:new Date(now.getTime()+15*60_000).toISOString(), updated_at:now.toISOString(),
+      })
+      if (error) throw new Error('watch_deadline_retry_write_failed')
+      return {triggered:false, failed:true}
+    }
+    const { data, error } = await update({
       active:false,
       last_checked_at:now.toISOString(),
-      last_state_json:{ triggered:true, triggeredAt:now.toISOString(), deadline:condition.deadline },
+      last_state_json:{ triggered:true, triggeredAt:now.toISOString(), deadline:condition.deadline, alertDelivery },
       next_check_at:null,
       updated_at:now.toISOString(),
-    }).eq('id', watcher.id)
-    return { triggered:true, failed:false }
+    })
+    if (error) throw new Error('watch_deadline_completion_write_failed')
+    if (data) await writeActivity(owner, `Background Gogo surfaced: ${condition.title}`, {
+      watcher_id:watcherId, type:'deadline', delivery:condition.delivery, notification_state:delivery.state,
+    })
+    return { triggered:!!data, failed:false }
   }
 
   const next = new Date(Math.min(deadline.getTime(), Math.max(now.getTime() + 3600_000, thresholdMs)))
-  await supabaseAdmin.from('agent_watchers').update({
+  const {error} = await update({
     last_checked_at:now.toISOString(),
     last_state_json:{ triggered:alreadyTriggered, deadline:condition.deadline },
     next_check_at:next.toISOString(),
     updated_at:now.toISOString(),
-  }).eq('id', watcher.id)
+  })
+  if (error) throw new Error('watch_deadline_schedule_write_failed')
   return { triggered:false, failed:false }
 }
 
@@ -1749,6 +1778,27 @@ async function reconcileTravelExpiry(now:Date){
       }
     }
   return {expired,failed}
+}
+
+/**
+ * 6 Dec: Composio reported a new Gmail message for this person. Their inbox alert watcher runs now instead of at its
+ * next scheduled check (up to the 15-minute cron), so an urgent mail is flagged within a minute. Same watcher, same
+ * reading and quiet-hours rules; nothing new is read or stored. Bursts are coalesced: a watcher checked in the last two
+ * minutes is left alone, and the claim is compare-and-set on last_checked_at so the cron and this never both run it.
+ */
+export async function checkInboxWatcherNow(telegramId:string,now:Date=new Date()){
+  if(!/^-?\d{1,16}$/.test(telegramId))return 'skipped'
+  const {data,error}=await supabaseAdmin.from('agent_watchers').select('id, telegram_id, type, condition_json, last_state_json, active, next_check_at, last_checked_at')
+    .eq('telegram_id',telegramId).eq('type','email_triage').eq('active',true).order('last_checked_at',{ascending:false,nullsFirst:false}).limit(1).maybeSingle()
+  if(error||!data)return 'no_watcher'
+  const last=data.last_checked_at?Date.parse(String(data.last_checked_at)):0
+  if(Number.isFinite(last)&&now.getTime()-last<120_000)return 'recent'
+  let claim=supabaseAdmin.from('agent_watchers').update({last_checked_at:now.toISOString()}).eq('id',data.id).eq('active',true)
+  claim=data.last_checked_at?claim.eq('last_checked_at',data.last_checked_at):claim.is('last_checked_at',null)
+  const {data:claimed,error:claimError}=await claim.select('id').maybeSingle()
+  if(claimError||!claimed)return 'busy'
+  await processInboxTriageWatcher({...data,last_checked_at:now.toISOString()},now)
+  return 'checked'
 }
 
 export async function processDueAgentWatchers(limit = 40) {

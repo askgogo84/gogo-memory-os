@@ -4,7 +4,7 @@ export const browserReadReasons = [
   'unknown_control','noneditable_control','unsupported_field','unchanged_search',
   'autocomplete_enter','nonselect_control','invalid_action_shape',
   'needs_product_detail','source_unusable','empty_page','model_incomplete',
-  'invalid_assessment_json','unverified_quotes','verified',
+  'invalid_assessment_json','unverified_quotes','verified','item_unavailable',
   'action_done','action_skipped','control_unavailable','consequential_control',
   'obscured','wrong_input_type','not_actionable','page_closed','timeout','action_error',
 ] as const

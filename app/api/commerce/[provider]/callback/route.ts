@@ -22,7 +22,7 @@ export async function GET(request: Request, context: {params: Promise<{provider:
   let outcome = 'connection_failed'
   let runId: string | undefined
   try {
-    if (!commerceEnabled(provider) || !stored) throw new Error('commerce_auth_unavailable')
+    if (!commerceEnabled(provider, session.telegramId) || !stored) throw new Error('commerce_auth_unavailable')
     const flow = JSON.parse(decryptVaultValue(stored)) as CommerceAuthFlow
     const url = new URL(request.url)
     validateCommerceCallback(flow, provider, String(session.telegramId), url.searchParams.get('state') || '', url.searchParams.get('iss'))

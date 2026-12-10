@@ -86,10 +86,17 @@ const {tryRunWhatsAppAgent,approvalIntent,parseApprovalIntent}=load('lib/agent/w
   './calendar-update':{executeApprovedCalendarUpdate},
   './orchestrator':{...noop,executeApprovedAgentRun:fail('executeApprovedAgentRun')},
 })
+const calendarEvent={id:'calendar-fixture',summary:'Project sync',start:{dateTime:'2030-01-03T12:00:00Z'},end:{dateTime:'2030-01-03T13:00:00Z'},etag:'exact-revision'}
+let calendarHasMore=true
+const stagedDeletions:any[]=[]
 const {tryTypedTimeRouting}=load('lib/agent/typed-time-routing.ts',{
   '@/lib/supabase-admin':{supabaseAdmin:db},
+  '@/lib/google-calendar':{fetchPrimaryCalendarEvents:fail('unverified first-page lookup'),fetchPrimaryCalendarEventsPage:async()=>({events:[calendarEvent],hasMore:calendarHasMore})},
+  '@/lib/timezone':{normalizeTimezone:(zone:string)=>zone},
   './approval-guard':guard,
-  './calendar-update':{executeApprovedCalendarUpdate},
+  './calendar-update':{executeApprovedCalendarUpdate,governedCalendarSelected:()=>true,calendarAccessForUpdate:async()=>({token:'fixture',timezone:'UTC'}),
+    stageCalendarUpdate:async(_actor:unknown,payload:unknown)=>{stagedDeletions.push(payload);return {status:'waiting_approval'}}},
+  './sentinel':{evaluateAgentSentinel:()=>({allowed:true})},
   './reminder-update':{executeApprovedReminderUpdate:fail('executeApprovedReminderUpdate')},
 })
 const sessionOwner={telegramId:'123',surface:'dashboard'}
@@ -134,6 +141,19 @@ await check('parser keeps the boolean/decision wrapper and adds the index',()=>{
   for(const t of ['approve 2','Approve #2','approve#2','yes approve 2','“approve 2”']){assert.equal(approvalIntent(t),'approve',t);assert.deepEqual({...parseApprovalIntent(t)},{decision:'approve',index:2},t)}
   for(const t of ['reject 1','Reject #1','decline 1']){assert.equal(approvalIntent(t),'reject',t);assert.deepEqual({...parseApprovalIntent(t)},{decision:'reject',index:1},t)}
   for(const t of ['approve the Hugging Face account for me please','approve 2 things','approve it 2','reject 123','']){assert.equal(approvalIntent(t),null,t);assert.equal(parseApprovalIntent(t),null,t)}
+})
+
+await check('Calendar deletion requires complete lookup before staging an exact approval',async()=>{
+  const ambiguous=await typed('delete calendar event Project sync')
+  assert.match(ambiguous.text,/could not check every Calendar result/i)
+  assert.equal(stagedDeletions.length,0)
+  calendarHasMore=false
+  const exact=await typed('delete calendar event Project sync')
+  assert.equal(exact.status,'waiting_approval')
+  assert.equal(stagedDeletions.length,1)
+  assert.equal(stagedDeletions[0].eventId,calendarEvent.id)
+  assert.equal(stagedDeletions[0].etag,calendarEvent.etag)
+  assert.equal(stagedDeletions[0].operation,'delete')
 })
 
 await check('expired single approval: not executed, marked expired, honest copy',async()=>{

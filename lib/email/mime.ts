@@ -98,30 +98,54 @@ export function htmlToText(html: string) {
 
 type Part = { plain: string; html: string }
 
-function walk(raw: string, depth = 0): Part {
+function walk(raw: string, depth = 0, plainOnly = false): Part {
   const { head, body } = splitHeadBody(raw)
   const h = parseHeaders(head)
   const ctype = h['content-type'] || 'text/plain'
   const charset = param(ctype, 'charset') || 'utf-8'
   const enc = h['content-transfer-encoding'] || ''
+  if (plainOnly && (/attachment|filename\s*=/i.test(h['content-disposition'] || '') || param(ctype, 'name'))) {
+    return { plain: '', html: '' }
+  }
   if (/^multipart\//i.test(ctype) && depth < 6) {
     const boundary = param(ctype, 'boundary')
-    if (!boundary) return { plain: body, html: '' }
-    const pieces = body.split(new RegExp(`\\r?\\n?--${boundary.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?:--)?[ \\t]*\\r?\\n?`))
+    if (!boundary || (plainOnly && boundary.length > 70)) return { plain: plainOnly ? '' : body, html: '' }
+    const escaped = boundary.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    if (plainOnly) {
+      const delimiters = [...body.matchAll(new RegExp(`^--${escaped}(--)?[ \\t]*\\r?$`, 'gm'))]
+      const closing = delimiters.findIndex(match => match[1] === '--')
+      for (let i = 0; i < closing; i++) {
+        const partStart = delimiters[i].index + delimiters[i][0].length + 1
+        const part = walk(body.slice(partStart, delimiters[i + 1].index), depth + 1, true)
+        if (part.plain) return part
+      }
+      return { plain: '', html: '' }
+    }
+    const pieces = body.split(new RegExp(`\\r?\\n?--${escaped}(?:--)?[ \\t]*\\r?\\n?`))
     const out: Part = { plain: '', html: '' }
     for (const piece of pieces.slice(1)) {
       if (!piece.trim()) continue
-      const sub = walk(piece, depth + 1)
+      const sub = walk(piece, depth + 1, plainOnly)
       if (!out.plain && sub.plain) out.plain = sub.plain
       if (!out.html && sub.html) out.html = sub.html
     }
     return out
   }
   if (/attachment/i.test(h['content-disposition'] || '')) return { plain: '', html: '' }
+  if (plainOnly && !/^text\/plain(?:\s*;|\s*$)/i.test(ctype)) return { plain: '', html: '' }
   if (/^text\/html/i.test(ctype)) return { plain: '', html: decodeBody(body, enc, charset) }
   if (/^text\/plain/i.test(ctype) || !/^[a-z]+\//i.test(ctype)) return { plain: decodeBody(body, enc, charset), html: '' }
   if (/^message\/rfc822/i.test(ctype) && depth < 6) return walk(body, depth + 1)
   return { plain: '', html: '' }
+}
+
+/** Read the text/plain body of an exported message without importing attachments. */
+export function readExportedMailPlainText(raw: string): string {
+  const { head, body } = splitHeadBody(raw)
+  if (!body || head.length > 32 * 1024) return ''
+  const headers = parseHeaders(head)
+  if (!headers.from || !headers.subject) return ''
+  return walk(raw, 0, true).plain.replace(/\r\n/g, '\n').trim()
 }
 
 export function parseMail(raw: string): ParsedMail {

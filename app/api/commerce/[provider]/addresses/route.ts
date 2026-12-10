@@ -13,7 +13,7 @@ export async function GET(request: Request, context: {params: Promise<{provider:
   if (!isAgentSession(session)) return session
   const provider = commerceProvider((await context.params).provider)
   if (!provider) return NextResponse.json({error: 'unknown_provider'}, {status: 404})
-  if (!commerceEnabled(provider)) return NextResponse.json({error: 'provider_approval_required'}, {status: 409})
+  if (!commerceEnabled(provider, session.telegramId)) return NextResponse.json({error: 'provider_approval_required'}, {status: 409})
   // Zepto's authenticated tool schema has not been obtained; do not guess it.
   if (provider !== 'swiggy') return NextResponse.json({error: 'provider_address_adapter_pending'}, {status: 409})
   const query = new URL(request.url).searchParams
@@ -39,7 +39,7 @@ export async function POST(request: Request, context: {params: Promise<{provider
   const session = await requireAgentSession(request)
   if (!isAgentSession(session)) return session
   const provider = commerceProvider((await context.params).provider)
-  if (provider !== 'swiggy' || !commerceEnabled(provider)) return NextResponse.json({error: 'provider_unavailable'}, {status: 409})
+  if (provider !== 'swiggy' || !commerceEnabled(provider, session.telegramId)) return NextResponse.json({error: 'provider_unavailable'}, {status: 409})
   let input: any
   try { input = await request.json() } catch { return NextResponse.json({error: 'invalid_selection'}, {status: 400}) }
   if (!input || typeof input.runId !== 'string' || typeof input.addressId !== 'string' || input.addressId.length > 512

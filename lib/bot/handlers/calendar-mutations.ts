@@ -6,7 +6,7 @@
  * calendar_conflict flow.
  */
 import {
-  listUpcomingEvents,
+  fetchPrimaryCalendarEventsPage,
   updateCalendarEvent,
   deleteCalendarEvent,
 } from '@/lib/google-calendar'
@@ -34,8 +34,11 @@ export function isCalendarMutationConfirm(text: string): boolean {
 // ── Accounts ─────────────────────────────────────────────────────────────────
 // Every linked Google account is searched; the event id only exists on the account it came from,
 // so that account's email travels with the pending action and the write goes back to it.
-async function getAccounts(telegramId: number): Promise<CalendarAccountAccess[]> {
-  return await getAllCalendarAccountAccess(telegramId).catch(() => [])
+async function getAccounts(telegramId: number, onUnavailable?: () => void): Promise<CalendarAccountAccess[]> {
+  return await getAllCalendarAccountAccess(telegramId, onUnavailable).catch(() => {
+    onUnavailable?.()
+    return []
+  })
 }
 
 function accessFor(accounts: CalendarAccountAccess[], email?: string | null): CalendarAccountAccess | null {
@@ -126,21 +129,37 @@ function computeNewTime(text: string, ev: any): { startIso: string; endIso: stri
   return { startIso: startUtc.toISOString(), endIso: endUtc.toISOString() }
 }
 
+function governedCalendarMutation(telegramId:number):boolean{
+  const env=(globalThis as any).process?.env||{}
+  return env.GOGO_HACHI_ENFORCEMENT==='1'&&String(env.GOGO_HACHI_PERSONAL_OWNERS||'').split(',').some(id=>id.trim()===String(telegramId))
+}
+const governedInstructions='For a primary Calendar event, ask “delete calendar event <exact title>” or “move <exact title> to <time>”. Review and approve the new card before anything changes.'
+
 // ── Main entry: find the event, confirm or disambiguate ──────────────────────
 export async function buildCalendarMutationReply(telegramId: number, text: string): Promise<CalMutResult> {
-  const accounts = await getAccounts(telegramId)
+  if(governedCalendarMutation(telegramId))return {handled:true,reply:governedInstructions}
+  let incomplete = false
+  const accounts = await getAccounts(telegramId, () => { incomplete = true })
+  const unverified = { handled: true, reply: "I couldn't check the full set of upcoming events across your connected calendars. Please try again before confirming any change." }
+  if (incomplete) return unverified
   if (!accounts.length) {
     return { handled: true, reply: `Your Google Calendar isn't connected yet — reply *connect calendar* to link it, then I can move or delete events for you.` }
   }
   const multi = accounts.length > 1
 
   const action = extractAction(text)
-  const settled = await Promise.allSettled(accounts.map(async a => ({ email: a.email, events: await listUpcomingEvents(a.accessToken, 7), hasMore: false })))
-  const read = settled.filter((r): r is PromiseFulfilledResult<{ email: string | null; events: any[]; hasMore: boolean }> => r.status === 'fulfilled').map(r => r.value)
-  const events = mergeAccountEvents(read).events
-  const partial = read.length < accounts.length
+  const now = new Date()
+  const end = new Date(now.getTime() + 7 * 86400000)
+  const settled = await Promise.allSettled(accounts.map(async (account) => ({
+    email: account.email,
+    ...await fetchPrimaryCalendarEventsPage(account.accessToken, now.toISOString(), end.toISOString(), 'GCAL_MUTATION_LOOKUP_FAILED', 50),
+  })))
+  const read = settled.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
+  const merged = mergeAccountEvents(read)
+  if (read.length !== accounts.length || merged.hasMore) return unverified
+  const events = merged.events
   if (!events.length) {
-    return { handled: true, reply: `You have no upcoming events in the next 7 days${partial ? ' on the calendars I could read' : ''}, so there's nothing to ${action}.` }
+    return { handled: true, reply: `You have no upcoming events in the next 7 days, so there's nothing to ${action}.` }
   }
 
   const matches = matchEvents(events, text)
@@ -221,6 +240,8 @@ export async function confirmCalendarMutation(telegramId: number, input: string,
     return `Reply *yes* to ${action === 'delete' ? 'delete' : 'move'} *${summary}*, or *no* to keep it.`
   }
 
+  if(governedCalendarMutation(telegramId))return governedInstructions
+
   // The event lives on one specific account; if that account is no longer linked, never write to another one.
   const access = accessFor(accounts, accountEmail)
   if (!access) {
@@ -231,6 +252,7 @@ export async function confirmCalendarMutation(telegramId: number, input: string,
   const where = accounts.length > 1 && access.email ? ` (${access.email})` : ''
 
   await saveFollowupState(telegramId, 'calendar_mutation', { consumed: true })
+  if(governedCalendarMutation(telegramId))return governedInstructions
 
   if (action === 'delete') {
     const res = await deleteCalendarEvent(token, eventId)

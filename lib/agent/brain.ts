@@ -13,9 +13,12 @@ import { classifyDiagnosticAsk, diagnosticRewriteCore, type DiagnosticCheck } fr
 import { isConnectMailAsk } from '../email/connect-phrases'
 import { tripAsk } from '@/lib/agent/trip-plan'
 import { personAsk } from '@/lib/agent/people'
+import { forgottenNeedles, redactForgottenTurns, scrubForgotten } from './forgotten-turns'
 import { ORDER_LIST_RE } from './order-tracking'
 import { PAYMENT_GATE } from './payment-confirmation'
 import Anthropic from '@anthropic-ai/sdk'
+import type { OpStore as FrontDoorOpStore } from './front-door-ops'
+import { currentGovernedForeground, currentGovernedRun, requiresGovernedProviderBoundary } from './governed-run-context'
 // Keep the optional provider lazily loaded so existing inert security harnesses remain provider-free.
 // Per-user gate (21 Nov): the switch, the key, the production approval AND the person served being in GOGO_SARVAM_USERS.
 import { sarvamEnabled } from '../services/sarvam-gate'
@@ -256,8 +259,9 @@ export async function loadBrainContext(p: { telegramId: number; text: string; na
     // 29 Oct: connected memory. Flights, stays and cabs that share a city and dates are one trip.
     withTimeout(import('../memory/life-graph').then(m => m.tripContextLines(p.telegramId, now, timezone)), 2000),
   ])
-  const turns = (convo as any[]).filter(r => r.role === 'user' || r.role === 'assistant').reverse()
-    .map(r => ({ role: r.role, content: clean(r.content, 900), createdAt: r.created_at || null })) as BrainTurn[]
+  // A fact the user asked to forget is removed from the turns too, or the model simply reads it back from history.
+  const turns = redactForgottenTurns((convo as any[]).filter(r => r.role === 'user' || r.role === 'assistant').reverse()
+    .map(r => ({ role: r.role, content: clean(r.content, 900), createdAt: r.created_at || null })) as BrainTurn[])
   const line = (i: any) => [clean(i.title, 160), i.detail ? clean(i.detail, 60) : '', i.at ? clean(i.at, 50) : ''].filter(Boolean).join(' · ')
   const sections: Record<string, string[]> = ctx ? {
     'Open tasks': ctx.openTasks.map(line), 'Pending approvals': ctx.pendingApprovals.map(line), 'Active watches': ctx.watches.map(line),
@@ -293,6 +297,11 @@ export async function loadBrainContext(p: { telegramId: number; text: string; na
     const f = w.condition_json?.adHocFlight || {}
     return f.flightNo ? `${f.flightNo}${f.from && f.to ? ` (${f.from} → ${f.to})` : ''}${w.active ? '' : ' [tracking ended]'}` : ''
   }).filter(Boolean))]
+  // 5 Dec production: the rolling summary and other context can still carry a fact the turns no longer do.
+  try {
+    const gone = forgottenNeedles((convo as any[]).filter(r => r.role === 'user' || r.role === 'assistant').map(r => ({ role: r.role, content: String(r.content ?? '') })))
+    if (gone.length) for (const key of Object.keys(sections)) sections[key] = scrubForgotten(sections[key], gone)
+  } catch { /* scrubbing never blocks a reply */ }
   return { turns, trackedFlights, sections, name: p.name, timezone }
 }
 
@@ -370,19 +379,30 @@ export function meterBrainCall(e: BrainMeterEvent): void {
 // handlers untranslated (Sonnet rewrote each into English), and Gogo's handlers read English. Sarvam-only addendum.
 export const SARVAM_HANDOFF_NOTE = 'Gogo\'s handlers read English. When you call handle and the message is not in English, write the instruction in English and set keep_original false. Keep every name, number, date, time and amount exactly, and keep every "not", "don\'t" and "never". When the message is in English, follow the rules above unchanged. Answer only what was asked: never add an offer of other help to a reply.'
 
+// One provider attempt per reservation on the selected canary. Existing
+// tests and non-selected requests retain their original SDK retry settings.
+async function completeBrainModel(client:Pick<Anthropic,'messages'>,params:Anthropic.MessageCreateParamsNonStreaming,options:{timeout:number;maxRetries:number},owner?:number){
+  if(!requiresGovernedProviderBoundary())return client.messages.create(params,options)
+  const g=await import('./governed-model-call')
+  return g.governedModelCall(params.model,guarded=>client.messages.create(params,guarded?{timeout:options.timeout,maxRetries:0}:options),x=>x,owner)
+}
+
 export async function decide(p: { text: string; ctx: BrainContext; now?: Date; client?: Pick<Anthropic, 'messages'>; telegramId?: number; meter?: (e: BrainMeterEvent) => void; model?: string; source?: BrainMeterEvent['source'] }): Promise<BrainDecision & { ms: number; usage: BrainUsage }> {
   const t0 = Date.now()
   let model = p.model || MODEL()
   let usage: BrainUsage = brainUsage(null)
   let ok = false
   try {
+    const governed=requiresGovernedProviderBoundary()&&await import('./governed-model-call').then(m=>m.modelGoverned(p.telegramId))
+    // Evaluation calls must not consume the selected customer's paid budget.
+    if(governed&&p.source==='brain_shadow')return {kind:'skip',reason:'governed_shadow_disabled',ms:Date.now()-t0,usage}
     // Sarvam is opt-in and canary-only because runBrain already limits eligible users.
     // Never reinterpret an approval: the existing decisionFromToolUse and action guards remain authoritative.
     if (!p.client && !p.model && sarvamEnabled('GOGO_SARVAM_BRAIN')) {
       try {
         const { sarvamChat } = await import('@/lib/services/sarvam')
         const res = await sarvamChat({
-          model: 'sarvam-105b', maxTokens: 1200, toolChoice: 'required', timeoutMs: TIMEOUT_MS,
+          model: 'sarvam-105b', maxTokens: 1200, toolChoice: 'required', timeoutMs: TIMEOUT_MS, governedOwner:p.telegramId,
           messages: [{ role: 'system', content: `${BRAIN_SYSTEM(p.ctx, p.now || new Date())}\n\n${SARVAM_HANDOFF_NOTE}` },
             ...brainMessages(p.ctx.turns, p.text).map(m => ({ role: m.role as 'user' | 'assistant', content: String(m.content) }))],
           tools: BRAIN_TOOLS.map(t => ({ name: t.name, description: t.description || t.name,
@@ -395,11 +415,12 @@ export async function decide(p: { text: string; ctx: BrainContext; now?: Date; c
         return { ...d, ms: Date.now() - t0, usage }
       } catch (e: any) {
         // No model-generated tool is executed by this branch. On failure preserve the Anthropic path.
+        if(e instanceof Error&&e.name==='GovernedModelError')throw e
         console.error('SARVAM_BRAIN_FALLBACK:', String(e?.code || 'error').slice(0, 50))
       }
     }
     // Shadow probabilities are telemetry only, NEVER authority for routing, writes or approvals.
-    if (!p.client && sarvamEnabled('GOGO_SARVAM_PRISM_SHADOW')) {
+    if (!governed && !p.client && sarvamEnabled('GOGO_SARVAM_PRISM_SHADOW')) {
       void import('@/lib/services/sarvam')
         .then(m => m.sarvamPrismIntentShadow(redactSecretShapedText(p.text), { timeoutMs: 1200 }))
         .then(r => console.log('SARVAM_PRISM_SHADOW:', JSON.stringify({
@@ -410,10 +431,10 @@ export async function decide(p: { text: string; ctx: BrainContext; now?: Date; c
     // Order matters for caching: tools, then the cached static block, then the dynamic block and the turns.
     // Sonnet 5.5 cannot be forced to call a tool: forModel() turns 'any' into 'auto', and the note below (a final,
     // uncached system block) tells it a tool call is required. A plain-text answer is still handled as 'no_tool_use'.
-    const res: any = await client.messages.create(forModel({
+    const res: any = await completeBrainModel(client,forModel({
       model, max_tokens: 700, system: toolRequiredSystem(model, brainSystemBlocks(p.ctx, p.now || new Date())),
       tools: BRAIN_TOOLS, tool_choice: { type: 'any' }, messages: brainMessages(p.ctx.turns, p.text),
-    }), { timeout: TIMEOUT_MS, maxRetries: MAX_RETRIES })
+    }), { timeout: TIMEOUT_MS, maxRetries: MAX_RETRIES },p.telegramId)
     usage = brainUsage(res)
     ok = true
     const use = (res?.content || []).find((b: any) => b.type === 'tool_use')
@@ -422,6 +443,8 @@ export async function decide(p: { text: string; ctx: BrainContext; now?: Date; c
     const d = use ? decisionFromToolUse(p.text, use.name, use.input) : plain ? decisionFromToolUse(p.text, 'reply', { text: plain }) : { kind: 'skip' as const, reason: 'no_tool_use' }
     return { ...d, ms: Date.now() - t0, usage }
   } catch (err: any) {
+    // Do not return a skip that would re-enter the ungoverned legacy pipeline.
+    if(err instanceof Error&&err.name==='GovernedModelError')return {kind:'reply',text:"I couldn't verify the usage allowance or complete that model request. I haven't executed a new action.",ms:Date.now()-t0,usage}
     return { kind: 'skip', reason: `error:${clean(err?.message || err, 120)}`, ms: Date.now() - t0, usage }
   } finally {
     const event: BrainMeterEvent = { telegramId: Number(p.telegramId), source: p.source || 'brain_decide', model, ms: Date.now() - t0, ok, usage }
@@ -499,6 +522,9 @@ type LoopShadowDeps = { run?: (a: any) => Promise<any>; countToday?: (telegramId
 export async function scheduleLoopShadow(p: { phone: string; telegramId: number; text: string; name?: string | null; timezone?: string | null; userId?: string; whatsappId?: string; forwarded?: boolean; surface?: 'whatsapp' | 'web' }, ctx: BrainContext | null, pipelineKind: string, deps: LoopShadowDeps = {}): Promise<void> {
   const env = deps.env || process.env
   const live = p.surface === 'whatsapp' && !p.forwarded && brainLoopLiveFor(p.phone, env)
+  const hachiSelected=!!currentGovernedRun()||currentGovernedForeground()?.governanceRequired===true||
+    env.GOGO_HACHI_ENFORCEMENT==='1'&&String(env.GOGO_HACHI_PERSONAL_OWNERS||'').split(',').map(x=>x.trim()).includes(String(p.telegramId))
+  if(hachiSelected&&!live)return
   if (!live && !(await import('./brain-loop').then(m => m.brainLoopShadowFor(p.phone, env), () => false))) return
   // The id is used for look-ups: only an exact, positive integer is accepted.
   if (!Number.isSafeInteger(p.telegramId) || p.telegramId <= 0) return
@@ -526,6 +552,7 @@ export async function scheduleLoopShadow(p: { phone: string; telegramId: number;
         ? await Promise.resolve(deps.pendingApprovals ? deps.pendingApprovals(p.telegramId) : pendingApprovalCount(p.telegramId)).catch(() => 1)
         : 1
       const goLive = live && !!already && waiting === 0
+      if(hachiSelected&&!goLive)return
       const actor = { userId: String(p.userId || ''), legacyTelegramId: p.telegramId, whatsappId: String(p.whatsappId || p.phone), name: String(p.name || ''), timezone: c.timezone }
       const onModelCall = (e: { model: string; ms: number; ok: boolean; usage: BrainUsage }) => meterBrainCall({ telegramId: p.telegramId, source: 'brain_shadow', ...e })
       // In live mode a venue may be looked up only if the person named it in this message, which they typed themselves
@@ -533,7 +560,7 @@ export async function scheduleLoopShadow(p: { phone: string; telegramId: number;
       // they can hold forwarded or pasted text. The words of web pages, emails and replies never choose it.
       const userText = p.text
       const tools = deps.tools || firstSliceTools(goLive ? { userText } : {})
-      const r = await (deps.run || loop.runBrainLoop)({ actor, text: p.text, ctx: c, tools, onModelCall, mode: goLive ? 'live' : 'shadow', ...(goLive ? { alreadyReplied: already } : {}) })
+      const r = await (deps.run || loop.runBrainLoop)({ actor, text: p.text, ctx: c, tools, onModelCall, requireGovernance:hachiSelected, mode: goLive ? 'live' : 'shadow', ...(goLive ? { alreadyReplied: already } : {}) })
       const report = { ...loop.loopShadowReport(pipelineKind, r), mode: goLive ? 'live' : 'shadow', prepared: (r.prepared || []).length }
       // One follow-up at most, to the person who wrote, as plain text (never rendered as a card or buttons), and only
       // when a draft was saved. It always shows that draft, however the pass ended, so a draft is never left unseen.
@@ -608,10 +635,12 @@ export function frontDoorPair(turns: BrainTurn[], messageAt: number): { history:
 }
 /** A short message with a code-shaped number next to a code, PIN or password word may carry a secret: not compared. */
 export const FRONT_DOOR_CODE_WORDS = /\b(?:code|otp|pin|cvv|cvc|pass(?:word|code)?|login|passwd)\b/i
-type FrontDoorDeps = { run?: (a: any) => Promise<any>; countToday?: (telegramId: number) => Promise<number>; start?: (row: Record<string, unknown>) => Promise<string | null>; finish?: (id: string, row: Record<string, unknown>) => Promise<void>; loadContext?: typeof loadBrainContext; defer?: (job: () => Promise<void>) => Promise<void>; env?: Record<string, string | undefined>; tools?: any[]; now?: () => number; settle?: () => Promise<void>; secret?: (text: string) => Promise<boolean> }
+type FrontDoorDeps = { pendingApprovals?: (telegramId: number) => Promise<number>; setReminder?: (actor: any, r: { date: string; time: string; message: string }) => Promise<string>; findMine?: (actor: any, term: string) => Promise<string>; findPlaces?: (query: string) => Promise<any[]>; hotelRates?: (actor: any, request: string) => Promise<any>; startCompare?: (actor: any, request: string) => Promise<any>; startWatch?: (actor: any, command: string, page: boolean) => Promise<any>; settleMs?: number; queueRead?: (actor: any, command: string) => Promise<any>; ops?: FrontDoorOpStore; findReminders?: (actor: any, term: string) => Promise<Array<{ message: string; remind_at: string }>>; run?: (a: any) => Promise<any>; countToday?: (telegramId: number) => Promise<number>; start?: (row: Record<string, unknown>) => Promise<string | null>; finish?: (id: string, row: Record<string, unknown>) => Promise<void>; loadContext?: typeof loadBrainContext; defer?: (job: () => Promise<void>) => Promise<void>; env?: Record<string, string | undefined>; tools?: any[]; now?: () => number; settle?: () => Promise<void>; secret?: (text: string) => Promise<boolean> }
 export async function scheduleFrontDoorShadow(p: { phone: string; telegramId: number; text: string; name?: string | null; timezone?: string | null; userId?: string; whatsappId?: string; forwarded?: boolean }, deps: FrontDoorDeps = {}): Promise<void> {
   const env = deps.env || process.env
   const messageAt = (deps.now || Date.now)()
+  if(currentGovernedRun()||currentGovernedForeground()?.governanceRequired||
+    env.GOGO_HACHI_ENFORCEMENT==='1'&&String(env.GOGO_HACHI_PERSONAL_OWNERS||'').split(',').map(x=>x.trim()).includes(String(p.telegramId)))return
   if (!frontDoorShadowFor(p.phone, env)) return
   // Legacy owner ids can be negative (group-style ids): any exact, non-zero safe integer is accepted.
   if (!Number.isSafeInteger(p.telegramId) || p.telegramId === 0) return
@@ -679,7 +708,323 @@ async function clearOwnLoopDraft(telegramId: number, since: number): Promise<voi
   if (st?.payload?.draft?.loopDraft === true && Number.isFinite(at) && at >= since - 1000) await fs.clearFollowupState(telegramId, 'gmail_reply_draft')
 }
 
-export async function runBrain(p: { phone: string; telegramId: number; text: string; name?: string | null; timezone?: string | null; userId?: string; whatsappId?: string; surface: 'whatsapp' | 'web'; forwarded?: boolean }): Promise<{ reply?: string; text?: string; handledBy?: string; checks?: DiagnosticCheck[]; readOnly?: boolean; mutated?: boolean } | null> {
+/** Front door, step 2 (owner asked 9 Dec; scope agreed with ChatGPT on issue #1623): ONE live reply, look-up only.
+ *  Where: only at the general-chat boundary, i.e. after every built-in handler has declined the message.
+ *  Who: owners in GOGO_BRAIN_FRONT_DOOR_LIVE (off unless set), WhatsApp only. An owner selected for Hachi is run
+ *  governed by the loop and a governance refusal returns null with no retry outside governance; an owner who is not
+ *  selected runs the legacy live loop.
+ *  What it can do: the look-up tools named in FRONT_DOOR_LIVE_TOOLS. It is given no prepare or act tool, so it cannot
+ *  send, book, pay, order, draft, remind or stage an approval.
+ *  When its words are used: only if the pass finished in time with a reply or a question AND ran at least one
+ *  successful web search. Anything else (hand-off, nothing, no search, error, timeout, daily limit, governance
+ *  refused) returns null and the existing general-chat reply is sent, so reminders, lists and memory saves that the
+ *  general-chat path performs keep working. One reply at most: a result that arrives after the deadline is dropped. */
+// 9 Dec, owner's instruction: Hachi governance is not demanded here. The loop itself still requires a governed run
+// for any owner selected for Hachi (brain-loop.ts); an owner who is not selected runs the same legacy live loop the
+// brainLoopLiveFor path already uses, with read-only tools.
+export const FRONT_DOOR_LIVE_TOOLS: readonly string[] = ['web_search', 'events_list', 'calendar_read']
+export const FRONT_DOOR_LIVE_MS = 25_000
+export const FRONT_DOOR_REMINDERS = 5
+export const FRONT_DOOR_UNSURE = 'One step took too long and I could not confirm it. It may still have gone through, so please do not repeat it yet: say "show my reminders" or "show my watches" to check.'
+/** Whether the person's own message asks to have a site or page opened and read, or to book or order something. */
+export function frontDoorWants(text: string): { read: boolean; act: boolean } {
+  const t = String(text || '').replace(/["“”][^"“”]{0,400}["“”]/g, ' ')
+  const no = (verbs: string) => new RegExp(`\\b(?:don'?t|do\\s+not|never|stop|cancel|no\\s+need\\s+to)\\s+(?:\\w+\\s+){0,2}(?:${verbs})`, 'i').test(t)
+  return {
+    read: /\b(?:open|check|read|look\s+at|visit|go\s+to|browse)\b[^.?!]{0,60}\b(?:site|website|web\s?page|page|official|portal)\b/i.test(t) && !no('open|check|read|look|visit|go|browse'),
+    act: /\b(?:book|reserve|order|buy)\b|\bget\s+me\b|\btable\s+for\b/i.test(t) && !no('book|reserve|order|buy|get') && !/\b(?:where|status|track|did|has|have|when\s+will|is|are|show|list)\b[^.?!]{0,30}\b(?:order|orders|booking|bookings|reservation)\b/i.test(t),
+  }
+}
+/** What the person's own latest message plainly asks to have saved or started. A positive request to create one, in
+ *  their own words: quoted text is ignored, and so is a question about, a list of, or a stop/negation of the same thing. */
+export function frontDoorAsks(text: string): { reminder: boolean; watch: boolean; compare: boolean } {
+  const t = String(text || '').replace(/["“”][^"“”]{0,400}["“”]|(?<![a-z])['‘][^'‘’]{0,400}['’](?![a-z])/gi, ' ')
+  const not = (word: string) => new RegExp(`\\b(?:don'?t|do\\s+not|never|stop|cancel|delete|remove|no\\s+need\\s+to|show|list|which|what|any|did|has|have|is|are|was|status)\\b[^.?!]{0,40}\\b${word}`, 'i').test(t)
+  return {
+    reminder: /\bremind\s+me\b|\b(?:set|add|create|make|put|schedule)\s+(?:up\s+)?(?:me\s+)?(?:an?\s+|the\s+|\w+\s+)?(?:reminders?|alarm)\b|\b(?:nudge|ping|wake)\s+me\b/i.test(t) && !/\b(?:don'?t|do\s+not|never|stop|no\s+need\s+to)\s+(?:\w+\s+){0,2}(?:remind|nudge|ping|wake)/i.test(t),
+    watch: (/\b(?:tell|notify|alert|ping|message|update|inform)\s+me\b[^.?!]{0,80}\b(?:when|if|once|as\s+soon\s+as)\b|\blet\s+me\s+know\b[^.?!]{0,80}\b(?:when|if|once|as\s+soon\s+as)\b|\b(?:watch|monitor|track)\s+\S|\bkeep\s+(?:an\s+eye|checking|looking|searching|watching)\b/i.test(t)) && !not('(?:watch|watches|watching|monitor|track|eye|checking|looking)') && !/\b(?:don'?t|do\s+not|never|stop|no\s+need\s+to)\s+(?:\w+\s+){0,2}(?:tell|notify|alert|ping|message|update|inform|let)\s+me/i.test(t),
+    compare: /\bcompare\b|\bcheap(?:er|est)\b|\bprice\s+comparison\b|\bvs\.?\b|\bversus\b/i.test(t) && !not('compar'),
+  }
+}
+export const FRONT_DOOR_MINE = 'my_things_search'
+export const FRONT_DOOR_PLACES = 'places_search'
+const FRONT_DOOR_READS: readonly string[] = [...FRONT_DOOR_LIVE_TOOLS, FRONT_DOOR_MINE, FRONT_DOOR_PLACES, 'hotel_rates', 'reminders_find']
+const FRONT_DOOR_PREPARES: readonly string[] = ['reminder', 'price_compare', 'watch_start', 'browser_read']
+// 9 Dec live: a calendar answer came as one paragraph ("Tomorrow: 1. … 2. … 3. …"). On WhatsApp a numbered list that was
+// written on one line is put one item per line. Only when the text has no line break and counts 1, 2 in order.
+export function frontDoorLines(text: string): string {
+  const t = String(text || '')
+  if (t.includes('\n') || !/(?:^|[\s:])1\. \S[\s\S]* 2\. \S/.test(t)) return t
+  let next = 1
+  return t.replace(/(^|[ ])(\d{1,2})\. (?=\S)/g, (m: string, lead: string, n: string) => { if (Number(n) !== next) return m; next += 1; return (lead ? '\n' : '') + n + '. ' }).trim()
+}
+export const FRONT_DOOR_HANDLERS_TITLE = 'Jobs the rest of Gogo does (finish with handoff for these; do not answer them yourself)'
+export const FRONT_DOOR_HANDLERS = [
+  'Ordering food or groceries, a cart, a delivery address, anything about an order in progress or its payment (PLACE ORDER, PAID).',
+  'For a table booking, a food order or a grocery order whose details live in the conversation rather than in the message, call pass_on with the full sentence first, then handoff.',
+  'Booking a restaurant table or a hotel room (BOOK …), cancelling a booking, event or movie tickets on Swiggy Scenes, a flight search, a cab (FINDING places is yours with places_search; hotel rates for dates are yours with hotel_rates).',
+  'Stopping, changing or listing watches, and the status of a comparison already running (STARTING a watch or a price comparison is yours).',
+  'Planning a trip or a day, and anything about a trip, booking or ticket the person already saved.',
+  'Lists, expenses, bills and splits, saving a note, document or link, sending a saved file back, "remember that …" and "forget …" (FINDING what they saved or said is yours: use my_things_search).',
+  'Mail, calendar changes (create, move, cancel a meeting), contacts, messages to other people, friend reminders.',
+  'Changing, moving or stopping reminders (a NEW reminder is yours with the reminder tool; checking what is set is yours with reminders_find, because "Upcoming reminders" above shows only the next ten).',
+  'Account, plan, billing, settings, connecting apps, and a short answer to a question Gogo just asked (a number, a name, a time, yes or no).',
+]
+export function frontDoorLiveFor(phone: string, env: Record<string, string | undefined> = process.env): boolean {
+  const me = digits(phone)
+  return !!me && String(env.GOGO_BRAIN_FRONT_DOOR_LIVE || '').split(',').map(digits).filter(Boolean).includes(me)
+}
+export async function frontDoorLiveReply(p: { phone: string; telegramId: number; text: string; name?: string | null; timezone?: string | null; userId?: string; whatsappId?: string; forwarded?: boolean; inboundSid?: string | null; onHandOff?: (command: string, job: string) => void }, deps: FrontDoorDeps & { deadlineMs?: number } = {}): Promise<string | null> {
+  const env = deps.env || process.env
+  const say = (outcome: string, extra: Record<string, unknown> = {}) => { console.log('BRAIN_FRONT_DOOR_LIVE:', JSON.stringify({ outcome, ...extra })); return null }
+  try {
+    if (!frontDoorLiveFor(p.phone, env) || p.forwarded) return null
+    if (!Number.isSafeInteger(p.telegramId) || p.telegramId === 0) return null
+    const text = String(p.text || '')
+    if (!text.trim() || FRONT_DOOR_FIXED.test(text) || FRONT_DOOR_SECRETISH.test(text)) return null
+    if (FRONT_DOOR_CODE_WORDS.test(text) && (/\d{3,8}/.test(text) || text.length <= 80)) return null
+    // Exact commands, links and the asks listed in isExactCommand have their own handlers, and so does a waiting approval.
+    if (isExactCommand(text)) return null
+    if ((deps.pendingApprovals ? await deps.pendingApprovals(p.telegramId) : await pendingApprovalCount(p.telegramId)) > 0) return say('approval_waiting')
+    if (await (deps.secret || (async (t: string) => import('@/lib/bot/process-message').then(m => !!m.secretDeclaration(t), () => true)))(text)) return null
+    const dayStart = new Date(); dayStart.setUTCHours(0, 0, 0, 0)
+    const today = deps.countToday ? await deps.countToday(p.telegramId) : await supabaseAdmin.from('agent_activity').select('id', { count: 'exact', head: true }).eq('telegram_id', String(p.telegramId)).eq('event_type', 'brain_front_door_live').gte('created_at', dayStart.toISOString()).then((r: any) => (r.error ? Number.POSITIVE_INFINITY : Number(r.count || 0)), () => Number.POSITIVE_INFINITY)
+    if (!(today < FRONT_DOOR_DAILY(env))) return say('daily_limit')
+    // Counted from the start (a killed or failed pass still counts). No row, no pass. The message text is not stored.
+    const startRow = { telegram_id: String(p.telegramId), event_type: 'brain_front_door_live', message: 'front door live started', metadata_json: { mode: 'front_door_live', status: 'started', message_chars: text.length } }
+    const id = deps.start ? await deps.start(startRow) : await supabaseAdmin.from('agent_activity').insert(startRow).select('id').maybeSingle().then((r: any) => (r?.error || !r?.data?.id ? null : String(r.data.id)), () => null)
+    if (!id) return say('no_start_row')
+    const finish = (row: Record<string, unknown>) => Promise.resolve(deps.finish ? deps.finish(id, row) : supabaseAdmin.from('agent_activity').update(row).eq('id', id).eq('telegram_id', String(p.telegramId)).then(() => undefined)).catch(() => undefined)
+    const c0 = await (deps.loadContext || loadBrainContext)({ ...p, decisionTrace: false } as any)
+    const c0Turns: any[] = Array.isArray((c0 as any)?.turns) ? (c0 as any).turns : []
+    const c = { ...c0, sections: { ...c0.sections, [FRONT_DOOR_HANDLERS_TITLE]: FRONT_DOOR_HANDLERS } }
+    const loop = await import('./brain-loop'), { firstSliceTools } = await import('./brain-loop-tools')
+    // Explicit allowlist, and read class only: a tool that is renamed or reclassified drops out instead of slipping in.
+    const made: string[] = []; let asked = 0, reads = 0; const instants = new Set<string>()
+    // Set when the deadline passes: a tool call that is still queued then does nothing, so a message that is handed
+    // on to the old handlers is not also acted on here.
+    let closed = false
+    // Review on issue #1623 (10 Dec): a timeout drops the model's result, not work a tool has already been handed. Every
+    // call that can save something is tracked, so the message is never passed to the old handlers (which could save it
+    // again) while such a call is still running or has finished.
+    const pending: Promise<unknown>[] = []; let dispatched = 0, settled = 0
+    const tracked = <T,>(job: () => Promise<T>): Promise<T> => { dispatched += 1; const run = job().finally(() => { settled += 1 }); pending.push(run.catch(() => null)); return run }
+    const slow = (t: number) => closed || Date.now() - t > 7500 // past the loop's own 8 s tool limit: the model was told it failed
+    // Durable, at-most-once dispatch (lib/agent/front-door-ops.ts). `unknown` counts steps whose outcome could not be
+    // established; any unknown means the message is never handed on and the person is told plainly.
+    const sid = String(p.inboundSid || '').trim(); let unknown = 0
+    const ops: FrontDoorOpStore = deps.ops || { claim: async q => (await import('./front-door-ops')).supabaseOpStore.claim(q), settle: async (i, st, r) => (await import('./front-door-ops')).supabaseOpStore.settle(i, st, r) }
+    const UNKNOWN = 'UNKNOWN: this step could not be confirmed and may have gone through. Do not try it again and do not say it was done or not done; tell the person to check.'
+    const once = async (kind: string, op: string, job: () => Promise<{ state: 'verified' | 'denied'; text: string }>, denial: (e: any) => string | null = () => null): Promise<{ state: 'verified' | 'denied' | 'unknown' | 'repeat'; text: string }> => {
+      let claim: Awaited<ReturnType<FrontDoorOpStore['claim']>>
+      try { claim = await ops.claim({ owner: String(p.telegramId), sid, op: kind + ':' + op, kind }) } catch { return { state: 'denied', text: 'Could not record this step, so nothing was done.' } }
+      if (claim.own === false) { const seen = claim as { own: false; state: string; receipt: string }; if (seen.state === 'dispatched') { unknown += 1; return { state: 'unknown', text: '' } } return { state: seen.state === 'verified' ? 'repeat' : 'denied', text: seen.receipt } }
+      try { const out = await job(); await ops.settle(claim.id, out.state, out.text).catch(() => null); return out }
+      catch (e: any) { const why = denial(e); if (why) { await ops.settle(claim.id, 'denied', why).catch(() => null); return { state: 'denied', text: why } } unknown += 1; return { state: 'unknown', text: '' } }
+    }
+    // The payload must come from what the person (or Gogo's last message to them) actually said: at least one real
+    // word in common. Text returned by a tool cannot supply an unrelated reminder, watch or comparison.
+    const said = new Set((text + ' ' + String([...(c0Turns || [])].reverse().find((x: any) => x?.role === 'assistant')?.content || '')).toLowerCase().match(/[a-z0-9]{4,}/g) || [])
+    const bound = (payload: string) => (String(payload || '').toLowerCase().match(/[a-z0-9]{4,}/g) || []).some(w => said.has(w))
+    const setReminder = deps.setReminder || (async (a: any, r: { date: string; time: string; message: string }) => (await import('./mission-tools')).executeExactMissionReminder({ actor: a, ...r }).then(x => String(x.text || '')))
+    // The one thing it may create: the person's own reminder, through the existing verified reminder writer (it checks
+    // the time is ahead, de-duplicates and reads the row back). Up to FRONT_DOOR_REMINDERS per message.
+    const reminder = { name: 'reminder', klass: 'prepare', description: `Set a reminder for the person themselves, only when their latest message asks for it or says yes to one Gogo offered. One call per reminder, at most ${FRONT_DOOR_REMINDERS}. date and time are in the person's own time zone (the zone of "Current time"); convert from any other zone first. Returns the saved reminder.`,
+      input_schema: { type: 'object', properties: { text: { type: 'string', description: 'What to remind them of, in a few words' }, date: { type: 'string', description: 'YYYY-MM-DD' }, time: { type: 'string', description: 'HH:MM, 24-hour' } }, required: ['text', 'date', 'time'] },
+      run: async (a: any, input: Record<string, unknown>) => {
+        if (closed) return 'Refused: out of time.'
+        if (asked >= FRONT_DOOR_REMINDERS) return 'Refused: reminder limit for one message reached.'
+        asked += 1 // counted before the write, so calls made side by side cannot pass the limit together
+        const t = Date.now(), date = String(input.date || '').trim(), time = String(input.time || '').trim(), message = String(input.text || '').trim()
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^\d{2}:\d{2}$/.test(time) || message.length < 2) return 'NOT SET: give date as YYYY-MM-DD, time as HH:MM and a few words.'
+        if (!bound(message)) return 'NOT SET: the reminder text must be about what the person asked for in their message.'
+        if (instants.has(date + 'T' + time)) return 'NOT SET: one reminder per time in a message. Put both things in the one reminder already set for that time.'
+        instants.add(date + 'T' + time)
+        return tracked(async () => {
+          // One reminder per instant per message: the same date and time is the same operation however it is worded.
+          const out = await once('reminder', date + 'T' + time, async () => { const done = await setReminder(a, { date, time, message }); return done ? { state: 'verified' as const, text: done } : { state: 'denied' as const, text: 'The reminder writer did not accept it.' } },
+            (e: any) => /exact_time_invalid|intent_unverified|requires_separate_steps|paired_scope_unverified|time_in_past/.test(String(e?.message || '')) ? 'Not set: ' + String(e?.message || '').replace(/^mission_reminder_/, '').replace(/_/g, ' ').slice(0, 60) + '.' : null)
+          if (out.state === 'unknown') return UNKNOWN
+          if (out.state === 'denied') return 'NOT SET: ' + out.text + ' Tell the person it was not set.'
+          ;(out.state === 'repeat' || slow(t) ? attach : made).push(out.text); return (out.state === 'repeat' ? 'ALREADY SET for this message: ' : 'SET. ') + out.text
+        })
+      } }
+    // Step 1 of "every capability as a tool" (owner's go, 9 Dec): one read-only search over the person's own saved
+    // things, through the existing universal search (own chat, saved documents, notes, and Gmail/Drive when connected;
+    // each source has its own timeout and a source that is not connected is named). Nothing is written or sent.
+    const findMine = deps.findMine || (async (a: any, term: string) => { const u = await import('./universal-search'); return u.formatUniversalSearch(term, await u.runUniversalSearch(a, term)) })
+    const mine = { name: FRONT_DOOR_MINE, klass: 'read', description: 'Search the person\'s own things for a word or short phrase: their earlier chats with Gogo, saved documents and tickets, notes, and their Gmail and Drive when connected. Use it when they ask what they saved, said, were sent or have about something, and USER CONTEXT does not already answer it. Returns titles, dates, short excerpts and links. To have a saved file itself sent to them, finish with handoff.',
+      input_schema: { type: 'object', properties: { term: { type: 'string', description: 'The name, word or short phrase to look for (2 to 60 characters), not a full sentence' } }, required: ['term'] },
+      run: async (a: any, input: Record<string, unknown>) => { const term = String(input.term || '').replace(/\s+/g, ' ').trim().slice(0, 60); if (term.length < 2) return 'Give a word or short phrase to search for.'; return String(await findMine(a, term)).slice(0, 2500) } }
+    // Places (restaurants, cafes, shops, hotels as listings): the existing verified place search. Listings only: no
+    // table, room rate or availability. Hotel rates for dates and every booking stay with their handlers, because
+    // those replies carry numbered options that BOOK <n> reads back exactly.
+    const findPlaces = deps.findPlaces || (async (q: string) => (await import('./places-search')).searchPlaces(q))
+    const places = { name: FRONT_DOOR_PLACES, klass: 'read', description: 'Find real places (restaurants, cafes, bars, shops, clinics, hotels as listings) by kind and area, for example "veg restaurants in Rajajinagar Bengaluru". Returns name, rating, address, phone and website from a live listing search. It does not know table availability, room rates or prices. To book a table or a room, or to get hotel rates for dates, finish with handoff.',
+      input_schema: { type: 'object', properties: { query: { type: 'string', description: 'Kind of place and the area or city, 3 to 80 characters' } }, required: ['query'] },
+      run: async (_a: any, input: Record<string, unknown>) => {
+        const q = String(input.query || '').replace(/\s+/g, ' ').trim().slice(0, 80); if (q.length < 3) return 'Give the kind of place and the area.'
+        const found = (await findPlaces(q)).slice(0, 6); if (!found.length) return 'No listings could be verified for that search. Do not name places from memory.'
+        return found.map((x: any, i: number) => `${i + 1}. ${clean(x.title, 80)}${x.category ? ' · ' + clean(x.category, 40) : ''}${typeof x.rating === 'number' ? ` · ${x.rating}★${x.ratingCount ? ` (${x.ratingCount})` : ''}` : ''}\n   ${clean(x.address, 140)}${x.phone ? '\n   ' + clean(x.phone, 24) : ''}${x.website ? '\n   ' + clean(x.website, 120) : ''}`).join('\n').slice(0, 2500)
+      } }
+    // 10 Dec live: "What have I saved about Tomorrowland?" was answered "none of those reminders show in your upcoming
+    // list, so they may not have been set". They were set, for Jan and Feb; USER CONTEXT carries only the next ten.
+    const findReminders = deps.findReminders || (async (a: any, term: string) => {
+      const { supabaseAdmin } = await import('@/lib/supabase-admin')
+      let q = supabaseAdmin.from('reminders').select('message,remind_at').eq('telegram_id', a.legacyTelegramId).eq('sent', false).gte('remind_at', new Date().toISOString())
+      if (term) q = q.ilike('message', '%' + term.replace(/[%_\\]/g, ' ') + '%')
+      const { data, error } = await q.order('remind_at', { ascending: true }).limit(12); if (error) throw new Error('reminders_read_failed')
+      return (data || []) as Array<{ message: string; remind_at: string }>
+    })
+    const due = { name: 'reminders_find', klass: 'read', description: 'Look up the person\'s own reminders that are still to come, optionally only those mentioning a word. USER CONTEXT shows just the next ten, so use this before saying whether a reminder exists, and before setting one that may already be set. Returns what each says and when it is due.',
+      input_schema: { type: 'object', properties: { term: { type: 'string', description: 'One word or short phrase from the reminder, or empty for the next twelve' } } },
+      run: async (a: any, input: Record<string, unknown>) => {
+        const term = String(input.term || '').replace(/\s+/g, ' ').trim().slice(0, 40), found = await findReminders(a, term)
+        if (!found.length) return term ? `No reminder still to come mentions "${term}".` : 'No reminders still to come.'
+        const tz = String(a?.timezone || p.timezone || 'Asia/Kolkata')
+        return found.map((r, i) => `${i + 1}. ${clean(r.message, 140)} · due ${new Date(r.remind_at).toLocaleString('en-IN', { timeZone: tz, weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true })}`).join('\n')
+      } }
+    // Replies that carry numbered options or a job's own confirmation are attached under the model's words exactly as
+    // their handler wrote them (BOOK <n> and the comparison follow-up read those lines back), never retold.
+    const attach: string[] = []; let started = 0
+    const exact = (r: any) => String(r?.text || '').trim().slice(0, 2500)
+    const hotelRates = deps.hotelRates || (async (a: any, request: string) => (await import('./live-hotel-research')).tryRunLiveHotelResearch({ actor: a, surface: 'whatsapp' as any, text: request, defer: true }))
+    // Hotel options are held, not attached: the list and its BOOK numbers are saved (save()) only for the reply that
+    // is actually sent, and a list that could not be saved is not shown as bookable.
+    let hotel: { text: string; save?: () => Promise<string | null> } | null = null
+    const hotels = { name: 'hotel_rates', klass: 'read', description: 'Live hotel rates for a city and exact stay dates. Give one plain sentence with the city, check-in and check-out dates (with the year) and the number of adults, for example "Hotels in Panaji Goa from 20 December 2026 to 22 December 2026 for 2 adults". The numbered list of options is attached under your reply exactly as it is; do not repeat, reorder or renumber it. The person books with BOOK and the option number. Once per message.',
+      input_schema: { type: 'object', properties: { request: { type: 'string' } }, required: ['request'] },
+      run: async (a: any, input: Record<string, unknown>) => { if (hotel) return 'Refused: one hotel search per message.'; const t = Date.now(), got: any = await hotelRates(a, String(input.request || '').slice(0, 300)), out = exact(got); if (slow(t)) return 'Too slow just now.'; if (!out) return 'No live rates came back for that request (it needs a city and exact dates). Say so; do not name hotels or prices.'; if (hotel) return 'Refused: one hotel search per message.'; hotel = { text: out, save: typeof got?.save === 'function' ? got.save : undefined }; return 'ATTACHED under your reply, exactly as below. Write one or two lines of your own at most and do not repeat the list.\n' + out.slice(0, 900) } }
+    const startCompare = deps.startCompare || (async (a: any, request: string) => (await import('../commerce/price-comparison')).tryPriceComparison({ telegramId: a.legacyTelegramId, text: request, surface: 'whatsapp' }))
+    const compare = { name: 'price_compare', klass: 'prepare', description: 'Start a live price comparison of one named product or dish across stores or apps. Give it as "Compare <exact item with size> on <store> and <store>" (add "for <pincode>" when known). It runs for about two minutes and sends the confirmed prices to the person by itself; its own confirmation is attached under your reply. Once per message.',
+      input_schema: { type: 'object', properties: { request: { type: 'string' } }, required: ['request'] },
+      run: async (a: any, input: Record<string, unknown>) => { if (closed || started >= 2) return 'Refused: limit for one message reached.'; started += 1
+        const request = String(input.request || '').replace(/\s+/g, ' ').trim().slice(0, 300); if (!bound(request)) { started -= 1; return 'NOT STARTED: compare only what the person named in their message.' }
+        const n = started
+        return tracked(async () => {
+          let paused = false
+          const out = await once('price_compare', String(n), async () => { const got: any = await startCompare(a, request), words = exact(got); if (!words) return { state: 'denied' as const, text: '' }; paused = got.status === 'paused' || !!got.blockedReason; return { state: paused ? 'denied' as const : 'verified' as const, text: words } })
+          if (out.state === 'unknown') return UNKNOWN
+          if (!out.text) return 'NOT STARTED: that was not understood as a comparison. Finish with handoff.'
+          attach.push(out.text)
+          // Only a run the handler really created is called started; its "paused" replies (busy, no store named) are not.
+          return (out.state === 'denied' ? 'NOT STARTED. The reason is attached under your reply in the handler\'s own words; do not say it started.\n' : 'STARTED. Its confirmation is attached under your reply: do not repeat it and do not state any price yourself.\n') + out.text.slice(0, 500)
+        }) } }
+    // A standing watch through the existing watch commands (same grammar the handlers parse), one per message.
+    const startWatch = deps.startWatch || (async (a: any, command: string, page: boolean) => { const w = await import('./watch-command'); return page ? w.tryCreateWebPageWatchFromCommand({ actor: a, surface: 'whatsapp' as any, text: command }) : w.tryCreateWebWatchFromCommand({ actor: a, surface: 'whatsapp' as any, text: command }) })
+    const watch = { name: 'watch_start', klass: 'prepare', description: 'Start a standing watch that keeps checking after this conversation and messages the person when something changes. Use it when they ask to be told when something happens, opens, changes or appears. Either give "url" (a page to watch for changes) or "topic" (a few words to keep searching the web for). Once per message. To stop, change or list watches, finish with handoff.',
+      input_schema: { type: 'object', properties: { url: { type: 'string', description: 'https page to watch for changes' }, topic: { type: 'string', description: 'What to keep searching the web for, 3 to 120 characters' } } },
+      run: async (a: any, input: Record<string, unknown>) => {
+        if (closed || started >= 2) return 'Refused: limit for one message reached.'
+        const url = String(input.url || '').trim(), topic = String(input.topic || '').replace(/\s+/g, ' ').trim().slice(0, 120)
+        if (!/^https:\/\/\S+$/i.test(url) && topic.length < 3) return 'Give an https url or a topic.'
+        // A page is watched only when the person gave its address themselves; a topic must be about what they said.
+        const page = /^https:\/\/\S+$/i.test(url) && text.includes(url)
+        if (!page && (topic.length < 3 || !bound(topic))) return /^https:/i.test(url) ? 'Give "topic" instead: a page is watched only when the person wrote its address themselves.' : 'NOT STARTED: the topic must be about what the person asked for in their message.'
+        started += 1; const n = started
+        return tracked(async () => {
+          const out = await once('watch_start', String(n), async () => { const got: any = await startWatch(a, page ? `Watch ${url} and tell me when it changes` : `Keep searching the web for ${topic}`, page), words = exact(got); if (!words) return { state: 'denied' as const, text: '' }; return { state: got.status === 'paused' || got.blockedReason ? 'denied' as const : 'verified' as const, text: words } })
+          if (out.state === 'unknown') return UNKNOWN
+          if (!out.text) return 'NOT STARTED: the watch could not be created. Say so.'
+          attach.push(out.text)
+          return (out.state === 'denied' ? 'NOT STARTED. The reason is attached under your reply in the handler\'s own words; do not say it started.\n' : 'STARTED (attached under your reply exactly as below; do not repeat it):\n') + out.text.slice(0, 500)
+        })
+      } }
+    // Browser, read only (owner's go, 10 Dec): the existing background public-page read (tryQueueWhatsAppPublicRead:
+    // read mode, sentinel, saved-login sites excluded, result sent on WhatsApp by the worker). Nothing is filled,
+    // submitted, bought or booked. One per message, claimed once like every other start.
+    const queueRead = deps.queueRead || (async (a: any, command: string) => (await import('./browser-command')).tryQueueWhatsAppPublicRead({ actor: a, text: command }))
+    const browse = { name: 'browser_read', klass: 'prepare', description: 'Open one public web page in Gogo\'s own browser, read only, and have what it finds sent to the person in a minute or two. Use it when they ask you to open, check or read a site or page and a web search is not enough. Give the https address and what to find out. It cannot sign in, fill, submit, buy or book. Once per message.',
+      input_schema: { type: 'object', properties: { url: { type: 'string', description: 'https address of the page' }, question: { type: 'string', description: 'What to find out on that page, in the person\'s words' } }, required: ['url', 'question'] },
+      run: async (a: any, input: Record<string, unknown>) => {
+        if (closed || reads >= 1) return 'Refused: one page per message.'
+        const url = String(input.url || '').trim(), question = String(input.question || '').replace(/\s+/g, ' ').trim().slice(0, 200)
+        if (!/^https:\/\/[a-z0-9.-]+\.[a-z]{2,}(?:[/?#]\S*)?$/i.test(url) || url.length > 300) return 'Give one full https address.'
+        if (question.length < 6 || !bound(question)) return 'NOT STARTED: ask only what the person asked for in their message.'
+        reads += 1
+        return tracked(async () => {
+          const out = await once('browser_read', '1', async () => { const got: any = await queueRead(a, `Open ${url} read-only and tell me ${question}`), words = exact(got); if (!words) return { state: 'denied' as const, text: '' }; return { state: got.status === 'failed' || got.status === 'paused' || got.blockedReason ? 'denied' as const : 'verified' as const, text: words } })
+          if (out.state === 'unknown') return UNKNOWN
+          if (!out.text) return 'NOT STARTED: that page cannot be opened this way (it may need the person\'s sign-in). Say so, or answer from a web search.'
+          attach.push(out.text)
+          return (out.state === 'denied' ? 'NOT STARTED. The reason is attached under your reply in the handler\'s own words.\n' : 'STARTED. Its confirmation is attached under your reply; the findings will arrive by themselves. Do not guess what the page says.\n') + out.text.slice(0, 400)
+        })
+      } }
+    // Booking a table and ordering food or groceries stay with their handlers. What the model may add is the sentence
+    // those handlers start from, when the person's message leans on the conversation ("book the second one at 8 for
+    // four"). The sentence is handed to the old pipeline in place of the message; the handler still shows the details
+    // and waits for the person's own confirming word, which this sentence can never contain.
+    let passed: { job: string; command: string } | null = null
+    const passOn = { name: 'pass_on', klass: 'read', description: 'Before finishing with handoff for a table booking, a food order or a grocery order, give the one plain sentence the handler should start from, with the names and details the person meant spelled out (restaurant and area, date, time, number of people; or the dish, the restaurant or store). Use it only when their message alone would not be clear to someone who has not read the conversation. Then finish with handoff. It books and orders nothing.',
+      input_schema: { type: 'object', properties: { job: { type: 'string', enum: ['table_booking', 'food_order', 'grocery_order'] }, command: { type: 'string', description: 'One plain sentence, for example "Book a table at Pari, Chord Road, Rajajinagar for 4 people tomorrow at 8 pm"' } }, required: ['job', 'command'] },
+      run: async (_a: any, input: Record<string, unknown>) => {
+        const job = String(input.job || ''), command = String(input.command || '').replace(/\s+/g, ' ').trim()
+        if (!['table_booking', 'food_order', 'grocery_order'].includes(job)) return 'Refused: unknown job.'
+        if (command.length < 8 || command.length > 240 || /https?:|www\./i.test(command)) return 'Refused: one plain sentence, no links.'
+        // The confirming words are the person's alone.
+        if (/\b(?:place\s+order|paid|pay\s+now|approved?|book\s+table|book\s+\d|confirm(?:ed)?|yes|go\s+ahead|proceed)\b/i.test(command)) return 'Refused: the sentence must describe the request, not confirm it. Only the person can confirm.'
+        if (!bound(command)) return 'Refused: the sentence must be about what the person asked for.'
+        passed = { job, command }; return 'Noted. Now finish with handoff.'
+      } }
+    // A tool that saves or starts something is offered only when the person's own latest message asks for that kind of
+    // thing in plain words (checked here, not left to the model), so nothing a web page or a search result says can
+    // start one. An owner selected for Hachi gets only the three reviewed look-ups: the governed runtime refuses the
+    // rest, and that list is not widened here.
+    const governedOwner = !!currentGovernedRun() || currentGovernedForeground()?.governanceRequired === true || env.GOGO_HACHI_ENFORCEMENT === '1' && String(env.GOGO_HACHI_PERSONAL_OWNERS || '').split(',').map(x => x.trim()).includes(String(p.telegramId))
+    const asks = frontDoorAsks(text), wants = frontDoorWants(text)
+    const tools = [...(deps.tools || firstSliceTools({ userText: text })).filter((t: any) => t.klass === 'read' && FRONT_DOOR_LIVE_TOOLS.includes(t.name)),
+      ...(governedOwner ? [] : [mine, places, hotels, due, ...(sid && asks.compare ? [compare] : []), ...(sid && asks.watch ? [watch] : []), ...(sid && asks.reminder ? [reminder] : []), ...(sid && wants.read ? [browse] : []), ...(wants.act && p.onHandOff ? [passOn] : [])])] // no inbound message id, no tool that saves or starts
+    const actor = { userId: String(p.userId || ''), legacyTelegramId: p.telegramId, whatsappId: String(p.whatsappId || p.phone), name: String(p.name || ''), timezone: c.timezone }
+    const onModelCall = (e: { model: string; ms: number; ok: boolean; usage: BrainUsage }) => meterBrainCall({ telegramId: p.telegramId, source: 'brain_shadow', ...e })
+    let late = false
+    const deadline = Math.max(1000, Math.min(FRONT_DOOR_LIVE_MS, deps.deadlineMs || FRONT_DOOR_LIVE_MS))
+    const run = Promise.resolve((deps.run || loop.runBrainLoop)({ actor, text, ctx: c, tools, onModelCall, mode: 'live' })).catch(() => null)
+    const r: any = await Promise.race([run, new Promise<null>(res => setTimeout(() => { late = true; closed = true; res(null) }, deadline))])
+    // A reminder that was saved before a timeout or a rejected reply is confirmed in the writer's own words, so the
+    // message is not handed on and set a second time.
+    // Wait (bounded) for anything already handed to a tool. What was saved is confirmed in the handler's own words. If
+    // something may have been saved but did not answer in time, the person is told so and the message is NOT handed on.
+    const settle = async () => { if (settled < dispatched) await Promise.race([Promise.allSettled(pending), new Promise(res => setTimeout(res, Math.max(50, deps.settleMs ?? 8000)))]) }
+    const saved = () => { const lines = [...made, ...attach]; if (settled < dispatched || unknown > 0) lines.push(FRONT_DOOR_UNSURE); return lines.length ? lines.join('\n\n') : null }
+    if (!r) { await finish({ message: late ? 'front door live timed out' : 'front door live failed', metadata_json: { ...startRow.metadata_json, status: late ? 'timeout' : 'error', reminders: made.length } }); closed = true; await settle(); say(late ? 'timeout' : 'error', { reminders: made.length, dispatched, settled }); return saved() }
+    const report = { ...loop.loopShadowReport('pipeline', r), mode: 'front_door_live' }
+    const steps: any[] = Array.isArray(r.steps) ? r.steps : []
+    // Used only when it actually looked something up or saved a reminder: plain chat stays with the existing reply.
+    const searched = made.length > 0 || attach.length > 0 || !!hotel || steps.some(x => x.klass === 'read' && FRONT_DOOR_READS.includes(x.tool) && x.executed && x.ok)
+    const onlyReads = steps.every(x => (x.klass === 'read' && FRONT_DOOR_READS.includes(x.tool)) || (x.klass === 'prepare' && FRONT_DOOR_PREPARES.includes(x.tool)) || (x.klass === 'read' && x.tool === 'pass_on'))
+    const words = frontDoorLines(redactSecretShapedText(String(r.final?.text || '').replace(/\u0000/g, '')).trim().slice(0, 1500))
+    const why = r.governance ? 'governance_' + String(r.governance.reason || 'refused') : r.stop !== 'final' ? 'stop_' + String(r.stop) : !['reply', 'ask'].includes(r.final?.kind) ? 'final_' + String(r.final?.kind)
+      : (r.prepared || []).length || !onlyReads ? 'not_read_only' : !searched ? 'no_search' : !words ? 'empty' : ''
+    await finish({ message: why ? `front door live not used: ${why}` : `front door live replied after ${steps.length} tool calls`, metadata_json: { ...startRow.metadata_json, ...report, status: why ? 'not_used' : 'replied', reason: why || undefined, reminders: made.length } })
+    if (why) {
+      closed = true; await settle(); const done = saved()
+      // Nothing was done here and the model handed a booking or order back with its sentence: the old pipeline starts
+      // from that sentence. If anything was done or is unknown, the person gets that instead and nothing is passed on.
+      const pass = passed as { job: string; command: string } | null
+      if (!done && pass && why === 'final_handoff' && p.onHandOff) { say('passed_on', { job: pass.job, chars: pass.command.length, ...report }); p.onHandOff(pass.command, pass.job); return null }
+      say('not_used', { reason: why, reminders: made.length, dispatched, settled, ...report }); return done
+    }
+    closed = true; await settle()
+    // The hotel list is saved now, for this reply only. Unsaved options are not shown as bookable.
+    const held = hotel as { text: string; save?: () => Promise<string | null> } | null
+    const hotelBlock = !held ? [] : !held.save || (await held.save().catch(() => null)) ? [held.text] : ['Live hotel rates came back, but I could not save the options, so BOOK would not work on them. Please ask for the rates again.']
+    const tail = [...hotelBlock, ...attach, ...(settled < dispatched || unknown > 0 ? [FRONT_DOOR_UNSURE] : [])]
+    console.log('BRAIN_FRONT_DOOR_LIVE:', JSON.stringify({ outcome: 'replied', dispatched, settled, ...report }))
+    return tail.length ? [words, ...tail].join('\n\n') : words
+  } catch { return say('error') }
+}
+
+export async function runBrain(p: { phone: string; telegramId: number; text: string; name?: string | null; timezone?: string | null; userId?: string; whatsappId?: string; surface: 'whatsapp' | 'web'; forwarded?: boolean; directLiteral?:boolean }): Promise<{ reply?: string; text?: string; handledBy?: string; checks?: DiagnosticCheck[]; readOnly?: boolean; mutated?: boolean } | null> {
+  if(p.directLiteral===true&&!p.forwarded&&brainEnabledFor(p.phone)&&(globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT==='1'&&p.userId&&p.whatsappId){
+    const matches=(await import('./governed-recovery-profiles')).parseRecoveryRequest(p.text)
+    if(matches){
+      const context=await loadBrainContext(p).catch(()=>null)
+      if(context&&!answersGogosQuestion(context.turns,p.text)){
+        const result=await (await import('./governed-recovery-execution')).tryGovernedRecoveryProfile({userId:p.userId,legacyTelegramId:p.telegramId,whatsappId:p.whatsappId,name:p.name||'Gogo user',timezone:p.timezone||undefined},p.text,true)
+        if(result)return {reply:result.text,handledBy:result.handledBy,readOnly:true,mutated:false}
+      }
+    }
+  }
   if (!brainEnabledFor(p.phone) || isExactCommand(p.text)) return null
   // Saved-state answers the brain cannot see (connected apps) go to their handler, never a guess.
   if (await import('./autonomy-status').then(m => m.isConnectionCapabilityQuery(p.text), () => false)) return null
@@ -793,10 +1138,10 @@ export async function answerFollowups(p: { runId: string; telegramId: number; se
       const t0 = Date.now()
       let res: any = null
       try {
-        res = await client.messages.create(forModel({
+        res = await completeBrainModel(client,forModel({
           model, max_tokens: 500, system: toolRequiredSystem(model, brainSystemBlocks(ctx, new Date(), `The search results were just sent (latest assistant message). Answer the user's earlier question from those results only. Be brief, name the option number, airline, time and fare.`)),
           tools: BRAIN_TOOLS.filter(t => t.name === 'reply'), tool_choice: { type: 'tool', name: 'reply' }, messages: brainMessages(ctx.turns, `(Earlier, while you were searching, I asked:) ${question}`),
-        }), { timeout: TIMEOUT_MS * 2, maxRetries: 1 })
+        }), { timeout: TIMEOUT_MS * 2, maxRetries: 1 },p.telegramId)
       } finally {
         try { (p.meter || meterBrainCall)({ telegramId: p.telegramId, source: 'brain_followup', model, ms: Date.now() - t0, ok: !!res, usage: brainUsage(res) }) } catch { /* never */ }
       }

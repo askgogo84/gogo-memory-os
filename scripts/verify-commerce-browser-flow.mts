@@ -6,6 +6,7 @@ import assert from 'node:assert/strict'
 import { browserFailureSummary } from '../lib/agent/browser-failure-notice'
 import {readFileSync} from 'node:fs'
 import {runInNewContext} from 'node:vm'
+import {retiredRunReason} from '../lib/agent/task-lifecycle'
 import ts from 'typescript'
 import * as providers from '../lib/commerce/providers'
 
@@ -25,7 +26,7 @@ const db={from(table:string){
   const q:any={select(){return q},eq(k:string,v:any){filters.push(r=>r[k]===v);return q},is(k:string,v:any){filters.push(r=>k==='metadata_json->handoff'?r.metadata_json?.handoff==null:r[k]===v);return q},contains(k:string,v:any){filters.push(r=>k==='metadata_json'?r.metadata_json?.handoff?.token===v.handoff?.token:false);return q},order(){return q},limit(){return q},insert(p:any){insert=p;return q},update(p:any){patch=p;return q},async maybeSingle(){return execute()},async single(){return execute()},then(resolve:any,reject:any){return Promise.resolve(execute()).then(resolve,reject)}}
   return q
 }}
-function load(file:string,deps:Record<string,any>){const exports:any={};runInNewContext(ts.transpileModule(readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports,process,Date,URL,console,require(name:string){if(name==='./browser-read-diagnostics')return {sanitizeBrowserReadDiagnostics};if(name in deps)return deps[name];throw Error(name)}});return exports}
+function load(file:string,deps:Record<string,any>){const exports:any={};runInNewContext(ts.transpileModule(readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{exports,process,Date,URL,console,require(name:string){if(name==='./browser-read-diagnostics')return {sanitizeBrowserReadDiagnostics};if(name==='./task-lifecycle')return {retiredRunReason};if(name in deps)return deps[name];throw Error(name)}});return exports}
 const tasks=load('lib/commerce/task.ts',{'@/lib/supabase-admin':{supabaseAdmin:db},'./providers':providers,'./swiggy-policy':await import('../lib/commerce/swiggy-policy.ts')})
 let browserResult:any={status:'blocked',url:'https://blinkit.com/',title:'Sign in',summary:'Sign in on the provider page.',forms:[],actions:[],blockReason:'human_auth_required',authReason:'otp',handoffReservation:'fixture'}
 let permissionAllowed=true

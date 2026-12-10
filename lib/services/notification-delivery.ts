@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { deliveryRpc } from './reminder-delivery'
-import { isDefiniteProviderRejection } from './delivery-state'
+import { GovernedWhatsAppBlocked, isDefiniteProviderRejection } from './delivery-state'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 
 // Owner IDs are PostgreSQL BIGINTs. Never pass a rounded JS number into the
@@ -21,7 +21,7 @@ export function exactNotificationOwnerId(value: string | number): string {
 }
 
 export async function deliverNotification(p: {
-  key: string; source: 'briefing' | 'followup' | 'price_comparison' | 'travel_research' | 'watch_alert' | 'run_outcome'; owner: number | string; channel: 'whatsapp' | 'email'; due: string
+  key: string; source: 'briefing' | 'followup' | 'price_comparison' | 'travel_research' | 'watch_alert' | 'run_outcome' | 'browser_notice' | 'proactive_notice'; owner: number | string; channel: 'whatsapp' | 'email'; due: string
   prepare: (token: string) => Promise<void>; ready: () => Promise<boolean>; send: (token: string) => Promise<string>
   accepted?: (id: string) => Promise<void>; deadline: number
   /** Trusted producer hooks still use the same receipt ledger; no model receives these. */
@@ -58,7 +58,7 @@ export async function deliverNotification(p: {
     await p.accepted?.(id)
     return 'provider_accepted'
   } catch (error) {
-    if (claimed && !returned && (!started || isDefiniteProviderRejection(error))) {
+    if (claimed && !returned && (!started || error instanceof GovernedWhatsAppBlocked || isDefiniteProviderRejection(error))) {
       try { await deliveryRpc('retry_notification_delivery', { p_key: p.key, p_token: token, p_definite: started }) }
       catch { return 'persistence_failed' }
       return 'failed'
