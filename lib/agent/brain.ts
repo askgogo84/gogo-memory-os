@@ -634,7 +634,7 @@ export function frontDoorPair(turns: BrainTurn[], messageAt: number): { history:
 }
 /** A short message with a code-shaped number next to a code, PIN or password word may carry a secret: not compared. */
 export const FRONT_DOOR_CODE_WORDS = /\b(?:code|otp|pin|cvv|cvc|pass(?:word|code)?|login|passwd)\b/i
-type FrontDoorDeps = { pendingApprovals?: (telegramId: number) => Promise<number>; setReminder?: (actor: any, r: { date: string; time: string; message: string }) => Promise<string>; findMine?: (actor: any, term: string) => Promise<string>; findPlaces?: (query: string) => Promise<any[]>; hotelRates?: (actor: any, request: string) => Promise<any>; startCompare?: (actor: any, request: string) => Promise<any>; startWatch?: (actor: any, command: string, page: boolean) => Promise<any>; run?: (a: any) => Promise<any>; countToday?: (telegramId: number) => Promise<number>; start?: (row: Record<string, unknown>) => Promise<string | null>; finish?: (id: string, row: Record<string, unknown>) => Promise<void>; loadContext?: typeof loadBrainContext; defer?: (job: () => Promise<void>) => Promise<void>; env?: Record<string, string | undefined>; tools?: any[]; now?: () => number; settle?: () => Promise<void>; secret?: (text: string) => Promise<boolean> }
+type FrontDoorDeps = { pendingApprovals?: (telegramId: number) => Promise<number>; setReminder?: (actor: any, r: { date: string; time: string; message: string }) => Promise<string>; findMine?: (actor: any, term: string) => Promise<string>; findPlaces?: (query: string) => Promise<any[]>; hotelRates?: (actor: any, request: string) => Promise<any>; startCompare?: (actor: any, request: string) => Promise<any>; startWatch?: (actor: any, command: string, page: boolean) => Promise<any>; findReminders?: (actor: any, term: string) => Promise<Array<{ message: string; remind_at: string }>>; run?: (a: any) => Promise<any>; countToday?: (telegramId: number) => Promise<number>; start?: (row: Record<string, unknown>) => Promise<string | null>; finish?: (id: string, row: Record<string, unknown>) => Promise<void>; loadContext?: typeof loadBrainContext; defer?: (job: () => Promise<void>) => Promise<void>; env?: Record<string, string | undefined>; tools?: any[]; now?: () => number; settle?: () => Promise<void>; secret?: (text: string) => Promise<boolean> }
 export async function scheduleFrontDoorShadow(p: { phone: string; telegramId: number; text: string; name?: string | null; timezone?: string | null; userId?: string; whatsappId?: string; forwarded?: boolean }, deps: FrontDoorDeps = {}): Promise<void> {
   const env = deps.env || process.env
   const messageAt = (deps.now || Date.now)()
@@ -726,7 +726,7 @@ export const FRONT_DOOR_LIVE_MS = 25_000
 export const FRONT_DOOR_REMINDERS = 5
 export const FRONT_DOOR_MINE = 'my_things_search'
 export const FRONT_DOOR_PLACES = 'places_search'
-const FRONT_DOOR_READS: readonly string[] = [...FRONT_DOOR_LIVE_TOOLS, FRONT_DOOR_MINE, FRONT_DOOR_PLACES, 'hotel_rates']
+const FRONT_DOOR_READS: readonly string[] = [...FRONT_DOOR_LIVE_TOOLS, FRONT_DOOR_MINE, FRONT_DOOR_PLACES, 'hotel_rates', 'reminders_find']
 const FRONT_DOOR_PREPARES: readonly string[] = ['reminder', 'price_compare', 'watch_start']
 // 9 Dec live: a calendar answer came as one paragraph ("Tomorrow: 1. … 2. … 3. …"). On WhatsApp a numbered list that was
 // written on one line is put one item per line. Only when the text has no line break and counts 1, 2 in order.
@@ -744,7 +744,7 @@ export const FRONT_DOOR_HANDLERS = [
   'Planning a trip or a day, and anything about a trip, booking or ticket the person already saved.',
   'Lists, expenses, bills and splits, saving a note, document or link, sending a saved file back, "remember that …" and "forget …" (FINDING what they saved or said is yours: use my_things_search).',
   'Mail, calendar changes (create, move, cancel a meeting), contacts, messages to other people, friend reminders.',
-  'Changing, moving, stopping or listing reminders (a NEW reminder for the person is yours: use the reminder tool).',
+  'Changing, moving or stopping reminders (a NEW reminder is yours with the reminder tool; checking what is set is yours with reminders_find, because "Upcoming reminders" above shows only the next ten).',
   'Account, plan, billing, settings, connecting apps, and a short answer to a question Gogo just asked (a number, a name, a time, yes or no).',
 ]
 export function frontDoorLiveFor(phone: string, env: Record<string, string | undefined> = process.env): boolean {
@@ -810,6 +810,23 @@ export async function frontDoorLiveReply(p: { phone: string; telegramId: number;
         const found = (await findPlaces(q)).slice(0, 6); if (!found.length) return 'No listings could be verified for that search. Do not name places from memory.'
         return found.map((x: any, i: number) => `${i + 1}. ${clean(x.title, 80)}${x.category ? ' · ' + clean(x.category, 40) : ''}${typeof x.rating === 'number' ? ` · ${x.rating}★${x.ratingCount ? ` (${x.ratingCount})` : ''}` : ''}\n   ${clean(x.address, 140)}${x.phone ? '\n   ' + clean(x.phone, 24) : ''}${x.website ? '\n   ' + clean(x.website, 120) : ''}`).join('\n').slice(0, 2500)
       } }
+    // 10 Dec live: "What have I saved about Tomorrowland?" was answered "none of those reminders show in your upcoming
+    // list, so they may not have been set". They were set, for Jan and Feb; USER CONTEXT carries only the next ten.
+    const findReminders = deps.findReminders || (async (a: any, term: string) => {
+      const { supabaseAdmin } = await import('@/lib/supabase-admin')
+      let q = supabaseAdmin.from('reminders').select('message,remind_at').eq('telegram_id', a.legacyTelegramId).eq('sent', false).gte('remind_at', new Date().toISOString())
+      if (term) q = q.ilike('message', '%' + term.replace(/[%_\\]/g, ' ') + '%')
+      const { data, error } = await q.order('remind_at', { ascending: true }).limit(12); if (error) throw new Error('reminders_read_failed')
+      return (data || []) as Array<{ message: string; remind_at: string }>
+    })
+    const due = { name: 'reminders_find', klass: 'read', description: 'Look up the person\'s own reminders that are still to come, optionally only those mentioning a word. USER CONTEXT shows just the next ten, so use this before saying whether a reminder exists, and before setting one that may already be set. Returns what each says and when it is due.',
+      input_schema: { type: 'object', properties: { term: { type: 'string', description: 'One word or short phrase from the reminder, or empty for the next twelve' } } },
+      run: async (a: any, input: Record<string, unknown>) => {
+        const term = String(input.term || '').replace(/\s+/g, ' ').trim().slice(0, 40), found = await findReminders(a, term)
+        if (!found.length) return term ? `No reminder still to come mentions "${term}".` : 'No reminders still to come.'
+        const tz = String(a?.timezone || p.timezone || 'Asia/Kolkata')
+        return found.map((r, i) => `${i + 1}. ${clean(r.message, 140)} · due ${new Date(r.remind_at).toLocaleString('en-IN', { timeZone: tz, weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true })}`).join('\n')
+      } }
     // Replies that carry numbered options or a job's own confirmation are attached under the model's words exactly as
     // their handler wrote them (BOOK <n> and the comparison follow-up read those lines back), never retold.
     const attach: string[] = []; let started = 0
@@ -835,7 +852,7 @@ export async function frontDoorLiveReply(p: { phone: string; telegramId: number;
         if (!out) return 'NOT STARTED: the watch could not be created. Say so.'
         attach.push(out); return 'Result (attached under your reply exactly as below; do not repeat it):\n' + out.slice(0, 500)
       } }
-    const tools = [...(deps.tools || firstSliceTools({ userText: text })).filter((t: any) => t.klass === 'read' && FRONT_DOOR_LIVE_TOOLS.includes(t.name)), mine, places, hotels, compare, watch, reminder]
+    const tools = [...(deps.tools || firstSliceTools({ userText: text })).filter((t: any) => t.klass === 'read' && FRONT_DOOR_LIVE_TOOLS.includes(t.name)), mine, places, hotels, due, compare, watch, reminder]
     const actor = { userId: String(p.userId || ''), legacyTelegramId: p.telegramId, whatsappId: String(p.whatsappId || p.phone), name: String(p.name || ''), timezone: c.timezone }
     const onModelCall = (e: { model: string; ms: number; ok: boolean; usage: BrainUsage }) => meterBrainCall({ telegramId: p.telegramId, source: 'brain_shadow', ...e })
     let late = false
