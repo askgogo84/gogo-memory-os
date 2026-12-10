@@ -8,7 +8,7 @@ process.env.ANTHROPIC_API_KEY ||= 'fixture'
 const b = await import('../lib/agent/brain')
 const {firstSliceTools} = await import('../lib/agent/brain-loop-tools')
 
-function yes0() { return {...base, text: 'set three reminders'} }
+function yes0() { return {...base, text: 'remind me, compare prices on both and tell me when it changes'} }
 const PHONE = 'whatsapp:+919000000001', ENV = {GOGO_BRAIN_FRONT_DOOR_LIVE: '919000000001'}
 const base = {phone: PHONE, telegramId: 7, text: 'Book Tomorrowland tickets when it opens up 6', name: 'Divya', timezone: 'Asia/Kolkata', userId: 'u1', whatsappId: PHONE}
 const step = (tool: string, klass = 'read', ok = true) => ({tool, klass, executed: true, ok, ms: 5})
@@ -36,8 +36,8 @@ for (const [p, d] of [[base, {env: {}}], [{...base, phone: 'whatsapp:+9190000000
   assert.equal(await b.frontDoorLiveReply(base, w.deps), 'Tomorrowland Belgium 2027: pre-sale 6 Feb. Which weekend?')
   const call = w.seen.runs[0]
   assert.equal(call.mode, 'live'); assert.equal(call.requireGovernance, undefined, 'governance is decided by the loop from Hachi owner selection, not forced here')
-  assert.deepEqual(call.tools.map((t: any) => t.name).sort(), ['calendar_read', 'events_list', 'hotel_rates', 'my_things_search', 'places_search', 'price_compare', 'reminder', 'reminders_find', 'watch_start', 'web_search'])
-  assert.deepEqual(call.tools.filter((t: any) => t.klass !== 'read').map((t: any) => t.name).sort(), ['price_compare', 'reminder', 'watch_start'], 'no act tool, no draft tool')
+  assert.deepEqual(call.tools.map((t: any) => t.name).sort(), ['calendar_read', 'events_list', 'hotel_rates', 'my_things_search', 'places_search', 'reminders_find', 'web_search'])
+  assert.deepEqual(call.tools.filter((t: any) => t.klass !== 'read').map((t: any) => t.name), [], 'a message that asks for nothing to be saved or started is offered look-ups only')
   assert.ok(call.ctx.sections[b.FRONT_DOOR_HANDLERS_TITLE].some((x: string) => /my_things_search/.test(x)))
   assert.ok(!call.tools.some((t: any) => t.klass === 'act'))
   assert.deepEqual((await import('../lib/agent/brain-loop')).validateTools(call.tools), [], 'the loop accepts this tool list')
@@ -85,8 +85,8 @@ for (const [name, r] of [['revoked', result({stop: 'error', final: {kind: 'none'
 // Hotel rates: the numbered list reaches the person exactly as the handler wrote it, under the model's words.
 const tool = (a: any, n: string) => a.tools.find((t: any) => t.name === n)
 {
-  const w = world({run: async (a: any) => { const out = await tool(a, 'hotel_rates').run(a.actor, {request: 'Hotels in Panaji Goa from 20 December 2026 to 22 December 2026 for 2 adults'}, {}); assert.match(out, /^ATTACHED under your reply/)
-    assert.match(await tool(a, 'hotel_rates').run(a.actor, {request: 'hotels somewhere'}, {}), /No live rates/)
+  const w = world({run: async (a: any) => { assert.match(await tool(a, 'hotel_rates').run(a.actor, {request: 'hotels somewhere'}, {}), /No live rates/)
+    const out = await tool(a, 'hotel_rates').run(a.actor, {request: 'Hotels in Panaji Goa from 20 December 2026 to 22 December 2026 for 2 adults'}, {}); assert.match(out, /^ATTACHED under your reply/)
     return result({final: {kind: 'reply', text: 'Two options for your Goa dates, boss.'}, steps: [step('hotel_rates'), step('hotel_rates')]}) }})
   assert.equal(await b.frontDoorLiveReply({...base, text: 'find me a hotel in Goa 20 to 22 Dec for 2 and tell me which is closer to the beach'}, w.deps), 'Two options for your Goa dates, boss.\n\n*Hotels in Goa · 20–22 Dec*\n1. Divya Residency · ₹4,200\n2. Nithin Inn · ₹5,100\nReply BOOK 1 or BOOK 2.')
 }
@@ -95,7 +95,7 @@ const tool = (a: any, n: string) => a.tools.find((t: any) => t.name === n)
   const w = world({run: async (a: any) => { assert.match(await tool(a, 'price_compare').run(a.actor, {request: 'Compare Amul butter 500g on Zepto and Blinkit for 560086'}, {}), /^STARTED\./); assert.match(await tool(a, 'price_compare').run(a.actor, {request: 'is butter cheap'}, {}), /^NOT STARTED/)
     assert.match(await tool(a, 'price_compare').run(a.actor, {request: 'Compare x on y and z'}, {}), /^Refused/, 'two starts per message at most')
     return result({final: {kind: 'handoff', text: 'other'}, steps: [step('price_compare', 'prepare')]}) }})
-  assert.equal(await b.frontDoorLiveReply(base, w.deps), 'Checking Amul butter 500g on Zepto and Blinkit now. I’ll send the confirmed prices here in about 2 minutes.', 'started, then handed off: the job\'s own confirmation is sent, not a second start')
+  assert.equal(await b.frontDoorLiveReply({...base, text: 'Compare Amul butter 500g on Zepto and Blinkit for 560086'}, w.deps), 'Checking Amul butter 500g on Zepto and Blinkit now. I’ll send the confirmed prices here in about 2 minutes.', 'started, then handed off: the job\'s own confirmation is sent, not a second start')
 }
 {
   const w = world({run: async (a: any) => { await tool(a, 'watch_start').run(a.actor, {url: 'https://www.tomorrowland.com/en/festival/tickets'}, {}); assert.match(await tool(a, 'watch_start').run(a.actor, {topic: 'x'}, {}), /Give an https url or a topic/); await tool(a, 'watch_start').run(a.actor, {topic: 'Tomorrowland 2027 ticket sale dates'}, {})
@@ -103,6 +103,54 @@ const tool = (a: any, n: string) => a.tools.find((t: any) => t.name === n)
   assert.equal(await b.frontDoorLiveReply({...base, text: 'tell me when Tomorrowland registration opens'}, w.deps), 'On it.\n\nWatching. I’ll message you when it changes.\n\nWatching. I’ll message you when it changes.')
   assert.deepEqual(w.seen.watches, [['Watch https://www.tomorrowland.com/en/festival/tickets and tell me when it changes', true], ['Keep searching the web for Tomorrowland 2027 ticket sale dates', false]])
   const w2 = await import('../lib/agent/watch-command'); assert.ok(w2.parseWebPageWatchCommand(w.seen.watches[0][0]) && w2.parseWebWatchCommand(w.seen.watches[1][0]), 'both commands are ones the real parsers accept')
+}
+// Review on issue #1623 (10 Dec). (1) Only the person's own words offer a tool that saves or starts something.
+assert.deepEqual(b.frontDoorAsks('Book Tomorrowland tickets when it opens up 6'), {reminder: false, watch: false, compare: false})
+assert.deepEqual(b.frontDoorAsks('What is on my calendar tomorrow?'), {reminder: false, watch: false, compare: false})
+assert.deepEqual(b.frontDoorAsks('Compare Amul butter 500g on Zepto and Blinkit and remind me at 8 am'), {reminder: true, watch: false, compare: true})
+assert.deepEqual(b.frontDoorAsks('Tell me when Tomorrowland 2027 registration dates change'), {reminder: false, watch: true, compare: false})
+for (const [msg, names] of [['Remind me at 7 pm to leave', ['reminder']], ['keep an eye on the iPhone 17 price', ['watch_start']], ['which is cheaper, Zepto or Blinkit, for Amul butter?', ['price_compare']]] as any[]) {
+  const w = world(); await b.frontDoorLiveReply({...base, text: msg}, w.deps); assert.deepEqual(w.seen.runs[0].tools.filter((t: any) => t.klass !== 'read').map((t: any) => t.name), names, msg)
+}
+// (2) An owner selected for Hachi is offered only the three reviewed look-ups; the governed allowlist is not widened.
+{ const w = world({env: {...ENV, GOGO_HACHI_ENFORCEMENT: '1', GOGO_HACHI_PERSONAL_OWNERS: '7'}}); await b.frontDoorLiveReply(yes0(), w.deps); assert.deepEqual(w.seen.runs[0].tools.map((t: any) => t.name).sort(), ['calendar_read', 'events_list', 'web_search']) }
+const yesR = {...base, text: 'Yes, set reminders for both sale days'}
+const callR = (a: any) => a.tools.find((t: any) => t.name === 'reminder').run(a.actor, {text: 'Tomorrowland sale 0', date: '2027-01-30', time: '21:00'}, {})
+// (3) Work already handed to a tool when the deadline passes: the message is never handed on. If the save lands, it is
+// confirmed in the writer's words; if it has not answered, the person is told it may still have gone through.
+{
+  const w = world({deadlineMs: 1000, setReminder: (_a: any, r: any) => new Promise(res => setTimeout(() => res('⏰ Saved late: ' + r.message), 1400)), run: (a: any) => { void callR(a); return new Promise(() => {}) }})
+  assert.equal(await b.frontDoorLiveReply(yesR, w.deps), '⏰ Saved late: Tomorrowland sale 0', 'commit after the timeout is confirmed, not handed on')
+}
+{
+  const w = world({deadlineMs: 1000, settleMs: 200, setReminder: () => new Promise(() => {}), run: (a: any) => { void callR(a); return new Promise(() => {}) }})
+  assert.equal(await b.frontDoorLiveReply(yesR, w.deps), b.FRONT_DOOR_UNSURE, 'an unresolved save: no fallback, an honest line')
+}
+{ // the loop's own 8 s tool limit told the model it failed, then the save landed: the reply carries the writer's line too
+  const w = world({settleMs: 3000, setReminder: (_a: any, r: any) => new Promise(res => setTimeout(() => res('⏰ Saved late: ' + r.message), 300)), run: async (a: any) => { void callR(a); return result({final: {kind: 'reply', text: 'I could not set that reminder.'}, steps: [step('web_search'), step('reminder', 'prepare', false)]}) }})
+  assert.equal(await b.frontDoorLiveReply(yesR, w.deps), 'I could not set that reminder.\n\n⏰ Saved late: Tomorrowland sale 0', 'the writer\'s own line corrects the model'); assert.equal(w.seen.finished.length, 1)
+}
+{ // hand-off after a start that is still running: waited for, then confirmed
+  const w = world({startWatch: () => new Promise(res => setTimeout(() => res({status: 'completed', text: 'Watching.'}), 300)), run: async (a: any) => { void tool(a, 'watch_start').run(a.actor, {topic: 'Tomorrowland dates'}, {}); return result({final: {kind: 'handoff', text: 'other'}}) }})
+  assert.equal(await b.frontDoorLiveReply({...base, text: 'tell me when the dates change'}, w.deps), 'Watching.')
+}
+// (4) A handler's "paused" reply is never called started.
+{
+  const w = world({startWatch: async () => ({status: 'paused', blockedReason: 'browser_permission_off', text: 'Browser monitoring is off in Gogo Safe Mode.'}), startCompare: async () => ({status: 'paused', text: 'A comparison request is being saved.'}),
+    run: async (a: any) => { assert.match(await tool(a, 'watch_start').run(a.actor, {topic: 'Tomorrowland dates'}, {}), /^NOT STARTED\./); assert.match(await tool(a, 'price_compare').run(a.actor, {request: 'Compare a on b and c'}, {}), /^NOT STARTED\./); return result({final: {kind: 'reply', text: 'That did not start.'}, steps: [step('watch_start', 'prepare'), step('price_compare', 'prepare')]}) }})
+  assert.equal(await b.frontDoorLiveReply({...base, text: 'compare a on b and c and tell me when it changes'}, w.deps), 'That did not start.\n\nBrowser monitoring is off in Gogo Safe Mode.\n\nA comparison request is being saved.')
+}
+// (5) Hotel options are saved only for the reply that is sent; unsaved options are not shown as bookable.
+{
+  let saves = 0; const got = () => ({text: '1. Divya Residency · ₹4,200\nReply BOOK 1.', save: async () => { saves += 1; return 'run-1' }})
+  const ask = {...base, text: 'hotel rates in Goa 20 to 22 Dec for 2'}, once = async (a: any) => { await tool(a, 'hotel_rates').run(a.actor, {request: 'Hotels in Goa'}, {}); assert.match(await tool(a, 'hotel_rates').run(a.actor, {request: 'Hotels in Goa'}, {}), /^Refused/) }
+  let w = world({hotelRates: async () => got(), run: async (a: any) => { await once(a); return result({final: {kind: 'reply', text: 'One option.'}, steps: [step('hotel_rates')]}) }})
+  assert.equal(await b.frontDoorLiveReply(ask, w.deps), 'One option.\n\n1. Divya Residency · ₹4,200\nReply BOOK 1.'); assert.equal(saves, 1)
+  w = world({hotelRates: async () => got(), run: async (a: any) => { await once(a); return result({final: {kind: 'handoff', text: 'other'}}) }}); assert.equal(await b.frontDoorLiveReply(ask, w.deps), null); assert.equal(saves, 1, 'not shown, so not saved')
+  w = world({deadlineMs: 1000, hotelRates: async () => got(), run: async (a: any) => { await once(a); return new Promise(() => {}) }}); assert.equal(await b.frontDoorLiveReply(ask, w.deps), null); assert.equal(saves, 1)
+  w = world({hotelRates: async () => ({text: '1. Nithin Inn · ₹5,100', save: async () => null}), run: async (a: any) => { await once(a); return result({final: {kind: 'reply', text: 'One option.'}, steps: [step('hotel_rates')]}) }})
+  assert.match(String(await b.frontDoorLiveReply(ask, w.deps)), /^One option\.\n\nLive hotel rates came back, but I could not save the options/); 
+  const src2 = readFileSync(new URL('../lib/agent/live-hotel-research.ts', import.meta.url), 'utf8'); assert.match(src2, /if \(params\.defer\) return \{[^\n]*save \}\n  const runId = await save\(\)/, 'the hotel handler itself still saves as before when not deferred')
 }
 // 10 Dec live: reminders set for Jan/Feb were reported as "may not have been set" because the context shows only the
 // next ten. The model can now look them up, with the year, in the person's own time zone.
