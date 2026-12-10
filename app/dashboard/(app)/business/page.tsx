@@ -1,3 +1,5 @@
+import Link from 'next/link'
+import { workspaceCrmEnabled } from '@/lib/workspace-crm/store'
 import { getSession } from '@/lib/dashboard/session'
 import { getWorkspaceDetail, listMyInvites, listMyWorkspaces, UUID_RE, WorkspaceError, type MyInvite, type MyWorkspace, type WorkspaceDetail } from '@/lib/workspaces/access'
 import { BusinessWorkspace, CreateWorkspaceForm, InviteBanner } from './business-client'
@@ -38,6 +40,8 @@ export default async function BusinessPage({ searchParams }: { searchParams?: Pr
       {loaded.state === 'error' && <Header />}
       {loaded.state === 'error' && <p className="py-5 text-[15px] text-[#d9a441]">Couldn’t load your workspaces right now. Try again shortly.</p>}
       {loaded.state === 'ok' && loaded.invites.length > 0 && <InviteBanner invites={loaded.invites} />}
+      {loaded.state === 'ok' && loaded.detail && workspaceCrmEnabled(loaded.detail.id) &&
+        <Link className="mb-3 inline-block text-[#77d2c4] underline" href={'/dashboard/business/' + loaded.detail.id + '/crm'}>Open sample CRM</Link>}
       {loaded.state === 'ok' && !loaded.detail && <>
         <Header />
         <section className="rounded-[16px] border border-[#222] bg-[#121212] p-5">

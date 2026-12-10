@@ -1,3 +1,4 @@
+import { readWorkspaceCrm } from '@/lib/workspace-crm/store'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { requireWorkspaceRole, WorkspaceError } from './access'
 import { UUID_RE } from './rules'
@@ -34,6 +35,20 @@ export async function askWorkspace(owner: string, workspaceId: string, question:
   // Accept complete supported questions, not just an order/stock keyword. Ignoring a date,
   // outlet, customer or other requested filter would misrepresent all-history totals.
   const intent = q.toLowerCase().replace(/[?.!]+$/, '').replace(/\s+/g, ' ')
+  if (intent === 'summarise sample crm' || intent === 'summarize sample crm') {
+    const crmSource = { ...evidence, label: 'Synthetic workspace CRM records' }
+    const snapshot = await readWorkspaceCrm(workspaceId, owner)
+    if (!snapshot) return { answer: 'There are no active sample CRM cases in this workspace.', source: crmSource }
+    const { cases } = snapshot
+    return {
+      answer: [
+        cases.length + ' sample cases. ' + cases.filter(item => item.stage !== 'closed').length + ' open.',
+        cases.filter(item => item.escalated).length + ' escalated. ' + cases.filter(item => item.approval === 'pending').length + ' awaiting approval.',
+        cases.filter(item => item.delivery === 'simulated_read').length + ' simulated read receipts.',
+      ].join('\n'),
+      source: crmSource,
+    }
+  }
   const stockQuestion = ['stock', 'inventory', 'stock status', 'show recorded stock availability'].includes(intent)
   const summaryQuestion = ['summary', 'brief', 'overview', 'summarise recorded orders', 'summarize recorded orders', 'count recorded cancellations', 'how many recorded orders', 'how many recorded cancellations'].includes(intent)
   if (!stockQuestion && !summaryQuestion) {
