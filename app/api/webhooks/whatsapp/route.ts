@@ -700,9 +700,11 @@ async function handleWhatsAppPost(req: NextRequest) {
                 timezone: resolvedUser.timezone || 'Asia/Kolkata',
                 source: 'image',
               })
+              // 15 Dec: a ticket that leaves India ends with what an Indian passport holder needs to enter and to change planes.
+              const shownTicket = await import('@/lib/services/trip-entry-check').then(m => m.withEntryCheck(res.reply, ticketInfo as any, resolvedUser.telegramId), () => res.reply)
               await saveConversation(resolvedUser.telegramId, 'user', `[image ticket] ${bodyText}`.trim())
-              await saveConversation(resolvedUser.telegramId, 'assistant', res.reply)
-              await sendWithFirstValueNudge({ from, telegramId: resolvedUser.telegramId, userText: bodyText || '[image ticket]', reply: res.reply })
+              await saveConversation(resolvedUser.telegramId, 'assistant', shownTicket)
+              await sendWithFirstValueNudge({ from, telegramId: resolvedUser.telegramId, userText: bodyText || '[image ticket]', reply: shownTicket })
               // Additive: store the file + a documents row alongside travel_tickets.
               await saveTicketDocument({ telegramId: resolvedUser.telegramId, info: ticketInfo, replyText: res.reply, messageId: inboundMessageSid || null, file: { mediaUrl: firstMediaUrl, accountSid, authToken, contentType: firstMediaType } })
               handledAsTicket = true
@@ -771,9 +773,11 @@ async function handleWhatsAppPost(req: NextRequest) {
                     timezone: resolvedUser.timezone || 'Asia/Kolkata',
                     source: 'image',
                   })
+                  // 15 Dec: a ticket that leaves India ends with what an Indian passport holder needs to enter and to change planes.
+                  const shownTicket = await import('@/lib/services/trip-entry-check').then(m => m.withEntryCheck(res.reply, ticketInfo as any, resolvedUser.telegramId), () => res.reply)
                   await saveConversation(resolvedUser.telegramId, 'user', bodyText ? `[image ticket] ${bodyText}` : '[image ticket]')
-                  await saveConversation(resolvedUser.telegramId, 'assistant', res.reply)
-                  await sendWithFirstValueNudge({ from, telegramId: resolvedUser.telegramId, userText: bodyText || '[image ticket]', reply: res.reply })
+                  await saveConversation(resolvedUser.telegramId, 'assistant', shownTicket)
+                  await sendWithFirstValueNudge({ from, telegramId: resolvedUser.telegramId, userText: bodyText || '[image ticket]', reply: shownTicket })
                   // Additive: store the file + a documents row alongside travel_tickets.
                   await saveTicketDocument({ telegramId: resolvedUser.telegramId, info: ticketInfo, replyText: res.reply, messageId: inboundMessageSid || null, file: { mediaUrl: firstMediaUrl, accountSid, authToken, contentType: firstMediaType } })
                   handledAsTicket = true
@@ -948,9 +952,11 @@ async function handleWhatsAppPost(req: NextRequest) {
               timezone: resolvedUser.timezone || 'Asia/Kolkata',
               source: 'pdf',
             })
+            // 15 Dec: a ticket that leaves India ends with what an Indian passport holder needs to enter and to change planes.
+            const shownTicket = await import('@/lib/services/trip-entry-check').then(m => m.withEntryCheck(res.reply, ticketInfo as any, resolvedUser.telegramId), () => res.reply)
             await saveConversation(resolvedUser.telegramId, 'user', '[PDF ticket]')
-            await saveConversation(resolvedUser.telegramId, 'assistant', res.reply)
-            await sendWithFirstValueNudge({ from, telegramId: resolvedUser.telegramId, userText: '[PDF ticket]', reply: res.reply })
+            await saveConversation(resolvedUser.telegramId, 'assistant', shownTicket)
+            await sendWithFirstValueNudge({ from, telegramId: resolvedUser.telegramId, userText: '[PDF ticket]', reply: shownTicket })
             // Additive: store the file + a documents row alongside travel_tickets.
             await saveTicketDocument({ telegramId: resolvedUser.telegramId, info: ticketInfo, replyText: res.reply, messageId: inboundMessageSid || null, file: { mediaUrl: firstMediaUrl, accountSid, authToken, contentType: firstMediaType } })
             handledAsTicket = true
