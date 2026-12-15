@@ -11,6 +11,7 @@ import {
 } from '@/lib/channels/telegram'
 import { downloadTelegramFile, transcribeVoice } from '@/lib/whisper'
 import { detectIntent } from '@/lib/bot/detect-intent'
+import * as links from '@/lib/channels/links'
 import { getStatusText, shouldUseAnimation } from '@/lib/bot/status-message'
 
 export const dynamic = 'force-dynamic'
@@ -95,7 +96,23 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok:true, duplicate:true, status:inboundClaim.status })
     }
 
-    const resolvedUser = await resolveUser({ channel:'telegram', externalUserId:String(chatId), userName })
+    // Whose account this chat speaks for (15 Dec): a linked AskGogo owner, the chat's own Telegram-only account,
+    // or nobody yet. A chat id is never matched to a WhatsApp account by number alone. A failed read throws.
+    const startCode = typeof message.text === 'string' ? links.telegramStartCode(message.text) : null
+    if (startCode) {
+      const redeemed = await links.redeemTelegramLink(startCode, String(chatId))
+      console.log('TELEGRAM_LINK:', JSON.stringify({ ok: redeemed.ok }))
+      await sendTelegramMessage(chatId, redeemed.text)
+      return NextResponse.json({ ok: true, linked: redeemed.ok })
+    }
+    const chatOwner = await links.telegramOwnerFor(String(chatId))
+    if (chatOwner.kind === 'blocked') {
+      await sendTelegramMessage(chatId, links.TELEGRAM_LINK_NEEDED)
+      return NextResponse.json({ ok: true, skipped: 'link_needed' })
+    }
+    const ownerId = chatOwner.id
+
+    const resolvedUser = await resolveUser({ channel:'telegram', externalUserId:ownerId, userName })
     brainUserKey = `user:${resolvedUser.telegramId}`
     const brainLease = await acquireBrainUserLease(brainUserKey, 90)
     if (!brainLease) {
@@ -146,7 +163,7 @@ export async function POST(req: NextRequest) {
 
     const result = await processIncomingMessage({
       channel: 'telegram',
-      externalUserId: String(chatId),
+      externalUserId: ownerId,
       text: inputText,
       userName,
       messageType,

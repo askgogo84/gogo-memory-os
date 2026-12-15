@@ -578,6 +578,22 @@ export async function processIncomingMessage(params: ProcessIncomingParams): Pro
   console.log('PIM:start', { channel: params.channel, textLength: String(params.text || '').length })
 
   const incomingText = (params.text || '').trim()
+  const linkEnv=(globalThis as any).process?.env||{}
+  // "link telegram" / "unlink telegram" (15 Dec): asked from WhatsApp or the signed-in web app, where the person is
+  // already known. Off until TELEGRAM_BOT_USERNAME is set. The one-time link is never written to the conversation log.
+  if(!params.internalStep&&params.channel==='whatsapp'&&(params.messageType||'text')==='text'&&params.memorySource!=='forwarded'&&params.memorySource!=='derived'&&linkEnv.TELEGRAM_BOT_USERNAME&&/telegram/i.test(incomingText)){
+    const links=await import('@/lib/channels/links')
+    const ask=links.telegramBotName()?links.telegramLinkAsk(incomingText):null
+    if(ask){
+      const url=ask==='link'?await links.issueTelegramLink(resolvedUser.telegramId):null
+      const reply=ask==='unlink'?await links.unlinkTelegram(resolvedUser.telegramId):url?links.telegramLinkReply(url):''
+      if(reply){
+        await saveConversation(resolvedUser.telegramId,'user',incomingText)
+        await saveConversation(resolvedUser.telegramId,'assistant',ask==='link'?'Sent a one-time Telegram link.':reply)
+        return {text:reply,handledBy:'telegram-link',resolvedUser}
+      }
+    }
+  }
   // Explicit read-only discovery on the selected owner canary only. This does
   // not route model-supplied names to executors or grant connector permissions.
   const hachiEnv=(globalThis as any).process?.env||{}

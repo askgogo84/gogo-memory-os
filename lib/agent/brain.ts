@@ -782,6 +782,8 @@ export async function frontDoorLiveReply(p: { phone: string; telegramId: number;
     if (!Number.isSafeInteger(p.telegramId) || p.telegramId === 0) return null
     const text = String(p.text || '')
     if (!text.trim() || FRONT_DOOR_FIXED.test(text) || FRONT_DOOR_SECRETISH.test(text)) return null
+    // "link telegram" has its own fixed handler that issues a one-time link; the model must not answer it.
+    if (await import('@/lib/channels/links').then(m => m.telegramLinkAsk(text))) return null
     if (FRONT_DOOR_CODE_WORDS.test(text) && (/\d{3,8}/.test(text) || text.length <= 80)) return null
     // Exact commands, links and the asks listed in isExactCommand have their own handlers, and so does a waiting approval.
     if (isExactCommand(text)) return null

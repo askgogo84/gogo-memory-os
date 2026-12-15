@@ -54,6 +54,12 @@ async function exercise({ configured = FAKE_SECRET, header, body = FAKE_MESSAGE,
       downloadTelegramFile: async () => { events.push('download_voice'); return new Uint8Array(); },
       transcribeVoice: async () => { events.push('transcribe_voice'); return 'fixture'; },
     },
+    '@/lib/channels/links': {
+      telegramStartCode: () => null,
+      telegramOwnerFor: async (id) => ({ kind: 'own', id }),
+      redeemTelegramLink: async () => ({ ok: false, text: 'stale' }),
+      TELEGRAM_LINK_NEEDED: 'link needed',
+    },
     '@/lib/bot/detect-intent': { detectIntent: () => ({ type: 'generic' }) },
     '@/lib/bot/status-message': {
       getStatusText: () => 'fixture',
