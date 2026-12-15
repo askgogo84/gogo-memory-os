@@ -716,7 +716,7 @@ async function handleWhatsAppPost(req: NextRequest) {
             const noteReply = await readAndSummarizeImageNote({ mediaUrl: firstMediaUrl, contentType: firstMediaType, userCaption: bodyText })
             if (await handleImageMeeting(noteReply)) return new NextResponse(emptyTwiml(), { status: 200, headers: { 'Content-Type': 'text/xml' } })
             await saveConversation(resolvedUser.telegramId, 'user', bodyText ? `[image] ${bodyText}` : '[image]')
-            const explained = await import('@/lib/services/image-note-reader').then(m => m.explainReaderNoteWithOffer?.({ readerText: noteReply, caption: bodyText }), () => null)
+            const explained = await import('@/lib/services/image-note-reader').then(m => m.explainReaderNoteWithOffer?.({ readerText: noteReply, caption: bodyText, owner: resolvedUser.telegramId }), () => null)
             const shownNote = explained?.text || noteReply
             if (explained?.offer) await import('@/lib/agent/image-offer').then(m => m.saveImageOffer(String(resolvedUser.telegramId), explained.offer)).catch(() => {})
             await saveConversation(resolvedUser.telegramId, 'assistant', shownNote)
@@ -799,7 +799,7 @@ async function handleWhatsAppPost(req: NextRequest) {
               const noteReply = await readAndSummarizeImageNote({ mediaUrl: firstMediaUrl, contentType: firstMediaType, userCaption: bodyText })
               if (await handleImageMeeting(noteReply)) return new NextResponse(emptyTwiml(), { status: 200, headers: { 'Content-Type': 'text/xml' } })
               await saveConversation(resolvedUser.telegramId, 'user', bodyText ? `[image] ${bodyText}` : '[image]')
-              const explained = await import('@/lib/services/image-note-reader').then(m => m.explainReaderNoteWithOffer?.({ readerText: noteReply, caption: bodyText }), () => null)
+              const explained = await import('@/lib/services/image-note-reader').then(m => m.explainReaderNoteWithOffer?.({ readerText: noteReply, caption: bodyText, owner: resolvedUser.telegramId }), () => null)
               const shownNote = explained?.text || noteReply
               if (explained?.offer) await import('@/lib/agent/image-offer').then(m => m.saveImageOffer(String(resolvedUser.telegramId), explained.offer)).catch(() => {})
               await saveConversation(resolvedUser.telegramId, 'assistant', shownNote)
@@ -980,7 +980,7 @@ async function handleWhatsAppPost(req: NextRequest) {
           const savedNote = compactImageNoteForSaving(noteReply, 'Document')
           await addToList(resolvedUser.telegramId, 'notes', [savedNote])
           await saveConversation(resolvedUser.telegramId, 'user', bodyText ? `[PDF] ${bodyText}` : '[PDF document]')
-          const explainedPdf = await import('@/lib/services/image-note-reader').then(m => m.explainReaderNoteWithOffer?.({ readerText: noteReply, caption: bodyText, kind: 'document' }), () => null)
+          const explainedPdf = await import('@/lib/services/image-note-reader').then(m => m.explainReaderNoteWithOffer?.({ readerText: noteReply, caption: bodyText, kind: 'document', owner: resolvedUser.telegramId }), () => null)
           const shownPdf = explainedPdf?.text || noteReply
           if (explainedPdf?.offer) await import('@/lib/agent/image-offer').then(m => m.saveImageOffer(String(resolvedUser.telegramId), explainedPdf.offer)).catch(() => {})
           await saveConversation(resolvedUser.telegramId, 'assistant', shownPdf)

@@ -29,9 +29,9 @@ console.log('✓ explainer: meaning first, exact values, one offer; medical note
 
 // Wiring: both image paths and the PDF path send the understanding, and still save the full reader text.
 const wa = readFileSync('app/api/webhooks/whatsapp/route.ts', 'utf8').replaceAll('\r\n', '\n')
-const shown = wa.match(/explainReaderNoteWithOffer\?\.\(\{ readerText: noteReply, caption: bodyText \}\), \(\) => null\)\n\s+const shownNote = explained\?\.text \|\| noteReply/g) || []
+const shown = wa.match(/explainReaderNoteWithOffer\?\.\(\{ readerText: noteReply, caption: bodyText, owner: resolvedUser\.telegramId \}\), \(\) => null\)\n\s+const shownNote = explained\?\.text \|\| noteReply/g) || []
 assert.equal(shown.length, 2, 'both image-note paths explain')
-assert.match(wa, /explainReaderNoteWithOffer\?\.\(\{ readerText: noteReply, caption: bodyText, kind: 'document' \}\), \(\) => null\)\n\s+const shownPdf = explainedPdf\?\.text \|\| noteReply/)
+assert.match(wa, /explainReaderNoteWithOffer\?\.\(\{ readerText: noteReply, caption: bodyText, kind: 'document', owner: resolvedUser\.telegramId \}\), \(\) => null\)\n\s+const shownPdf = explainedPdf\?\.text \|\| noteReply/)
 assert.equal((wa.match(/sendWithFirstValueNudge\(\{ from, telegramId: resolvedUser\.telegramId, userText: bodyText \|\| '\[image\]', reply: noteReply \}\)/g) || []).length, 0, 'no raw transcript sent for images')
 assert.equal((wa.match(/saveDocumentNote\(\{ telegramId: resolvedUser\.telegramId, readerText: noteReply,/g) || []).length >= 3, true, 'the full reader text is still what gets saved')
 assert.ok(wa.indexOf('if (await handleImageMeeting(noteReply))') > 0, 'meeting invites still read the full text first')
