@@ -1027,6 +1027,27 @@ _"Bengaluru to Varanasi flight on 2 July at 2:50pm"_`)
       return new NextResponse(emptyTwiml(), { status: 200, headers: { 'Content-Type': 'text/xml' } })
     }
 
+    // 17 Dec live: "Move the Jayshree Mallaya follow-up to 4 January 2027 at 10 am" after Gogo's own follow-up got
+    // "I could not resolve an exact Calendar event or reminder". Gogo's follow-up items can be moved, snoozed or closed
+    // by name or by replying to that follow-up. Returns null for everything else (plain "done" / "snooze 10 mins" stay
+    // with reminders). A reply id is used only on a signed request. Off with GOGO_FOLLOWUP_ITEMS=off.
+    // Loaded only for text that can be such a command or a number answering Gogo's "which one?" (no import otherwise).
+    const FOLLOWUP_ITEM_GATE = /^\s*(?:please\s+)?(?:move|reschedule|postpone|push|shift|snooze|defer|delay|close|drop|dismiss|done|finished|mark|not needed|no longer needed)\b|\bis\s+(?:done|completed|closed|finished|handled|sorted)\s*[.!]*$|^\s*(?:#|no\.?\s*|option\s+)?[1-4]\s*[.)]?\s*$|^\s*(?:the\s+)?(?:first|second|third|fourth)(?:\s+one)?\s*[.!]?\s*$/i
+    if (!preserveFriendFlow && FOLLOWUP_ITEM_GATE.test(text)) {
+      const itemsActor = { userId: String(resolvedUser.id), legacyTelegramId: Number(resolvedUser.telegramId), whatsappId: String(resolvedUser.whatsappId || from), name: resolvedUser.name || 'Gogo' }
+      const itemsReplyTo = signatureAudit.verdict.outcome === 'valid' ? String(formData.get('OriginalRepliedMessageSid') || '') : ''
+      const itemReply = await import('@/lib/agent/follow-up-items').then(m => m.tryFollowUpItemCommand(
+        { owner: String(resolvedUser.telegramId), text, replyToSid: itemsReplyTo, timezone: (resolvedUser as any).timezone || null, actor: itemsActor },
+        { moveReminder: m.reminderMoverFor(itemsActor), calendarTitles: m.calendarTitlesFor(itemsActor) },
+      )).catch(error => { console.error('FOLLOWUP_ITEMS_FAILED:', error instanceof Error ? error.message : 'unknown'); return null })
+      if (itemReply) {
+        await saveConversation(resolvedUser.telegramId, 'user', text)
+        await saveConversation(resolvedUser.telegramId, 'assistant', itemReply.text)
+        await sendWhatsAppMessage(from, itemReply.text)
+        return new NextResponse(emptyTwiml(), { status: 200, headers: { 'Content-Type': 'text/xml' } })
+      }
+    }
+
     // Delivered meeting context precedes model/goal clarification on this surface.
     if (!preserveFriendFlow && /^\s*(?:please\s+)?(?:move|reschedule|shift|postpone)\s+(?:this|that|it)(?:\s+(?:meeting|call))?\s+(?:to\s+)?(?:today|tomorrow|tmrw|tmw)\s*(?:at\s+)?\d/i.test(text)) {
       let reply: string | null = null

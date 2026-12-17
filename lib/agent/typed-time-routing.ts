@@ -212,6 +212,7 @@ export async function tryTypedTimeRouting(p:{actor:AgentActor;text:string;surfac
       return exact.length?exact:items.filter(item=>titles.has(normalizedObjectTitle(label(item))))
     }
     let calendar:any=null,reminder:any=null
+    let seenEvents:any[]=[],seenReminders:any[]=[]
     let access:Awaited<ReturnType<typeof calendarAccessForUpdate>>|null=null
     if(owner!=='reminders'){
       // Reads used to resolve identity do not authorize a mutation. Permissions are
@@ -223,6 +224,7 @@ export async function tryTypedTimeRouting(p:{actor:AgentActor;text:string;surfac
         const deletionPage=deleteTarget?await fetchPrimaryCalendarEventsPage(access.token,timeMin,timeMax,'TYPED_CALENDAR_READ_FAILED',100):null
         if(deletionPage?.hasMore)return clarify('I could not check every Calendar result for that title. Nothing has changed. Open Calendar to identify the exact event.')
         const events=selected?[await readExactCalendarEvent(access.token,selected.id)]:deletionPage?.events??await fetchPrimaryCalendarEvents(access.token,timeMin,timeMax,'TYPED_CALENDAR_READ_FAILED')
+        seenEvents=events
         let matches=selected?events:deleteTarget?events.filter(e=>literalTitle(e.summary)===literalTitle(target)):namedMatches(events,e=>e.summary)
         // Preserve deterministic current-time selectors without reviving fuzzy
         // mutation routing. More than one matching event still requires a choice.
@@ -243,6 +245,7 @@ export async function tryTypedTimeRouting(p:{actor:AgentActor;text:string;surfac
     if(owner!=='calendar'){
       const {data,error}=await supabaseAdmin.from('reminders').select('id,message,remind_at,timezone,sent').eq('telegram_id',p.actor.legacyTelegramId).eq('sent',false).order('remind_at',{ascending:true}).limit(100)
       if(error)throw new Error('typed_reminders_read_failed')
+      seenReminders=data||[]
       let matches=selected?(data||[]).filter(r=>String(r.id)===selected.id):namedMatches(data||[],r=>r.message)
       if(matches.length>1&&context?.domain==='reminders'&&matches.some(r=>String(r.id)===context.selectedId))matches=matches.filter(r=>String(r.id)===context.selectedId)
       if(matches.length>1)return clarify('Multiple reminders have that exact title. List your reminders and select the intended one.')
@@ -258,7 +261,16 @@ export async function tryTypedTimeRouting(p:{actor:AgentActor;text:string;surfac
         else return clarify('Both a Calendar event and a reminder match that title. Do you mean the Calendar event or the reminder? Name it with the object type; nothing has changed.')
       }
     }
-    if(!calendar&&!reminder)return request||deleteTarget?clarify('I could not resolve an exact Calendar event or reminder. Please name or select the intended object; nothing has changed.'):null
+    if(!calendar&&!reminder){
+      if(!request&&!deleteTarget)return null
+      // 17 Dec live: plain words and the 2-3 closest items (reminders, Calendar events, follow-ups) instead of
+      // "could not resolve an exact Calendar event or reminder". Off with GOGO_FOLLOWUP_ITEMS=off (old text).
+      const near=await import('./follow-up-items').then(m=>m.closestItemsText(String(p.actor.legacyTelegramId),target,[
+        ...seenReminders.map((r:any)=>({title:String(r.message||''),kind:'Reminder' as const})),
+        ...seenEvents.filter((e:any)=>typeof e?.summary==='string').map((e:any)=>({title:String(e.summary),kind:'Calendar event' as const})),
+      ]),()=>null).catch(()=>null)
+      return clarify(near||'I could not resolve an exact Calendar event or reminder. Please name or select the intended object; nothing has changed.')
+    }
     const domain=calendar?'calendar':'reminders',object=calendar?{id:String(calendar.id),title:String(calendar.summary)}:{id:String(reminder.id),title:String(reminder.message)}
     await rememberTypedObjects(p.actor.legacyTelegramId,domain,[object])
     if(read){

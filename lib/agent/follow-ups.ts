@@ -13,6 +13,7 @@ import { createHash } from 'node:crypto'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { parseFollowUpCommand, parseFollowUpAnswerDetail } from './follow-up-command'
 import { proactiveShadowOwners, shadowText, cleanupCandidates, logProactiveShadow, recentShadowRows } from './proactive-shadow'
+import { parseUntilDate, followUpItemsEnabled } from './follow-up-items'
 
 export const FOLLOWUP_DAILY_CAP = 2
 export const FOLLOWUP_REPEAT_DAYS = 7
@@ -21,7 +22,7 @@ export const DIGEST_MAX = 4
 const DAY = 86_400_000
 
 export type FollowUpKind = 'deadline' | 'event' | 'digest'
-export type FollowUp = { kind: FollowUpKind; keys: string[]; text: string; label: string }
+export type FollowUp = { kind: FollowUpKind; keys: string[]; text: string; label: string; untilAsk?: string[] }
 export type DeadlineItem = { key: string; sender: string; subject: string; judgedAt: number; newerMail: boolean | null; mailbox?: string }
 export type EventItem = { key: string; title: string; why: string; href: string }
 
@@ -88,14 +89,28 @@ export function buildEvent(items: EventItem[], recent: Set<string>, origin: stri
   return { kind: 'event', keys: [it.key], text: `${title}: ${why}${link ? `\nOpen: ${link}` : ''}`, label: `${title}: ${why}` }
 }
 
-/** "Still want these moving?" — what the person asked for, untouched for 2+ days, not asked about in 7 days. Pure. */
-export function buildDigest(loops: any[], recent: Set<string>, now: number): FollowUp | null {
+/** "Still want these moving?" — what the person asked for, untouched for 2+ days, not asked about in 7 days. Pure.
+ *  17 Dec live: "Follow up with Jayshree Mallaya, who is unavailable until next January" was nudged on 17 Dec. An item
+ *  snoozed or moved (proactive_backoff_until) stays quiet until then; an item that says someone is away until a date is
+ *  held until that date, worked out from the day the item was created in the person's zone; an unreadable date is
+ *  asked about once (untilAsk), then held until the person gives one (askedUntil holds the loop ids already asked). */
+export function buildDigest(loops: any[], recent: Set<string>, now: number, tz = 'Asia/Kolkata', askedUntil: Set<string> = new Set(),
+  env: Record<string, string | undefined> | undefined = (globalThis as any).process?.env): FollowUp | null {
+  const holds = followUpItemsEnabled(env)
+  const untilAsk = new Set<string>()
   const stale = cleanupCandidates(loops, now).filter((l: any) => {
     if (l.source_type !== 'conversation') return false
     if (!['followup', 'commitment', 'meeting_action', 'waiting_on', 'other'].includes(String(l.kind))) return false
     // Only what the person said, never a loop Gogo inferred from a chat turn (review: jev_attention_state is a model guess).
     if (l.evidence_json?.jev_attention_state) return false
     if (l.next_check_at && Date.parse(String(l.next_check_at)) > now) return false
+    // (proactive_backoff_until — a snooze or a move — is already honoured by cleanupCandidates.)
+    if (holds) {
+      const until = parseUntilDate(`${l.title || ''}. ${l.summary || ''}`, Date.parse(String(l.created_at || '')), tz)
+      if (until.status === 'date' && now < until.at) return false
+      // Unclear: ask once. After that, quiet until the person gives a date (which sets proactive_backoff_until).
+      if (until.status === 'unclear') { if (askedUntil.has(String(l.id)) && !l.proactive_backoff_until) return false; if (!askedUntil.has(String(l.id))) untilAsk.add(String(l.id)) }
+    }
     const seen = Date.parse(String(l.last_seen_at || l.updated_at || ''))
     if (!Number.isFinite(seen) || now - seen < DIGEST_STALE_DAYS * DAY) return false
     const title = clean(l.title, 120)
@@ -103,11 +118,12 @@ export function buildDigest(loops: any[], recent: Set<string>, now: number): Fol
     return !recent.has(`open_loop:${l.id}`)
   }).sort((a: any, b: any) => Number(b.priority || 0) - Number(a.priority || 0)).slice(0, DIGEST_MAX)
   if (!stale.length) return null
-  const titles = stale.map((l: any) => clean(l.title, 120))
+  const asks = stale.filter((l: any) => untilAsk.has(String(l.id))).map((l: any) => String(l.id))
+  const titles = stale.map((l: any) => clean(l.title, 120) + (untilAsk.has(String(l.id)) ? ' (When should I check back on this? Tell me a date.)' : ''))
   // No numbers (review): a late "mark 2 done" with no live list would fall to the reminder handlers and tick a
   // reminder instead. Dropping or finishing goes through the numbered list the person asks for.
   const text = `Still want these moving?\n${titles.map((t: string) => `• ${t}`).join('\n')}\n\nAsk *what needs my attention?* to drop or finish any of them.`
-  return { kind: 'digest', keys: stale.map((l: any) => `open_loop:${l.id}`), text, label: `Still want these moving? ${titles.join(' · ')}`.slice(0, 400) }
+  return { kind: 'digest', keys: stale.map((l: any) => `open_loop:${l.id}`), text, label: `Still want these moving? ${titles.join(' · ')}`.slice(0, 400), ...(asks.length ? { untilAsk: asks } : {}) }
 }
 
 /** Deadline first (time-bound), then an event step, then the digest (once a day). */
@@ -284,8 +300,15 @@ export async function runFollowUps(owner: string, deps: Deps = {}) {
   const digestToday = live ? sent.some(s => s.kind === 'digest' && localDay(s.at, tz) === today) : shadow.some(s => localDay(Date.parse(s.at), tz) === today && (s.meta.item_keys || []).some((k: string) => k.startsWith('open_loop:')))
 
   const { data: loops } = await db.from('agent_open_loops')
-    .select('id,kind,title,summary,priority,next_check_at,proactive_backoff_until,source_type,source_id,evidence_json,last_seen_at,updated_at')
+    .select('id,kind,title,summary,priority,next_check_at,proactive_backoff_until,source_type,source_id,evidence_json,last_seen_at,updated_at,created_at')
     .eq('telegram_id', owner).eq('status', 'active').order('priority', { ascending: false }).limit(80)
+  // Items already asked "when should I check back?" (asked once, never daily). Unreadable → treat all as asked.
+  const asked = await db.from('agent_activity').select('metadata_json').eq('telegram_id', owner).eq('event_type', 'followup_until_asked').limit(500)
+  const askedUntil = new Set<string>(asked.error ? (loops || []).map((l: any) => String(l.id)) : (asked.data || []).map((r: any) => String(r.metadata_json?.loop_id || '')).filter(Boolean))
+  const digestFor = (keysSeen: Set<string>) => buildDigest(loops || [], keysSeen, now, tz, askedUntil, env)
+  const noteAsked = async (f: FollowUp) => {
+    for (const id of f.untilAsk || []) await db.from('agent_activity').insert({ telegram_id: owner, event_type: 'followup_until_asked', message: 'Asked when to check back.', metadata_json: { loop_id: id } }).then(() => {}, () => {})
+  }
   const origin = String(env.NEXT_PUBLIC_APP_URL || env.APP_URL || 'https://app.askgogo.in')
   const [deadlines, events] = await Promise.all([
     deadlineItems(owner, db, now, deps.newerMail || defaultNewerMail).catch(() => [] as DeadlineItem[]),
@@ -301,13 +324,14 @@ export async function runFollowUps(owner: string, deps: Deps = {}) {
       const otherSent = new Set<string>(sent.filter(row => row !== prior).flatMap(row => row.keys))
       const current = prior.kind === 'deadline' ? buildDeadline(deadlines, otherSent, now, tz)
         : prior.kind === 'event' ? buildEvent(events, otherSent, origin)
-          : prior.kind === 'digest' ? buildDigest(loops || [], otherSent, now) : null
+          : prior.kind === 'digest' ? digestFor(otherSent) : null
       if (!current || current.label !== prior.deliveryLabel || JSON.stringify(current.keys) !== JSON.stringify(prior.keys)) continue
       const state = await deliverGovernedFollowup({ owner, phone: String(user.whatsapp_id), label: current.label, key: prior.deliveryKey, db, timezone: tz })
+      if (state === 'provider_accepted') await noteAsked(current)
       return state === 'provider_accepted' ? { ok: true, mode: 'live', kind: prior.kind } : { ok: false, reason: state }
     }
   }
-  const pick = pickFollowUp({ deadline: buildDeadline(deadlines, recent, now, tz), event: buildEvent(events, recent, origin), digest: buildDigest(loops || [], recent, now) }, digestToday)
+  const pick = pickFollowUp({ deadline: buildDeadline(deadlines, recent, now, tz), event: buildEvent(events, recent, origin), digest: digestFor(recent) }, digestToday)
   if (!pick) return { ok: true, reason: 'nothing_due' }
 
   if (!live) {
@@ -332,12 +356,17 @@ export async function runFollowUps(owner: string, deps: Deps = {}) {
   try {
     if (deliveryKey) {
       const state = await deliverGovernedFollowup({ owner, phone: String(user.whatsapp_id), label: pick.label, key: deliveryKey, db, timezone: tz })
+      if (state === 'provider_accepted') await noteAsked(pick)
       return state === 'provider_accepted' ? { ok: true, mode: 'live', kind: pick.kind } : { ok: false, reason: state }
     }
     const session = await (deps.session || defaultSession)(owner).catch(() => false)
     if (await followupUsesGovernance(owner, env)) return { ok: false, reason: 'governance_changed' }
     const res = await (deps.send || defaultSend)(String(user.whatsapp_id), pick.text, pick.label, session)
     if (!res?.sid) { console.error('FOLLOWUP_SEND_UNCONFIRMED:', JSON.stringify({ kind: pick.kind })); return { ok: false, reason: 'outcome_unknown' } }
+    // 17 Dec: the message id, so a WhatsApp reply to this follow-up can be bound to its items (lib/agent/follow-up-items).
+    await db.from('agent_activity').insert({ telegram_id: owner, event_type: 'followup_delivered', message: 'Follow-up delivered to WhatsApp.',
+      metadata_json: { ref: claimId, sid: String(res.sid).slice(0, 256), kind: pick.kind } }).then(() => {}, () => {})
+    await noteAsked(pick)
     console.log('FOLLOWUP_SENT:', JSON.stringify({ kind: pick.kind, keys: pick.keys.length, session }))
     return { ok: true, mode: 'live', kind: pick.kind }
   } catch {
