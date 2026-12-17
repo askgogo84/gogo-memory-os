@@ -30,7 +30,7 @@ export function withDeliveryPincode(objective: string, url: string, env: Record<
   try { host = new URL(url).hostname } catch { return { objective, pincode: null as string | null } }
   if (!isStoreHost(host)) return { objective, pincode: null as string | null }
   // Comparison reads already carry their own pincode instruction.
-  if (/If asked for a delivery pincode, enter \d{6}/.test(objective)) return { objective, pincode: null as string | null }
+  if (/If asked for a delivery pincode(?: or location)?, enter \d{6}/.test(objective)) return { objective, pincode: null as string | null }
   const pin = requestedPincode(objective) || savedPincode(env)
   if (!pin) return { objective, pincode: null as string | null }
   return {

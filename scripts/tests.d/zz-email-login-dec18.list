@@ -1,0 +1,1 @@
+npx tsx scripts/verify-email-login-dec18.mts

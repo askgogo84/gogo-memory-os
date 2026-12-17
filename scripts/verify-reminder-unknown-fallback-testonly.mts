@@ -30,6 +30,8 @@ async function simulate(outcome, mode = 'template') {
     label: 'Synthetic reminder',
     token: 'synthetic-delivery-token',
     reminder: { id: 'synthetic-reminder-id' },
+    templates: { plain: mode === 'template' },
+    reminderButtons: mode === 'buttons',
     process: {
       env: {
         TWILIO_REMINDER_CONTENT_SID: mode === 'template' ? 'mock-content-sid' : undefined,

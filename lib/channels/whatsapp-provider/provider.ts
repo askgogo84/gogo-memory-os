@@ -26,6 +26,17 @@ export function waProviderFor(to: unknown, env: Env = envOf()): WaProvider {
   return digits && metaPilotNumbers(env).includes(digits) ? 'meta' : 'twilio'
 }
 
+/** Reminder content settings belong to the provider that will actually send. */
+export function whatsappReminderTemplates(to: unknown, env: Env = envOf()) {
+  if (waProviderFor(to, env) === 'meta') {
+    return { plain: true, buttons: Boolean(env.GOGO_META_TPL_REMINDER_BUTTONS?.trim()) }
+  }
+  return {
+    plain: Boolean(env.TWILIO_REMINDER_CONTENT_SID?.trim()),
+    buttons: Boolean(env.TWILIO_REMINDER_BUTTONS_CONTENT_SID?.trim()),
+  }
+}
+
 /** A Meta message id (wamid) as opposed to a Twilio SID. Decides which API a typing indicator or status lookup uses. */
 export function isMetaMessageId(id: unknown): boolean {
   return /^wamid\.[A-Za-z0-9+/=_-]{8,}$/.test(String(id ?? '').trim())

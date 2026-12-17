@@ -212,9 +212,22 @@ export async function getDocumentSignedUrl(
 
 function deriveNoteTitle(summary: string, medicalMode: boolean): string {
   if (medicalMode) return 'Medical note / prescription'
-  const first = (summary.split('\n')[0] || '').replace(/\.$/, '').trim()
+  const first = tidyNoteTitle((summary.split('\n')[0] || '').replace(/\.$/, '').trim())
   if (!first) return 'Document'
   return first.length > 80 ? first.slice(0, 77) + '…' : first
+}
+
+// 15 Dec live: a visa certificate was filed under "This is a Taiwan (R.O.C.) Travel Authorization Certificate for Indian
+// citizen…". A title names the thing: the lead-in ("This is a") and the trailing clause ("for …", "issued …") are dropped.
+// The clause is only cut when a real name (12+ characters) is left; otherwise the sentence is kept as it was.
+export function tidyNoteTitle(first: string): string {
+  const whole = String(first || '').replace(/\s+/g, ' ').trim()
+  let t = whole.replace(/^(?:this|it|the (?:document|image|file|pdf|photo|picture|screenshot))\s+(?:is|appears to be|looks like|seems to be|shows|contains)\s+/i, '').replace(/^(?:an?|the)\s+/i, '')
+  const cut = t.search(/[,;:]|\s[—–-]\s|\s(?:for|issued|allowing|which|that|confirming|showing|stating|granting|dated)\s/i)
+  if (cut >= 12) t = t.slice(0, cut)
+  t = t.trim()
+  if (t.length < 4) return whole
+  return t.charAt(0).toUpperCase() + t.slice(1)
 }
 
 // The title saveDocumentNote will file this reader output under — exposed so the

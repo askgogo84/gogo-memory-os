@@ -112,10 +112,17 @@ async function queueTravelRun(params:{surface:AgentSurface;actor:AgentActor},own
     let id = existing?.id
     if(!id) {
       const now = new Date().toISOString()
+      let requiresGovernedNotice = false
+      if (params.surface === 'whatsapp' && process.env.GOGO_HACHI_ENFORCEMENT === '1') {
+        const { selectedModelOwner } = await import('./governed-model-call')
+        const selection = selectedModelOwner(owner)
+        if (selection.kind === 'invalid') throw new Error('travel_notice_governance_unavailable')
+        requiresGovernedNotice = selection.kind === 'governed'
+      }
       const {data,error} = await supabaseAdmin.from('agent_runs').insert({
         telegram_id:owner,type:'travel_research',capability:'travel',source:params.surface,status:'queued',
         title:`Travel task · ${context.routeLabel}`,summary:'Flight/provider research is queued; no fare or booking is verified yet.',
-        progress:0,started_at:now,updated_at:now,metadata_json:{input_text:text,context,background_travel:true},
+        progress:0,started_at:now,updated_at:now,metadata_json:{input_text:text,context,background_travel:true,...(requiresGovernedNotice ? {hachi_governance_required:true} : {})},
       }).select('id').single()
       if(error || !data?.id) throw new Error('travel_queue_create_failed')
       id = data.id

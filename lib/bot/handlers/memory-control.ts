@@ -36,6 +36,12 @@ function isInternalMemory(content: string) {
   )
 }
 
+export function savedPersonalNotesQuery(text: string): string | null {
+  const original = text.trim()
+  if (!/^(?:what did i save about|what have i saved about|show (?:my )?notes about|find (?:my note|notes) about|search (?:my )?memory for)\s+/i.test(original)) return null
+  return extractSearchQuery(original) || null
+}
+
 function isMemorySearchCommand(text: string) {
   const lower = (text || '').toLowerCase().trim()
 
@@ -52,29 +58,30 @@ function isMemorySearchCommand(text: string) {
   )
 }
 
+export function isMemoryMutationCommand(text: string) {
+  const lower = (text || '').toLowerCase().trim()
+  return lower === 'memory on' || lower === 'memory off' ||
+    lower === 'turn memory on' || lower === 'turn memory off' ||
+    lower === 'clear my memory' || lower.startsWith('forget ') ||
+    lower.startsWith('delete memory') || lower.startsWith('remove memory')
+}
+
 export function isMemoryControlCommand(text: string) {
   const lower = (text || '').toLowerCase().trim()
 
   return (
+    /^search my living knowledge:\s*\S.{0,255}$/i.test(text.trim()) ||
     lower === 'memory' ||
     lower === 'my memory' ||
     lower === 'memories' ||
     lower === 'show memory' ||
     lower === 'show my memory' ||
-    lower === 'memory on' ||
-    lower === 'memory off' ||
-    lower === 'turn memory on' ||
-    lower === 'turn memory off' ||
     lower === 'what do you know about me' ||
     lower === 'what do you remember' ||
     lower === 'what do you remember about me' ||
     lower === 'what you remember about me' ||
     isMemorySearchCommand(text) ||
-    lower.startsWith('forget ') ||
-    lower.startsWith('delete memory') ||
-    lower.startsWith('remove memory') ||
-    lower === 'clear my memory' ||
-    lower === 'forget everything' ||
+    isMemoryMutationCommand(text) ||
     /^(?:export|download|send me|give me)\s+(?:all\s+)?(?:my\s+)?(?:memory|memories|everything you (?:know|remember)(?: about me)?|my data)\s*[.!]?$/i.test(lower)
   )
 }
@@ -141,9 +148,11 @@ async function setMemoryEnabled(telegramId: number, enabled: boolean) {
 function extractForgetQuery(text: string) {
   return (text || '')
     .replace(/^(forget|delete memory|remove memory)(?:\s+|$)/i, '')
+    .replace(/^that\s+(?=\S)/i, '')
     .replace(/\babout\b/gi, '')
     .replace(/\s+/g, ' ')
     .trim()
+    .replace(/[.!?]+$/, '')
 }
 
 function extractSearchQuery(text: string) {
@@ -378,6 +387,19 @@ async function personalMemoryRows(telegramId: number, query?: string) {
   throw new Error('personal_memory_scan_incomplete')
 }
 
+// Explicit saved-note lookups use the same owner-bound rows as forget. Earlier
+// chat turns and derived records cannot bring a deleted note back into this view.
+export async function readSavedPersonalNotes(telegramId: number, query: string) {
+  try {
+    const notes = (await personalMemoryRows(telegramId, query)).slice(0, 5)
+    return notes.length
+      ? ['Saved notes', ...notes.map(note => '• ' + note.content)].join('\n')
+      : 'I couldn’t find a saved note matching that request.'
+  } catch {
+    return 'I couldn’t verify your saved notes right now. Try again in a moment.'
+  }
+}
+
 // Delete only explicitly selected rows for the authenticated owner. Require DB
 // confirmation and a second owner-scoped scan before reporting "forgotten".
 async function forgetPersonalRows(telegramId: number, query?: string) {
@@ -408,6 +430,11 @@ async function forgetPersonalRows(telegramId: number, query?: string) {
 
 export async function buildMemoryControlReply(telegramId: number, text: string) {
   const lower = (text || '').toLowerCase().trim()
+  if (/^search my living knowledge:\s*\S.{0,255}$/i.test(text.trim())) {
+    const {personalKnowledgeQuery,readPersonalKnowledge}=await import('@/lib/living-knowledge/personal')
+    const query=personalKnowledgeQuery(text)
+    return query?readPersonalKnowledge(telegramId,query):'Provide a short search query.'
+  }
 
   if (isMemorySearchCommand(text)) {
     return buildMemorySearchReply(telegramId, text)
@@ -439,6 +466,10 @@ export async function buildMemoryControlReply(telegramId: number, text: string) 
   if (lower === 'clear my memory' || lower === 'forget everything') {
     try {
       await forgetPersonalRows(telegramId)
+      if (typeof supabaseAdmin.rpc === 'function') {
+        const { forgetDatedPreferences } = await import('@/lib/agent/dated-preferences')
+        await forgetDatedPreferences(telegramId)
+      }
       const results = await Promise.all([
         supabaseAdmin.from('user_insights').update({ status: 'deleted' }).eq('telegram_id', telegramId),
         supabaseAdmin.from('user_memory_profile')
@@ -458,12 +489,19 @@ export async function buildMemoryControlReply(telegramId: number, text: string) 
   if (lower.startsWith('forget ') || lower.startsWith('delete memory') || lower.startsWith('remove memory')) {
     const query = extractForgetQuery(text)
     // An empty or unparseable target must NEVER become a global forget.
-    if (!query) return `Tell me which saved memory to forget, e.g. *forget my old address*. I haven't deleted anything.`
+    if (!query || /^(?:it|this|that)$/i.test(query)) return `Tell me which saved memory to forget, e.g. *forget my old address*. I haven't deleted anything.`
     try {
       const matched = await forgetPersonalRows(telegramId, query)
+      if (typeof supabaseAdmin.rpc === 'function') {
+        const { forgetDatedPreferences } = await import('@/lib/agent/dated-preferences')
+        const forgotten = await forgetDatedPreferences(telegramId, query.replace(/^my\s+/i, ''))
+        if (forgotten) matched.push({ id: '', content: 'All dated versions of this preference' })
+      }
       if (!matched.length) {
         return `I couldn’t find a saved memory matching *${query || 'that'}*.\n\nTry:\n• my memory\n• forget my office address\n• clear my memory`
       }
+      // The earlier turns that stated these notes are cleaned too, so no reply path can read them back.
+      try { const { scrubStoredTurns } = await import('@/lib/agent/forgotten-turns'); await scrubStoredTurns(supabaseAdmin as any, telegramId, matched.map((m: any) => String(m.content || ''))) } catch (err: any) { console.error('FORGET_TURN_SCRUB_FAILED', err?.message) }
       return (
         `🧠 *Forgotten*\n\n` +
         matched.slice(0, 3).map((m: any) => `• ${m.content}`).join('\n') +

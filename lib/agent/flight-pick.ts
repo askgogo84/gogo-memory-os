@@ -53,3 +53,10 @@ export function oneWayDisplayOrder<T extends Ordered>(options: T[]): T[] {
 export function roundTripDisplayOrder<T extends Ordered>(options: T[]): T[] {
   return withCheapestNonstop([...options].filter(o => o.fareInr).sort((a, b) => a.fareInr! - b.fareInr!), 5)
 }
+
+/** Store the explicit shortlist itself so cards and later booking choices see exactly the same rows. */
+export function limitFlightResultRows<T extends Ordered>(options: T[], limit: number | undefined, roundTrip: boolean): T[] {
+  if (!limit) return options.slice(0, 8)
+  const display = roundTrip ? roundTripDisplayOrder : oneWayDisplayOrder
+  return display(options).slice(0, limit)
+}

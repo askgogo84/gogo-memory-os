@@ -72,13 +72,13 @@ export function cleanWorkspaceName(raw: unknown): string | null {
   return name.length >= 1 && name.length <= 80 ? name : null
 }
 
-/** Every stored spelling a WhatsApp number may have in users.whatsapp_id ("9198…", "+9198…"). */
+/** Lookup spellings for legacy WhatsApp IDs and Twilio's prefixed E.164 IDs. */
 export function whatsappIdCandidates(raw: unknown): string[] {
   const digits = String(raw ?? '').replace(/[^\d+]/g, '')
   let bare = digits.replace(/^\+/, '')
   if (bare.length === 10) bare = `91${bare}`
   else if (!(bare.length >= 11 && bare.length <= 15)) return []
-  return [bare, `+${bare}`]
+  return [bare, `+${bare}`, `whatsapp:+${bare}`]
 }
 
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i

@@ -19,6 +19,8 @@ type Scenario = {
   setRowOwner: (owner: string) => void
   setWatcherActive: (active: boolean) => void
   beforeReady: (hook: () => void) => void
+  beforeProvider: (hook: () => void) => void
+  governedSends: () => number
   counts: () => { sends: number; prefs: number; ownerReads: number; ledger: number; lastPhone: string }
 }
 // Main's real owner validator, loaded from source with inert dependencies.
@@ -30,7 +32,8 @@ const realDelivery: any = (() => {
   runInNewContext(js, { exports, module: { exports }, require: (name: string) => name === 'node:crypto' ? require('node:crypto') : {}, console, Date, BigInt, Number })
   return exports
 })()
-function scenario(): Scenario {
+function scenario(governed = false): Scenario {
+  let beforeProvider = () => {}, governedSends = 0
   let allow = true, phone = 'whatsapp:+12025550101', rowOwner = '123', active = true
   let hook = () => {}, sends = 0, prefs = 0, ownerReads = 0, ledger = 0, lastState = 'suppressed', lastPhone = ''
   const expected = JSON.stringify({ kind: 'fixture-watch' })
@@ -46,7 +49,7 @@ function scenario(): Scenario {
       maybeSingle: async () => {
         if (table === 'users') {
           ownerReads++
-          return { data: { telegram_id: rowOwner, whatsapp_id: phone }, error: null }
+          return { data: { telegram_id: rowOwner, whatsapp_id: phone, access_status: 'active' }, error: null }
         }
         if (table === 'agent_watchers') {
           assert.equal(idFilter, 'fixture-watcher')
@@ -83,6 +86,19 @@ function scenario(): Scenario {
     '@/lib/whatsapp': { sendWhatsApp: async (dest: string) => { sends++; lastPhone = dest; return { sid: 'INERT_SID' } } },
     '@/lib/services/cost-guard': { recordCostEvent: async () => {} },
     '@/lib/services/notification-delivery': { deliverNotification: fakeNotification, exactNotificationOwnerId: realDelivery.exactNotificationOwnerId },
+    './governed-model-call': { selectedModelOwner: () => ({ kind: 'governed', owner: '123' }) },
+    '@/lib/bot/handlers/reminder-optout': { isSuppressed: async () => false },
+    './governed-whatsapp-delivery': {
+      governedOutcomeMessage: () => ({ operation: 'whatsapp.meta.watch.send' }),
+      sendGovernedOutcomeMessage: async (request: { owner: string; purpose: string; authorize: () => Promise<boolean> }) => {
+        assert.equal(request.owner, '123')
+        assert.equal(request.purpose, 'watch')
+        beforeProvider()
+        if (!await request.authorize()) throw new Error('no provider authority')
+        governedSends++
+        return 'INERT_SID'
+      },
+    },
     './alert-preferences': { getAlertPreferences: async () => { prefs++; return { topics: { watches: allow, bills: allow, replies: allow } } } },
   }
   const exports: any = {}
@@ -95,6 +111,7 @@ function scenario(): Scenario {
       return mocks[name]
     },
     console, Date, JSON, Number, String, Promise, Error,
+    process: { env: governed ? { GOGO_HACHI_ENFORCEMENT: '1' } : {} },
   })
   return {
     run: (owner: any = '123') => exports.deliverWatchAlert({
@@ -106,6 +123,8 @@ function scenario(): Scenario {
     setRowOwner: v => { rowOwner = v },
     setWatcherActive: v => { active = v },
     beforeReady: v => { hook = v },
+    beforeProvider: v => { beforeProvider = v },
+    governedSends: () => governedSends,
     counts: () => ({ sends, prefs, ownerReads, ledger, lastPhone }),
   }
 }
@@ -178,3 +197,17 @@ console.log('PASS stopped watch remains suppressed')
   assert.equal(s.counts().ledger, 1)
 }
 console.log('Watch alert owner and late-consent synthetic regression: all checks passed')
+
+{
+  const selected = scenario(true)
+  assert.equal((await selected.run()).state, 'provider_accepted')
+  assert.equal(selected.governedSends(), 1)
+  assert.equal(selected.counts().sends, 0)
+}
+{
+  const selected = scenario(true)
+  selected.beforeProvider(() => selected.setConsent(false))
+  assert.notEqual((await selected.run()).state, 'provider_accepted')
+  assert.equal(selected.governedSends(), 0)
+  assert.equal(selected.counts().sends, 0)
+}

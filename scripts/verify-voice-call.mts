@@ -12,7 +12,16 @@ assert.equal(v.displayPhone('+918065539020'), '+91 80655 39020')
 assert.equal(v.displayPhone('+917259906666'), '+91 72599 06666')
 // Commands
 assert.deepEqual(v.parseCallCommand('test call me'), { kind: 'test' })
+const audioDraft = 'Draft a short test call plan to my own linked phone asking only whether the audio is clear. Show the plan in this chat. Do not call, schedule a call, or contact anyone.'
+assert.match(v.draftSelfAudioCall(audioDraft) || '', /Can you hear me clearly.*Nothing has been scheduled or dialed/)
+assert.equal(v.draftSelfAudioCall(audioDraft + ' Then call me.'), null)
+assert.deepEqual(v.parseCallCommand('Test call me on my linked test number. Show the plan first and wait for approval.'), { kind: 'test' })
+assert.equal(v.parseCallCommand(audioDraft), null)
 assert.deepEqual(v.parseCallCommand('test call me on 8310441698'), { kind: 'test', number: '+918310441698' })
+for (const number of ['12345', '1234567890', '+1 8310441698', '83104416980']) {
+  assert.deepEqual(v.parseCallCommand('test call me on ' + number), { kind: 'invalid-test-number' })
+}
+assert.match((await v.tryVoiceCall({ actor: { userId: 'owner-fixture', legacyTelegramId: 42, whatsappId: '+919876543210', name: 'Fixture' }, text: 'test call me on 12345', surface: 'whatsapp' }))?.text || '', /complete Indian phone number.*No call was planned/)
 assert.equal(v.parseCallCommand('Call District 6 and book a table for 2 Saturday 8pm')?.kind, 'book')
 assert.equal(v.parseCallCommand('yes call')?.kind, 'approve')
 assert.equal(v.parseCallCommand('Yes, call them')?.kind, 'approve')

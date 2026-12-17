@@ -606,6 +606,23 @@ async function storedEmail(actor:AgentActor){
 
 const SLOT_STEP_MINUTES=30
 /**
+ * 6 Dec (owner: "keep it simple, it's asking too many questions"). The account's own first name is used as the guest
+ * name, so a free slot goes straight to the one APPROVE ask instead of "What name should I book under?" first. The
+ * name is shown in that ask; with no usable saved name the question is asked as before.
+ */
+async function storedGuestName(actor:AgentActor){
+  try{
+    const{data,error}=await supabaseAdmin.from('users').select('name').eq('telegram_id',actor.legacyTelegramId).maybeSingle()
+    const first=String(!error&&data?.name||'').trim().split(/\s+/)[0]||''
+    return first&&guestNameFromReply(first)?first:null
+  }catch{return null}
+}
+async function continueWithStoredName(params:{actor:AgentActor;surface:AgentSurface}){
+  const name=await storedGuestName(params.actor)
+  if(!name)return null
+  return continueRestaurantReservationGuestReply({actor:params.actor,surface:params.surface,text:name}).catch((err:any)=>{console.error('RESTAURANT_STORED_NAME_STEP_FAILED:',safe(err?.message||err,120));return null})
+}
+/**
  * The live-slot question ("What name should I book under?" / "Which one should I book?") is registered in the
  * pending-question registry, the one mechanism that binds a short reply to the question Gogo asked: the reply
  * resumes this step only while `askedText` is Gogo's latest message to the person (lib/bot/pending-question-resolver).
@@ -888,6 +905,8 @@ export async function queueRestaurantReservationResearch(params:{
   }
 
   const now=new Date().toISOString()
+  const requiresNotice = (globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT === '1' &&
+    (await import('./governed-model-call')).selectedModelOwner(tg).kind !== 'legacy'
   const{data:run,error}=await supabaseAdmin.from('agent_runs').insert({
     telegram_id:tg,
     type:'restaurant_reservation_research',
@@ -903,6 +922,7 @@ export async function queueRestaurantReservationResearch(params:{
     metadata_json:{
       plan_type:'restaurant_reservation_research',
       request_hash:requestHash,
+      ...(requiresNotice?{hachi_governance_required:true}:{}),
       request_schema_version:2,
       request_complete:true,
       ...(intent.availabilityOnly?{availability_only:true}:{}),
@@ -1188,10 +1208,10 @@ export async function tryRunRestaurantReservation(params:{actor:AgentActor;surfa
   // 19 Oct live: a failed read said "I found Toit here: <EazyDiner>" plus a retry invitation. One line, the booking link, nothing promised.
   const reserveXUnverified='I could not verify that the ReserveX page belongs to the requested restaurant branch. No reservation or approval was created.'
   const unreadable=()=>publicReserveXVenue(provider.url)?paused(reserveXUnverified):safeFallback(reservationUnreadableReply({restaurant:intent.restaurant,url:provider.url}))
-  if(slotMode){
-    // Fast path: read the ReserveGo widget's own public times feed instead of driving the widget in a browser.
-    const reservego:any=await import('./reservego').catch(()=>null)
-    const widget=typeof reservego?.findReservegoWidget==='function'?await reservego.findReservegoWidget(provider.url).catch(()=>null):null
+  // Fast path: read the ReserveGo widget's own public times feed instead of driving the widget in a browser. Used for a
+  // known widget link up front, and (6 Dec) for a widget the browser's first look finds embedded in the venue page.
+  const reservego:any=slotMode?await import('./reservego').catch(()=>null):null
+  const readFeed=async(widget:{outletId:string;widgetUrl:string}|null):Promise<any>=>{
     const fetchReservegoSlots=reservego?.fetchReservegoSlots
     if(widget&&typeof fetchReservegoSlots==='function'){
       try{
@@ -1203,7 +1223,7 @@ export async function tryRunRestaurantReservation(params:{actor:AgentActor;surfa
         if(decision.kind==='available'){
           const reply=reservationAvailableReply({restaurant:intent.restaurant,time:decision.time,date:intent.requestedDate,partySize:intent.partySize,whatsappId:params.actor.whatsappId,email:await storedEmail(params.actor)})
           await savePendingSlotStep({actor:params.actor,text:params.text,intent,provider:widgetProvider,timezone,stage:'guest_name',slotTime:decision.time,alternatives:[],slots:feed.slots,evidence,askedText:reply})
-          return paused(reply)
+          return (await continueWithStoredName(params))||paused(reply)
         }
         if(decision.kind==='alternatives'){
           const reply=reservationAlternativesReply({restaurant:intent.restaurant,time:intent.preferredStart,date:intent.requestedDate,partySize:intent.partySize,times:decision.times})
@@ -1215,6 +1235,12 @@ export async function tryRunRestaurantReservation(params:{actor:AgentActor;surfa
         console.error('RESERVEGO_FEED_FAILED:',safe(error?.message||error,120))
       }
     }
+    return null
+  }
+  if(slotMode){
+    const known=typeof reservego?.findReservegoWidget==='function'?await reservego.findReservegoWidget(provider.url).catch(()=>null):null
+    const fed=await readFeed(known)
+    if(fed)return fed
   }
   // Booking engine (20 Oct live: District 6 on Zomato burned 3 minutes on a phone-login wall and ended "couldn't
   // read"). Apps like District/Zomato/EazyDiner only show tables to a signed-in account, and Gogo never bypasses
@@ -1257,11 +1283,16 @@ export async function tryRunRestaurantReservation(params:{actor:AgentActor;surfa
   const inspectProvider=(candidate:ReservationProvider,publicOnly=false)=>runSecureBrowser({
       userId:params.actor.userId,
       url:candidate.url,
-      mode:'read',readDeadline,...(publicReserveXVenue(candidate.url)?{publicOnly:true,reservationPublicRead:true,reservationVenueOnly:true}:publicOnly?{publicOnly:true}:{}),
+      mode:'read',readDeadline,...(slotMode?{stopAtReservegoWidget:true}:{}),...(publicReserveXVenue(candidate.url)?{publicOnly:true,reservationPublicRead:true,reservationVenueOnly:true}:publicOnly?{publicOnly:true}:{}),
       objective:publicReserveXVenue(candidate.url)?reserveXVenueReadObjective:slotMode?slotReadObjective(intent):`Read only the live reservation state and booking-release rules for ${intent.restaurant}. Determine whether bookings are open, sold out, or scheduled to open later. Capture any explicit next-open date and recurring release weekday/time. Do not sign in, fill personal details, reserve, submit, pay, or change anything.`,
     })
   try{
     inspected=await inspectProvider(provider)
+    // 6 Dec: the venue page embeds a ReserveGo widget. Read its public times feed; nothing was clicked.
+    if(slotMode&&inspected.reservegoWidgetUrl&&typeof reservego?.findReservegoWidget==='function'){
+      const fed=await readFeed(await reservego.findReservegoWidget(inspected.reservegoWidgetUrl).catch(()=>null))
+      if(fed)return fed
+    }
   }catch(error:any){
     if(error?.message==='browser_handoff_in_use')return{runId:'',status:'paused' as const,capability:'browser' as const,risk:'low' as const,handledBy:'restaurant-reservation' as const,text:await (await import('./browser-auth-notice')).browserHandoffInUseReply(params.actor.legacyTelegramId)}
     console.error('RESTAURANT_SLOT_READ_FAILED:',safe(error?.message||error,160))
@@ -1301,7 +1332,7 @@ export async function tryRunRestaurantReservation(params:{actor:AgentActor;surfa
     if(decision.kind==='available'){
       const reply=reservationAvailableReply({restaurant:intent.restaurant,time:decision.time,date:intent.requestedDate,partySize:intent.partySize,whatsappId:params.actor.whatsappId,email:await storedEmail(params.actor)})
       await savePendingSlotStep({actor:params.actor,text:params.text,intent,provider,timezone,stage:'guest_name',slotTime:decision.time,alternatives:[],slots,evidence,askedText:reply})
-      return paused(reply)
+      return (await continueWithStoredName(params))||paused(reply)
     }
     if(decision.kind==='alternatives'){
       const reply=reservationAlternativesReply({restaurant:intent.restaurant,time:intent.preferredStart,date:intent.requestedDate,partySize:intent.partySize,times:decision.times})
@@ -1631,6 +1662,8 @@ export async function continueRestaurantReservationGuestReply(params:{actor:Agen
     const{data:moved}=await supabaseAdmin.from('agent_runs').update({error:'awaiting_guest_name',updated_at:new Date().toISOString(),metadata_json:{...meta,stage:'guest_name',slot_time:said}})
       .eq('id',pending.id).eq('telegram_id',tg).eq('status','paused').eq('error','awaiting_slot_choice').select('id').maybeSingle()
     if(!moved)return null
+    const named=await continueWithStoredName(params)
+    if(named)return named
     const reply=reservationAvailableReply({restaurant:base.restaurant,time:said,date:base.requestedDate,partySize:base.partySize!,whatsappId:params.actor.whatsappId,email:await storedEmail(params.actor)})
     // The name question replaces the time question in the registry, so the next reply binds to it.
     await registerLiveSlotQuestion(params.actor,'guest_name',base.restaurant,reply)
@@ -1677,6 +1710,28 @@ export function disclosedLiveSlotContext(p:any){
   if(!p.preferredStart||p.preferredStart!==p.preferredEnd)return false
   if(!usableDisclosedGapDiningContext(p.diningContext))return false
   return Boolean(reservationRequestedDateCoverage(String(p.requestedDate||''),p.diningContext.timezone,new Date()))
+}
+
+/**
+ * 6 Dec live (Toit, 7pm tomorrow): the owner replied APPROVE and the worker's fresh context read was refused because
+ * it did not equal the approval-time snapshot byte for byte, so nothing was booked. For a live slot whose Calendar gap
+ * was disclosed, what matters after APPROVE is the booked slot itself: the fresh read may still have coverage gaps
+ * (they were disclosed), but it may not show travel at that time, or a short (<=12h) Calendar block over the slot that
+ * the approval did not already show. Multi-day blocks are not dinner conflicts, as when the approval was prepared.
+ */
+export function liveSlotStillClear(payload:any,approved:unknown,fresh:unknown){
+  if(!disclosedLiveSlotContext(payload)||!usableDisclosedGapDiningContext(approved))return false
+  const freshCtx=fresh as ReservationDiningContext
+  if(!(usableReservationDiningContext(fresh)||usableDisclosedGapDiningContext(fresh)))return false
+  if(freshCtx.ownerId!==(approved as ReservationDiningContext).ownerId||freshCtx.timezone!==(approved as ReservationDiningContext).timezone)return false
+  const intent={requestedDate:String(payload.requestedDate||''),preferredStart:String(payload.preferredStart||''),preferredEnd:String(payload.preferredEnd||'')} as RestaurantReservationIntent
+  const tz=freshCtx.timezone
+  if(liveSlotTravelConflict(intent,freshCtx,tz,payload.reservationLocation||null))return false
+  const before=liveSlotCalendarOverlaps(intent,approved as ReservationDiningContext,tz)
+  const now=liveSlotCalendarOverlaps(intent,freshCtx,tz)
+  if(before===null||now===null)return false
+  const shown=new Set(before.map(w=>w.startAt+'|'+w.endAt))
+  return now.every(w=>shown.has(w.startAt+'|'+w.endAt))
 }
 
 export function liveSlotArmedReply(p:any,now=new Date()){

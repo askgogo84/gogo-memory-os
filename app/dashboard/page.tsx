@@ -41,6 +41,9 @@ export default function Dashboard() {
 
   const [otpStep, setOtpStep] = useState<OtpStep>('phone')
   const [phone, setPhone] = useState('+91 ')
+  const [loginBy, setLoginBy] = useState<'phone' | 'email'>('phone')
+  const [email, setEmail] = useState('')
+  const sentTo = loginBy === 'email' ? email.trim() : phone
   const [otp, setOtp] = useState('')
   const [challengeId, setChallengeId] = useState('')
   const [otpBusy, setOtpBusy] = useState(false)
@@ -119,12 +122,12 @@ export default function Dashboard() {
       const res = await fetch('/api/dashboard/otp/request', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone }),
+        body: JSON.stringify({ phone: sentTo }),
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) {
         if (res.status === 429) setOtpError(`Please wait ${data?.retryAfterSeconds || 30} seconds before requesting another code.`)
-        else if (data?.reason === 'invalid') setOtpError('Enter a valid WhatsApp number, including the country code.')
+        else if (data?.reason === 'invalid') setOtpError(loginBy === 'email' ? 'Enter the email address you gave AskGogo.' : 'Enter a valid WhatsApp number, including the country code.')
         else setOtpError('I could not send the code right now. Please try again shortly.')
         return
       }
@@ -132,7 +135,7 @@ export default function Dashboard() {
       setOtpStep('code')
       setOtp('')
       setResendIn(Number(data.retryAfterSeconds || 30))
-      setOtpInfo('If this number is linked to AskGogo, the 6-digit code is on its way in WhatsApp.')
+      setOtpInfo(loginBy === 'email' ? 'If this email is linked to AskGogo, the 6-digit code is on its way. Check spam if you do not see it.' : 'If this number is linked to AskGogo, the 6-digit code is on its way in WhatsApp.')
     } finally {
       setOtpBusy(false)
     }
@@ -215,13 +218,14 @@ export default function Dashboard() {
         <div className="p-8 md:p-14 flex flex-col justify-center">
           <p className="text-[16px] font-semibold text-[#714c77]">Welcome back</p>
           <h2 className="mt-2 text-3xl font-semibold tracking-[-0.03em]">Open your calm space</h2>
-          <p className="mt-2 text-[16px] leading-6 text-[#9a8778]">Use the WhatsApp number you already use with AskGogo. We’ll send a private 6-digit code.</p>
+          <p className="mt-2 text-[16px] leading-6 text-[#9a8778]">Use the WhatsApp number you already use with AskGogo, or the email you gave it. We’ll send a private 6-digit code.</p>
 
           {googleMessage && <div className="mt-5 rounded-2xl bg-[#fdf0e2] px-4 py-3 text-[16px] leading-5 text-[#6b4a34]">{googleMessage}</div>}
           {phase === 'error' && <div className="mt-5 rounded-2xl bg-[#fff1ee] px-4 py-3 text-[16px] text-[#8a3d31]">That old WhatsApp link has expired or was already used. Sign in with your number instead.</div>}
 
           <div className="mt-7 rounded-[24px] border border-[#eee5dc] bg-[#fffdfa] p-5">
             {otpStep === 'phone' ? (
+              loginBy === 'phone' ? (
               <div>
                 <label className="text-[14px] font-semibold uppercase tracking-[0.12em] text-[#9a8778]">WhatsApp number</label>
                 <input
@@ -235,15 +239,36 @@ export default function Dashboard() {
                 <button onClick={requestOtp} disabled={otpBusy || phone.replace(/\D/g, '').length < 10} className="mt-3 w-full rounded-2xl bg-[#25D366] px-5 py-3.5 font-semibold text-white transition hover:brightness-95 disabled:opacity-40">
                   {otpBusy ? 'Sending…' : 'Send code on WhatsApp'}
                 </button>
+                <button type="button" onClick={() => { setLoginBy('email'); setOtpError(''); setOtpInfo('') }} className="mt-3 min-h-11 w-full text-[15px] font-semibold text-[#714c77]">Get the code by email instead</button>
               </div>
+              ) : (
+              <div>
+                <label htmlFor="login-email" className="text-[14px] font-semibold uppercase tracking-[0.12em] text-[#9a8778]">Email address</label>
+                <input
+                  id="login-email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  type="email"
+                  inputMode="email"
+                  autoComplete="email"
+                  autoCapitalize="none"
+                  className="mt-2 w-full rounded-2xl border border-[#ddd6cc] bg-white px-4 py-3.5 text-base outline-none focus:border-[#714c77]"
+                />
+                <button onClick={requestOtp} disabled={otpBusy || !/^\S+@\S+\.\S+$/.test(email.trim())} className="mt-3 w-full rounded-2xl bg-[#3e2312] px-5 py-3.5 font-semibold text-white transition hover:brightness-110 disabled:opacity-40">
+                  {otpBusy ? 'Sending…' : 'Send code by email'}
+                </button>
+                <button type="button" onClick={() => { setLoginBy('phone'); setOtpError(''); setOtpInfo('') }} className="mt-3 min-h-11 w-full text-[15px] font-semibold text-[#714c77]">Use my WhatsApp number instead</button>
+              </div>
+              )
             ) : (
               <form onSubmit={verifyOtp}>
                 <div className="flex items-center justify-between gap-4">
                   <div>
                     <p className="text-[14px] font-semibold uppercase tracking-[0.12em] text-[#9a8778]">6-digit code</p>
-                    <p className="mt-1 text-[14px] text-[#b09c8b]">Sent to {phone}</p>
+                    <p className="mt-1 break-all text-[14px] text-[#b09c8b]">Sent to {sentTo}</p>
                   </div>
-                  <button type="button" onClick={() => { setOtpStep('phone'); setOtpError(''); setOtpInfo('') }} className="text-[14px] font-semibold text-[#714c77]">Change number</button>
+                  <button type="button" onClick={() => { setOtpStep('phone'); setOtpError(''); setOtpInfo('') }} className="text-[14px] font-semibold text-[#714c77]">{loginBy === 'email' ? 'Change email' : 'Change number'}</button>
                 </div>
                 <input
                   value={otp}

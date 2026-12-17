@@ -22,7 +22,7 @@ For an external action, prepare the concrete choice/draft first and retain its i
 | SMS/RCS texting | Mixed: WhatsApp transport exists; standalone SMS/RCS consumer flow unverified | Resolve recipient, preview exact draft, approve, delivery receipt, no duplicate send |
 | Agent phone / partner updates | Gap: no demonstrated dedicated identity, phone battery/location bridge | Explicit contact/access setup and evidence from authorized device data |
 | Voice notes | Code: transcription and voice input; output coverage needs acceptance | Same action semantics as text, transcription ambiguity handled, actual playable audio if requested |
-| Multi-voice podcasts | Gap: no demonstrated podcast rendering/delivery executor | Real audio artifact, requested voices/content, playable/downloadable result |
+| Multi-voice podcasts | Code: model-scripted two-host audio, WhatsApp media delivery, and owner-scoped Dashboard playback from chat history. Live provider delivery and audio quality still need replay on the release candidate. | Generate an audio artifact with two distinguishable hosts, check that it plays through the final segment, reload the Dashboard and replay it, and verify a second account cannot access it. |
 | Deep research | Code: research/planner/artifact paths | Dated sources, distinguish inference, usable saved report, resumable job |
 | Monthly finances / bank accounts | Mixed: expenses and CreditIQ; no Plaid/bank-ledger statement integration demonstrated | Read-only accounts, reconciled balances/transactions, missing cash clarification, actual statement export |
 | Price alerts | Code: web watches; market-specific data/change rules need acceptance | Correct asset/currency/threshold, prior observation comparison, stop works |
@@ -33,7 +33,7 @@ For an external action, prepare the concrete choice/draft first and retain its i
 | Sentry/GitHub bug monitoring | Gap: no deployed issue-to-repo repair executor found | Source error, isolated patch, tests, concrete reviewable change; no claimed fix without code |
 | PC screenshot streaming | Gap: no authorized desktop streaming client in this repo | User-controlled capture, correct device, explicit start/stop, observed image |
 | Managing other AIs | Mixed: Anthropic/OpenAI calls exist; arbitrary external model delegation unverified | Supported model/API, bounded task and costs, actual result and failure handling |
-| Image/video generation | Gap: no demonstrated media-generation artifact executor | Actual generated media, task ownership, downloadable artifact; no fake file/link |
+| Image/video generation | Mixed: image requests have a generation and delivery handler. Video generation remains unverified. | Actual generated media, task ownership, downloadable artifact; no fake file/link |
 | Google Drive collaboration | Mixed: contextual Drive retrieval; live document editing/export coverage unverified | Exact owned document, preview changes, actual saved edit, current revision |
 | D&D / campaign assistance | Mixed: conversation/memory/research | Retrieve correct campaign/rules, persistent notes, no invented recalled facts |
 | Video editing | Gap: no footage processing/rendering executor found | Actual uploaded input, processed output, duration/format verification and resumable compute |

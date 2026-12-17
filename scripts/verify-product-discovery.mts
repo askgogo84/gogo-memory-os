@@ -7,6 +7,7 @@ assert.deepEqual(parseProductAsk('find me a navy linen shirt under 2000'), { que
 assert.deepEqual(parseProductAsk('Suggest white sneakers below ₹3,500'), { query: 'white sneakers', maxPrice: 3500, minPrice: null })
 assert.deepEqual(parseProductAsk('looking for a black backpack between 1k and 2.5k'), { query: 'black backpack', maxPrice: 2500, minPrice: 1000 })
 assert.equal(parseProductAsk('find me a kurta for Divya')?.maxPrice, null)
+assert.equal(parseProductAsk('Find nonstop flights from Bengaluru to Delhi on 10 December 2026. Show departure times and fares if verified. Do not book.'), null)
 for (const no of ['compare iPhone 17 on Amazon and Flipkart', 'track the price of AirPods', 'find me a restaurant near Rajajinagar', 'order milk on instamart', 'what is a linen shirt', 'find me flights to Goa', 'remind me to buy a shirt'])
   assert.equal(parseProductAsk(no), null, no)
 console.log('✓ open product asks are recognised with their budget; comparisons, watches, food and travel are not')

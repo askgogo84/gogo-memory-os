@@ -6,6 +6,7 @@
 // Skipping only removes duplicated work; the message still goes through processIncomingMessage.
 
 const QUESTION_START = /^(?:what(?:'s|s| is| are| was| were)?|which|who(?:'s| is)?|when|where|why|how(?: much| many| to| do| does| is| are)?|is|are|does|do|did|can|could|should|will|would|best|top|latest|cheapest|nearest|tell me about|explain|define|meaning of|difference between)\b/i
+const CONTEXTUAL_NAME_QUESTION = /^what(?:['’]s| is| was) (?:(?:it|this|that|he|she) called|(?:its|his|her|their) name)[?.!]?$/i
 
 const NOT_PLAIN = new RegExp([
   // the user, their data and their accounts
@@ -24,7 +25,7 @@ export function isPlainInfoQuestion(text: string): boolean {
   const t = String(text || '').trim()
   if (!t || t.length > 200 || /\n/.test(t)) return false
   if (!QUESTION_START.test(t) && !/\?\s*$/.test(t)) return false
-  if (NOT_PLAIN.test(t)) return false
+  if (NOT_PLAIN.test(t) || CONTEXTUAL_NAME_QUESTION.test(t)) return false
   // one sentence only: a second sentence is often an instruction ("…? Add it to my calendar")
   if (/[.!?]\s+\S/.test(t.replace(/\?\s*$/, ''))) return false
   return true

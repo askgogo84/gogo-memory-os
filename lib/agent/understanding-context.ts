@@ -11,6 +11,7 @@
  *    instead of new queries for those.
  *  - Sensitive documents appear only as "masked <type>"; no raw document content is read.
  */
+import { redactForgottenTurns } from './forgotten-turns'
 import { supabaseAdmin } from '@/lib/supabase-admin'
 import { isSecretShapedMemory } from '@/lib/bot/memory-redaction'
 import { detectPendingQuestion, emptyUnderstandingContext, type ContextItem, type Turn, type UnderstandingContext } from './understanding'
@@ -57,8 +58,10 @@ export const defaultSourceLoaders: Required<SourceLoaders> = {
   async recent_turns({ actor }) {
     const data = rows(await supabaseAdmin.from('conversations').select('role,content,created_at')
       .eq('telegram_id', actor.legacyTelegramId).order('created_at', { ascending: false }).order('role', { ascending: true }).limit(8))
-    return data.filter(r => r.role === 'user' || r.role === 'assistant').reverse()
+    const turns = data.filter(r => r.role === 'user' || r.role === 'assistant').reverse()
       .map((r): Turn => ({ role: r.role, content: clean(r.content, 600), createdAt: r.created_at || null }))
+    // A fact the person asked to forget is not handed back to the model from these turns.
+    try { const kept = redactForgottenTurns(turns); return Array.isArray(kept) ? kept : turns } catch { return turns }
   },
   async open_tasks({ actor }) {
     const data = rows(await supabaseAdmin.from('agent_runs').select('id,title,status,type,updated_at')

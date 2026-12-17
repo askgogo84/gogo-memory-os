@@ -7,6 +7,7 @@ const STATUS: Record<string, number> = {
   workspace_unavailable: 500,
   invalid_session: 400,
   invalid_name: 400,
+  invalid_sop_upload: 400,
   invalid_role: 400,
   invalid_number: 400,
   invalid_artifact: 400,

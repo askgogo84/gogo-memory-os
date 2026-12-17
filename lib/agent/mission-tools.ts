@@ -36,6 +36,35 @@ export function friendlyReminderWhen(dueIso:string,timezone:string,now=new Date(
   return `${new Intl.DateTimeFormat('en-IN',{timeZone:tz,weekday:'short',day:'numeric',month:'short'}).format(due)} at ${time}`
 }
 
+/** Pure. "remind me 2 days before" against the one event date in the request → the reminder's own day and time. */
+export function leadBeforeEvent(instruction:string, missionText:string, today=new Date().toISOString().slice(0,10)):{date:string;time:string;days:number;event:string}|null{
+  const source=/\b(?:before|prior|in advance|ahead)\b/i.test(instruction)?instruction:''
+  const match=/\b(\d{1,2}|a|an|one|two|three|four|five|six|seven)\s+(day|week)s?\s+(?:before|prior|in advance|ahead)\b|\b(?:the\s+)?(day|week)\s+before\b/i.exec(source)
+  if(!match)return null
+  const words:Record<string,number>={a:1,an:1,one:1,two:2,three:3,four:4,five:5,six:6,seven:7}
+  const count=match[1]?(words[match[1].toLowerCase()]??Number(match[1])):1
+  const days=count*(/week/i.test(match[2]||match[3]||'')?7:1)
+  if(!Number.isSafeInteger(days)||days<1||days>60)return null
+  // The event is the one date the person gave. The planner may restate the reminder's own day, so the latest date wins
+  // only when every other date is exactly that many days earlier.
+  const all=[...new Set([...explicitDates(missionText,Number(today.slice(0,4)),today),...explicitDates(instruction,Number(today.slice(0,4)),today)])].sort()
+  if(!all.length)return null
+  const event=all[all.length-1]
+  const due=new Date(Date.parse(event+'T00:00:00Z')-days*86_400_000).toISOString().slice(0,10)
+  if(all.some(date=>date!==event&&date!==due))return null
+  const clocks=[...new Set([...missionText.matchAll(/\b(?:\d{1,2}:\d{2}\s*(?:am|pm)?|\d{1,2}\s*(?:am|pm))\b/gi)].map(m=>explicitMissionClock(m[0])).filter((time):time is string=>!!time))]
+  if(clocks.length>1)return null
+  return {date:due,time:clocks[0]||'09:00',days,event}
+}
+
+/** Pure. "prepare for Divya's dinner (Sun, 20 Dec)". 5 Dec production read "…dinner tomorrow at 7 pm Fri, 18 Dec". */
+export function leadReminderMessage(missionText:string, lead:{event:string}):string|null{
+  const name=/^(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+)?(?:add|schedule|create|put|book|set up)\s+(?:an?\s+|the\s+|my\s+)?(.{2,80}?)\s+(?:on|for|at|to\s+my|in\s+my|tomorrow|next)\b/i.exec(missionText.trim())?.[1]?.trim()
+  if(!name||/\b(?:remind|reminder)\b/i.test(name))return null
+  const day=new Intl.DateTimeFormat('en-IN',{timeZone:'UTC',weekday:'short',day:'numeric',month:'short'}).format(new Date(lead.event+'T00:00:00Z'))
+  return `prepare for ${name} (${day})`
+}
+
 export function explicitDates(text:string, defaultYear=new Date().getUTCFullYear(), upcomingFrom?:string){
   const out:string[]=[]
   const add=(year:number,month:number,day:number,yearless=false)=>{
@@ -343,6 +372,16 @@ export async function executeVerifiedMissionReminder(params:{actor:AgentActor;st
   }
   const daily=await dailyMissionReminders({actor,step,missionText})
   if(daily)return daily
+  // 5 Dec production: "Add the dinner on 20 December at 7 pm and remind me 2 days before" failed here, because the
+  // planner's reminder step names both the event day and the reminder day. One event date plus "N days before" is one
+  // instant, worked out here: the event's day minus N, at the event's time (9 am when no time was given).
+  const lead=leadBeforeEvent(step.instruction,missionText)
+  if(lead){
+    const timezone=normalizeTimezone(/\bIST\b/i.test(missionText)?'Asia/Kolkata':await actorTimezone(actor))
+    const parsed=parseLocalDateTime({date:lead.date,time:lead.time,timezone})
+    if(parsed.dueAtUtc.getTime()<=Date.now())throw new Error('mission_reminder_time_in_past')
+    return persistMissionReminder({actor,date:lead.date,time:lead.time,timezone,message:leadReminderMessage(missionText,lead)||reminderMessage(step,missionText)})
+  }
   const writeDates=explicitDates(step.instruction)
   const writeClocks=[...new Set([...step.instruction.matchAll(/\b(?:\d{1,2}:\d{2}\s*(?:am|pm)?|\d{1,2}\s*(?:am|pm))\b/gi)].map(match=>explicitMissionClock(match[0])).filter(Boolean))]
   if(writeDates.length>1||writeClocks.length>1)throw new Error('mission_reminder_multiple_instants_require_separate_steps')

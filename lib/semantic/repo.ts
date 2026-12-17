@@ -95,18 +95,23 @@ export class SemanticRepo {
     const seen = new Set(first.map(f => f.assertion.id))
     const objects = [...new Map(first.filter(f => f.object).map(f => [f.object!.id, f.object!])).values()].slice(0, limits.objects)
     const out = [...first]
-    for (const o of objects) {
+    // 8 Dec: production's decision-context read gives this 1.2 s, and every logged pack came back with 0 entities at
+    // ~1,200 ms: the objects were read one after another (two round trips each, up to 15 objects) and never finished.
+    // They are now read side by side; the result is assembled in the same object order with the same de-duplication.
+    const perObject = await Promise.all(objects.map(async o => {
       const rows = (await this.store.assertionsAbout(this.scope, o.id, limits.perObject)).filter(a => !seen.has(a.id))
-      if (!rows.length) continue
+      if (!rows.length) return [] as CurrentFact[]
       const ids = [...new Set(rows.flatMap(a => [a.subject_entity_id, a.object_entity_id].filter((x): x is string => !!x)))]
       const [ents, sources] = await Promise.all([this.store.entitiesById(this.scope, ids), this.store.sourcesById(this.scope, rows.map(a => a.source_id))])
+      const facts: CurrentFact[] = []
       for (const a of rows) {
         const subj = ents.find(e => e.id === a.subject_entity_id); const src = sources.find(x => x.id === a.source_id)
         if (!subj || !src) continue
-        seen.add(a.id)
-        out.push({ assertion: a, subject: subj, object: a.object_entity_id ? ents.find(e => e.id === a.object_entity_id) || null : null, source: src, temporal: temporalStatus(a, now) })
+        facts.push({ assertion: a, subject: subj, object: a.object_entity_id ? ents.find(e => e.id === a.object_entity_id) || null : null, source: src, temporal: temporalStatus(a, now) })
       }
-    }
+      return facts
+    }))
+    for (const facts of perObject) for (const f of facts) { if (seen.has(f.assertion.id)) continue; seen.add(f.assertion.id); out.push(f) }
     return out
   }
 

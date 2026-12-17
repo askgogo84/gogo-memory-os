@@ -38,6 +38,7 @@ function harness(){
   if(id==='node:crypto')return{createHash}
   if(id==='@/lib/supabase-admin')return{supabaseAdmin:db}
   if(id==='./specialist-registry')return{selectSpecialistRoute:()=>({primary:'research',supporting:[]})}
+  if(id==='./governed-run-context')return{currentGovernedRun:()=>null,currentGovernedForeground:()=>null}
   if(id==='./run-notify')return{notifyRunOutcome:async()=>{}}
   throw Error('Unexpected dependency '+id)
  }})

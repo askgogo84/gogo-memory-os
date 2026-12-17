@@ -602,10 +602,14 @@ export async function gmailAccessForOwner(telegramId:string|number):Promise<{rea
 }
 
 async function readGmailAttention(telegramId:string|number){
-  const access=await gmailAccessForOwner(telegramId)
-  if('reason' in access)return {reason:access.reason}
-  const threads=await fetchGmailAttentionThreads(access.accessToken,12)
-  return {threads,ownEmail:access.ownEmail}
+  const read = async () => {
+    const access=await gmailAccessForOwner(telegramId)
+    if('reason' in access)return {reason:access.reason}
+    const threads=await fetchGmailAttentionThreads(access.accessToken,12)
+    return {threads,ownEmail:access.ownEmail}
+  }
+  if (typeof process === 'undefined' || process.env.GOGO_HACHI_ENFORCEMENT !== '1') return read()
+  return (await import('@/lib/agent/governed-google-read')).withGovernedGmailReadBatch(telegramId, read)
 }
 
 export function isInboxReplyReadQuery(text:string){

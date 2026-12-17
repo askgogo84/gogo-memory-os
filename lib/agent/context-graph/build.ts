@@ -189,10 +189,17 @@ export async function buildDecisionContext(p: { actor: Pick<AgentActor, 'legacyT
   const timeout = <T,>(pr: Promise<T>, ms: number): Promise<T | null> => Promise.race([pr, new Promise<T | null>(r => setTimeout(() => r(null), ms))]).catch(() => null)
   try {
     const [semantic, permission, prior] = await Promise.all([
-      timeout((async () => { const { semanticRepoFor } = await import('@/lib/semantic/repo'); const { SELF } = await import('@/lib/semantic/ingest'); const repo = await semanticRepoFor(p.actor); if (!repo) return [] as CurrentFact[]; reads++; return repo.neighbourhood(SELF, (p.now || new Date()).getTime()) })(), 1200),
+      timeout((async () => { const t0 = Date.now(); const { semanticRepoFor } = await import('@/lib/semantic/repo'); const { SELF } = await import('@/lib/semantic/ingest'); const t1 = Date.now(); const repo = await semanticRepoFor(p.actor); if (!repo) return [] as CurrentFact[]; reads++; const t2 = Date.now(); const out = await repo.neighbourhood(SELF, (p.now || new Date()).getTime())
+        // 9 Dec: the read times out at 1,200 ms on most messages. Stage times are logged when it is slow (also after
+        // the timeout has already fired), so the slow stage can be named from production logs. Counts only, no content.
+        if (Date.now() - t0 > 800) console.log('CONTEXT_GRAPH_SEMANTIC_STAGES:', JSON.stringify({ importMs: t1 - t0, repoMs: t2 - t1, readMs: Date.now() - t2, facts: out.length }))
+        return out })(), 1200),
       timeout((async () => { const { supabaseAdmin } = await import('@/lib/supabase-admin'); reads++; const { data } = await supabaseAdmin.from('agent_permissions').select('capability,level').eq('telegram_id', String(p.actor.legacyTelegramId)); const m = new Map<string, string>((data || []).map((r: any) => [r.capability, r.level])); return (c: string) => m.get(c) || 'read' })(), 800),
       timeout((async () => { const { supabaseAdmin } = await import('@/lib/supabase-admin'); reads++; const { data } = await supabaseAdmin.from('agent_activity').select('message').eq('telegram_id', String(p.actor.legacyTelegramId)).eq('event_type', 'decision_learning').order('created_at', { ascending: false }).limit(5); return (data || []).map((r: any) => String(r.message || '').slice(0, 120)) })(), 800),
     ])
+    // A null here is the 1.2 s cap, not "no memories": logged so an empty pack is never mistaken for an empty graph.
+    if (semantic === null) console.warn('CONTEXT_GRAPH_SEMANTIC_TIMEOUT:', JSON.stringify({ ms: Date.now() - startedAt }))
+    else console.log('CONTEXT_GRAPH_SEMANTIC_READ:', JSON.stringify({ facts: semantic.length, ms: Date.now() - startedAt }))
     const recallMode = hybridRecallMode(String(p.actor.legacyTelegramId))
     let recall: import('./recall').HybridResult | null = null
     if (recallMode !== 'off') {

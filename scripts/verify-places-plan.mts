@@ -79,6 +79,11 @@ await check('negative booking constraints never become external discovery querie
   assert.equal(P.placeAsk('Find in Mumbai, do not book restaurants using private-note synthetic-private-123'), null, 'the discovery segment itself must name a place kind')
 })
 
+await check('hotel discovery excludes booking dates, party size and budget from public directory search', async () => {
+  const prompt = 'Find two hotel options in Indiranagar, Bengaluru, for 18 to 20 December 2026 for 2 adults, up to ₹6000 per night. Report only verified rates. Do not book.'
+  assert.deepEqual(P.placeAsk(prompt), {query:'hotel in Indiranagar, Bengaluru',area:'Indiranagar',count:2})
+})
+
 await check('secret-shaped discovery text is refused before the public provider', async () => {
   process.env.SERPER_API_KEY = 'test'
   let calls = 0

@@ -16,7 +16,7 @@ function harness(payload:any=row(),status=200,contentType='application/json'){
  const globals={Date:Clock,URL,Map,Set,AbortSignal,TextDecoder,TextEncoder,Response,fetch,console:{...console,error:()=>{}},process:{env:{TAVILY_API_KEY:'inert-test-key'}}}
  const load=(file:string,deps:any={})=>{const exports:any={};runInNewContext(ts.transpileModule(readFileSync(file,'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText,{...globals,exports,require:(name:string)=>{if(deps[name])return deps[name];throw Error('unexpected dependency '+name)}});return exports}
  const service=existsSync('lib/services/reference-fx.ts')?load('lib/services/reference-fx.ts'):{}
- const web=load('lib/web-search.ts',{'./services/reference-fx':service})
+ const web=load('lib/web-search.ts',{'./services/reference-fx':service,'./agent/governed-run-context':{requiresGovernedProviderBoundary:()=>false}})
  return{web,service,requests,apiCalls:()=>apiCalls,searchCalls:()=>searchCalls}
 }
 const failures:string[]=[]

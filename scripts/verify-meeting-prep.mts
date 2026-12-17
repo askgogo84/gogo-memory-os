@@ -57,7 +57,7 @@ console.log('Meeting prep: wired into the open-loop sync (calendar complete read
   assert.equal(N.meetingNudgeText({ name: 'Daily Connect-Standup', startsAt: '2026-10-23T06:00:00Z', meetLink: 'https://meet.google.com/zdq-nnkc-jfr', now: Date.parse('2026-10-23T05:52:00Z'), tz: 'Asia/Kolkata' }),
     '📅 Your Daily Connect-Standup starts at 11:30am, in about 8 minutes.\nhttps://meet.google.com/zdq-nnkc-jfr')
   const src = readFileSync('lib/agent/meeting-nudge.ts', 'utf8')
-  assert.match(src, /key: `meeting-nudge\/\$\{loop\.source_id\}`/, 'once per meeting (delivery ledger key)')
+  assert.match(src, /const key = `meeting-nudge\/\$\{loop\.source_id\}`/, 'once per meeting (delivery ledger key)')
   assert.match(src, /prefs\.topics\.calendar === false \|\| isQuietHour\(prefs, hour\)/, 'Calendar topic and quiet hours respected')
   assert.match(readFileSync('app/api/cron/autonomous-runs/route.ts', 'utf8'), /processMeetingNudges\(\)/)
   console.log('Meeting start nudge: 10 minutes before, with the Meet link, once, within alert settings')

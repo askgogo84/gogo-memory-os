@@ -29,7 +29,7 @@ export const MORE: NavItem[] = [
   { href:'/dashboard/library', label:'Library', glyph:'▣' },
   { href:'/dashboard/agent?section=goals', label:'Goals', glyph:'○', match:(p,s)=>p==='/dashboard/agent'&&s==='goals' },
   { href:'/dashboard/brain', label:'Brain', glyph:'◈' },
-  { href:'/dashboard/you/vault', label:'Vault', glyph:'▰' },
+  { href:'/dashboard/you/vault', label:'Vault', glyph:'▰', match:(p)=>p==='/dashboard/you/vault'||(p.startsWith('/dashboard/you/vault/')&&!p.startsWith('/dashboard/you/vault/payments')) },
   { href:'/dashboard/usage', label:'Usage', glyph:'◔' },
   { href:'/dashboard/alerts', label:'What you hear about', glyph:'◎' },
   // SecondBrain for Business (23 Oct pilot): shared team workspaces, read-only.
@@ -86,7 +86,7 @@ export const YOU_V2: NavItem[] = [
   { href:'/dashboard/connections', label:'Connections', glyph:'⇄', match:(p)=>p==='/dashboard/connections' },
   { href:'/dashboard/alerts', label:'Alerts · what you hear about', glyph:'◎' },
   { href:'/dashboard/brain', label:'Autonomy · what Gogo may do alone', glyph:'◈' },
-  { href:'/dashboard/you/vault', label:'Saved logins', glyph:'▰' },
+  { href:'/dashboard/you/vault', label:'Saved logins', glyph:'▰', match:(p)=>p==='/dashboard/you/vault'||(p.startsWith('/dashboard/you/vault/')&&!p.startsWith('/dashboard/you/vault/payments')) },
   { href:'/dashboard/usage', label:'Plan and usage', glyph:'◔' },
   // Review (PR #1528): the mock moves these to My Day blocks and Tasks, but My Day (Spaces) is not on for everyone
   // yet, so they keep a menu entry. Otherwise four pages people already use would have no way in.

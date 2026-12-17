@@ -2,11 +2,11 @@ import { tryRunGmailContextCommand, tryRunGmailSendCommand } from './gmail-send'
 import { tryStopWatcherFromCommand } from './watch-command'
 import { randomUUID } from 'node:crypto'
 import { supabaseAdmin } from '@/lib/supabase-admin'
-import { fetchPrimaryCalendarEvents } from '@/lib/google-calendar'
+import { fetchPrimaryCalendarEvents, fetchPrimaryCalendarEventsPage } from '@/lib/google-calendar'
 import { normalizeTimezone, parseLocalDateTime } from '@/lib/timezone'
 import { capabilityPermissionLevel } from './adaptive-autonomy'
 import { latestTypedContext, rememberTypedObjects, normalizedObjectTitle, selectedTypedObject, typedOrdinal, typedMutationOwner } from './typed-object-context'
-import { calendarAccessForUpdate, readExactCalendarEvent, stageCalendarUpdate, executeApprovedCalendarUpdate } from './calendar-update'
+import { calendarAccessForUpdate, governedCalendarSelected, readExactCalendarEvent, stageCalendarUpdate, executeApprovedCalendarUpdate } from './calendar-update'
 import { recordDecisionLearning } from './decision-learning'
 import { captureExplicitRoutingCorrection } from './decision-feedback'
 import { evaluateAgentSentinel } from './sentinel'
@@ -75,16 +75,81 @@ async function approvalTurn(actor:AgentActor,text:string){
   return planType==='calendar_update'?executeApprovedCalendarUpdate({actor,runId:pending.run_id}):executeApprovedReminderUpdate({actor,runId:pending.run_id})
 }
 
+async function stageSecondaryCalendarChange(p:{actor:AgentActor;text:string;surface:string},text:string){
+  const [command,rawAccount,...extra]=text.split('|').map(part=>part.trim())
+  const account=rawAccount.toLowerCase()
+  const {exactCalendarAccount}=await import('./governed-calendar-create')
+  const move=/^(?:move|reschedule)\s+(.{1,200}?)\s+to\s+(\d{1,2}(?::\d{2})?\s*(?:am|pm)?)(?:\s+(today|tomorrow))?$/i.exec(command)
+  const deletion=/^delete calendar event (.{1,200})$/i.exec(command)
+  const calendarReply=(message:string)=>response(message,'paused','calendar')
+  if(extra.length||account.length>254||!exactCalendarAccount.test(account)||(!move&&!deletion)){
+    return calendarReply('Use “move TITLE to 4 pm tomorrow | ACCOUNT_EMAIL” or “delete calendar event TITLE | ACCOUNT_EMAIL”. Use the exact event title.')
+  }
+  if(!governedCalendarSelected(p.actor))return calendarReply('This account cannot stage changes on a secondary Calendar.')
+  const sentinel=evaluateAgentSentinel({capability:'calendar',mode:'read',risk:'low',irreversible:false,approved:false,instruction:p.text,actionCount:1})
+  if(!sentinel.allowed)return calendarReply('This Calendar request was blocked by the execution policy.')
+  try{
+    const {readCalendarIdentity}=await import('./calendar-update')
+    const {fetchPrimaryCalendarEventsPage}=await import('@/lib/google-calendar')
+    const access=await calendarAccessForUpdate(p.actor,true,account)
+    if(!access.credentialKey||await readCalendarIdentity(access.token,String(p.actor.legacyTelegramId))!==account){
+      return calendarReply('I could not verify the connected Calendar account.')
+    }
+    const now=Date.now()
+    const page=await fetchPrimaryCalendarEventsPage(access.token,new Date(now-86400000).toISOString(),new Date(now+31*86400000).toISOString(),'TYPED_CALENDAR_READ_FAILED',100)
+    if(page.hasMore)return calendarReply('The Calendar returned more than 100 events in the search window. I cannot confirm a unique match.')
+    const title=(value:string)=>value.normalize('NFKC').trim().toLowerCase()
+    const target=title((deletion||move)![1])
+    const matches=page.events.filter(event=>typeof event.summary==='string'&&title(event.summary)===target)
+    if(matches.length!==1)return calendarReply('I need one exact title match on that Calendar between yesterday and 31 days from now.')
+    const event=matches[0]
+    if(!event.id||!event.etag||!event.start?.dateTime||!event.end?.dateTime){
+      return calendarReply('I need a timed Calendar event with a current Google event version.')
+    }
+    const timezone=normalizeTimezone(page.timezone||access.timezone)
+    const times=move?movedTime(move[2].trim(),event.start.dateTime,event.end.dateTime,timezone,move[3]?.toLowerCase()||null):{startIso:event.start.dateTime,endIso:event.end.dateTime}
+    if(!times)return calendarReply('Please give a valid new time for that Calendar event.')
+    return await stageCalendarUpdate(p.actor,{
+      ...(deletion?{operation:'delete' as const}:{}),eventId:event.id,title:event.summary,etag:event.etag,
+      oldStart:event.start.dateTime,oldEnd:event.end.dateTime,timezone,secondaryCalendar:account,...times,
+    },p.text,p.surface,access.credentialKey)
+  }catch{
+    return calendarReply('I could not stage an approval. Check that the Calendar is connected and writable, and that the event is owned by that account, has no guests and does not repeat.')
+  }
+}
+
 export async function tryTypedTimeRouting(p:{actor:AgentActor;text:string;surface:string;messageId?:string|null}){
   const original=p.text
   // A real explicit correction is bound to the previous identified production decision.
   const text=original.replace(/^no[,!]\s*(?:i meant\s+)?/i,'').trim().replace(/^please\s+/i,'')
+  if(/^create calendar event\b/i.test(text)&&(/\|/.test(text)||governedCalendarSelected(p.actor))){
+    const {parseCalendarCreation}=await import('./governed-calendar-create')
+    const request=parseCalendarCreation(text)
+    if(!request)return response('Use create calendar event TITLE | YYYY-MM-DDTHH:MMZ | YYYY-MM-DDTHH:MMZ. Provide both UTC times. To use a connected secondary account, append | ACCOUNT_EMAIL.','paused','calendar')
+    try{
+      const {stageCalendarCreation}=await import('./calendar-update')
+      return await stageCalendarCreation(p.actor,request,original,p.surface)
+    }catch(error){
+      const reason = error instanceof Error ? error.message : ''
+      if (reason === 'permission_insufficient') return response('Set Google Calendar to Ask me in Settings → Permissions to prepare this approval.','paused','calendar')
+      if (reason === 'calendar_not_connected' || reason === 'calendar_token_unavailable') return response('Reconnect the requested Google Calendar in Settings → Connections, then ask again.','paused','calendar')
+      if (reason === 'calendar_approval_source_unverified') return response('I could not verify which Google Calendar would receive the event. In WhatsApp, ask “connect my calendar” and reconnect the intended account before retrying.','paused','calendar')
+      const internalReason = ['calendar_owner_unverified','calendar_account_read_failed','calendar_create_payload_invalid','calendar_update_history_unavailable','calendar_update_stage_failed','calendar_update_approval_stage_failed'].includes(reason) ? reason : 'unknown'
+      console.warn('CALENDAR_CREATE_APPROVAL_UNAVAILABLE', internalReason)
+      return response('I could not stage the Calendar approval. No event was created. Try again shortly.','paused','calendar')
+    }
+  }
+  if(text.includes('|')&&/^(?:move|reschedule|delete calendar event)\b/i.test(text)){
+    return stageSecondaryCalendarChange(p,text)
+  }
   const request=parseTypedTimeRequest(text)
+  const deletion=/^delete calendar event (.{1,200})$/i.exec(text)?.[1]?.trim()
+  const deleteTarget=deletion&&governedCalendarSelected(p.actor)?deletion:null
   const read=text.match(/^(?:what time is|when is|when does)\s+(.+?)(?:\s+(?:today|tomorrow))?[?.!]*$/i)
   const selection=/^(?:select|open|show)\s+(?:the\s+)?(?:first|second|third|fourth|fifth|\d+(?:st|nd|rd|th)?)\s+(?:one|event|meeting|reminder)[?.!]*$/i.test(text)
   const approval=/^(?:approve|reject)$/i.test(text)
   const reference=text.match(/^(open|show(?: me)?|read|summari[sz]e|select|move|reschedule|resched|shift|postpone|continue|resume|stop|cancel|restart|send|book|check|do)\s+((?:(?:the|that|this)\s+)?(?:first|second|third|fourth|fifth|\d+(?:st|nd|rd|th)?)\s+one|(?:it|that|this)(?:\s+one)?)[.!?]*$/i)
-  if(!request&&!read&&!selection&&!approval&&!reference)return null
+  if(!request&&!deleteTarget&&!read&&!selection&&!approval&&!reference)return null
   const clarify=async(message:string)=>{
     await recordDecisionLearning({actor:p.actor,text:original,domain:'other',handler:'typed-object-routing',decisionId:p.messageId||randomUUID(),outcome:'clarified',verified:false}).catch(()=>{})
     return response(message)
@@ -95,7 +160,7 @@ export async function tryTypedTimeRouting(p:{actor:AgentActor;text:string;surfac
     if(!sentinel.allowed)return response(`Gogo Sentinel blocked this request: ${sentinel.reason}`)
     const correction=await captureExplicitRoutingCorrection(p.actor,original)
     const context=await latestTypedContext(p.actor.legacyTelegramId)
-    if(reference&&!request&&!read){
+    if(reference&&!request&&!deleteTarget&&!read){
       const action=reference[1].toLowerCase(),selected=selectedTypedObject(context,text)
       // The email specialist binds its own durable search/draft; no null result
       // may escape this boundary into a generic executor or semantic guess.
@@ -133,9 +198,9 @@ export async function tryTypedTimeRouting(p:{actor:AgentActor;text:string;surfac
       await rememberTypedObjects(p.actor.legacyTelegramId,context.domain,context.items,selected.id)
       return response(`Selected ${context.domain==='calendar'?'Calendar event':'reminder'}: ${selected.title}.`,'completed',context.domain)
     }
-    const target=request?.target||read![1],explicitCalendar=/\b(?:calendar|meeting|event|appointment)\b/i.test(target),explicitReminder=/\breminder\b/i.test(target)
-    const referential=/^(?:(?:the|my)\s+)?(?:it|that|this|selected)(?:\s+(?:one|meeting|event|appointment|reminder))?$/i.test(target)||typedOrdinal(target)!==null
-    const owner=referential?typedMutationOwner(context,target):null
+    const target=deleteTarget||request?.target||read![1],explicitCalendar=!!deleteTarget||/\b(?:calendar|meeting|event|appointment)\b/i.test(target),explicitReminder=!deleteTarget&&/\breminder\b/i.test(target)
+    const referential=!deleteTarget&&(/^(?:(?:the|my)\s+)?(?:it|that|this|selected)(?:\s+(?:one|meeting|event|appointment|reminder))?$/i.test(target)||typedOrdinal(target)!==null)
+    const owner=deleteTarget?'calendar':referential?typedMutationOwner(context,target):null
     if(owner&&!['calendar','reminders'].includes(owner))return response(`The selected object belongs to ${owner}. I won't reinterpret it as a Calendar event or reminder. Please name the intended object or use its ${owner} action.`)
     if(owner&&((explicitCalendar&&owner!=='calendar')||(explicitReminder&&owner!=='reminders')))return response('The requested object type conflicts with the active selection. Please select or name the intended object.')
     const selected=referential?selectedTypedObject(context,target):null
@@ -153,12 +218,16 @@ export async function tryTypedTimeRouting(p:{actor:AgentActor;text:string;surfac
       // checked again before staging and immediately before provider execution.
       try{access=await calendarAccessForUpdate(p.actor,true)}catch(e:any){if(explicitCalendar||owner==='calendar'||e?.message!=='calendar_not_connected')throw e}
       if(access){
-        const events=selected?[await readExactCalendarEvent(access.token,selected.id)]:await fetchPrimaryCalendarEvents(access.token,new Date(Date.now()-86400000).toISOString(),new Date(Date.now()+31*86400000).toISOString(),'TYPED_CALENDAR_READ_FAILED')
-        let matches=selected?events:namedMatches(events,e=>e.summary)
+        const timeMin=new Date(Date.now()-86400000).toISOString()
+        const timeMax=new Date(Date.now()+31*86400000).toISOString()
+        const deletionPage=deleteTarget?await fetchPrimaryCalendarEventsPage(access.token,timeMin,timeMax,'TYPED_CALENDAR_READ_FAILED',100):null
+        if(deletionPage?.hasMore)return clarify('I could not check every Calendar result for that title. Nothing has changed. Open Calendar to identify the exact event.')
+        const events=selected?[await readExactCalendarEvent(access.token,selected.id)]:deletionPage?.events??await fetchPrimaryCalendarEvents(access.token,timeMin,timeMax,'TYPED_CALENDAR_READ_FAILED')
+        let matches=selected?events:deleteTarget?events.filter(e=>literalTitle(e.summary)===literalTitle(target)):namedMatches(events,e=>e.summary)
         // Preserve deterministic current-time selectors without reviving fuzzy
         // mutation routing. More than one matching event still requires a choice.
         const currentClock=target.match(/^(?:my\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s+(?:meeting|event|appointment)$/i)
-        if(!matches.length&&currentClock&&Number(currentClock[1])>=1&&Number(currentClock[1])<=12&&Number(currentClock[2]||0)<60){
+        if(!deleteTarget&&!matches.length&&currentClock&&Number(currentClock[1])>=1&&Number(currentClock[1])<=12&&Number(currentClock[2]||0)<60){
           const hour=Number(currentClock[1])%12+(currentClock[3].toLowerCase()==='pm'?12:0),minute=Number(currentClock[2]||0)
           matches=events.filter((event:any)=>{
             if(!event.start?.dateTime)return false
@@ -166,7 +235,7 @@ export async function tryTypedTimeRouting(p:{actor:AgentActor;text:string;surfac
             return Number(parts.find(p=>p.type==='hour')?.value)===hour&&Number(parts.find(p=>p.type==='minute')?.value)===minute
           })
         }
-        if(matches.length>1&&context?.domain==='calendar'&&matches.some(e=>String(e.id)===context.selectedId))matches=matches.filter(e=>String(e.id)===context.selectedId)
+        if(!deleteTarget&&matches.length>1&&context?.domain==='calendar'&&matches.some(e=>String(e.id)===context.selectedId))matches=matches.filter(e=>String(e.id)===context.selectedId)
         if(matches.length>1)return clarify('Multiple Calendar events have that exact title. Show your calendar and select the intended event.')
         calendar=matches[0]||null
       }
@@ -189,7 +258,7 @@ export async function tryTypedTimeRouting(p:{actor:AgentActor;text:string;surfac
         else return clarify('Both a Calendar event and a reminder match that title. Do you mean the Calendar event or the reminder? Name it with the object type; nothing has changed.')
       }
     }
-    if(!calendar&&!reminder)return request?clarify('I could not resolve an exact Calendar event or reminder. Please name or select the intended object; nothing has changed.'):null
+    if(!calendar&&!reminder)return request||deleteTarget?clarify('I could not resolve an exact Calendar event or reminder. Please name or select the intended object; nothing has changed.'):null
     const domain=calendar?'calendar':'reminders',object=calendar?{id:String(calendar.id),title:String(calendar.summary)}:{id:String(reminder.id),title:String(reminder.message)}
     await rememberTypedObjects(p.actor.legacyTelegramId,domain,[object])
     if(read){
@@ -199,6 +268,11 @@ export async function tryTypedTimeRouting(p:{actor:AgentActor;text:string;surfac
     }
     const timezone=normalizeTimezone(calendar?access!.timezone:reminder.timezone)
     if(calendar&&(!calendar.start?.dateTime||!calendar.end?.dateTime))return clarify('All-day events need an explicit date and duration before they can become timed events. Nothing has changed.')
+    if(deleteTarget){
+      if(!calendar.etag)return response('Google did not return the event version. I cannot stage this deletion.')
+      return await stageCalendarUpdate(p.actor,{operation:'delete',eventId:object.id,title:object.title,oldStart:calendar.start.dateTime,oldEnd:calendar.end.dateTime,
+        startIso:calendar.start.dateTime,endIso:calendar.end.dateTime,etag:calendar.etag,timezone},original,p.surface)
+    }
     const times=movedTime(request!.clock,calendar?.start?.dateTime||reminder?.remind_at,calendar?.end?.dateTime,timezone,request!.day)
     if(!times)return response('Please give a valid time for the selected object. All-day events need an explicit date and duration.')
     let result:any

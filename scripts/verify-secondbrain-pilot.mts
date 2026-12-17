@@ -45,8 +45,9 @@ assert.equal(p('viewer', 'viewer', { kind: 'remove' }, { self: true }), null, 'a
 assert.equal(p('member', 'member', { kind: 'role', to: 'admin' }, { self: true }), 'workspace_forbidden', 'no self-promotion')
 
 // Small pure helpers.
-assert.deepEqual(whatsappIdCandidates('+91 98765 43210'), ['919876543210', '+919876543210'])
-assert.deepEqual(whatsappIdCandidates('9876543210'), ['919876543210', '+919876543210'])
+assert.deepEqual(whatsappIdCandidates('+91 98765 43210'), ['919876543210', '+919876543210', 'whatsapp:+919876543210'])
+assert.deepEqual(whatsappIdCandidates('9876543210'), ['919876543210', '+919876543210', 'whatsapp:+919876543210'])
+assert.ok(whatsappIdCandidates('+12025550162').includes('whatsapp:+12025550162'))
 assert.deepEqual(whatsappIdCandidates('123'), [])
 assert.equal(cleanWorkspaceName('  Tipplr   ops '), 'Tipplr ops'); assert.equal(cleanWorkspaceName(''), null); assert.equal(cleanWorkspaceName('x'.repeat(81)), null)
 assert.equal(isMissingTableError({ code: '42P01', message: 'relation "workspaces" does not exist' }), true)

@@ -270,6 +270,16 @@ export function isTitleOnlyObjective(objective:string):boolean {
   return words.includes('title')&&words.every(word=>allowed.has(word))
 }
 
+export function isHeadingOnlyObjective(objective:string):boolean {
+  const text=objective.toLowerCase()
+    .replace(/https?:\/\/[^\s]+/g,' ')
+    .replace(/do not click, fill, submit, log in, or navigate away[.!]?/g,' ')
+    .replace(/['’]s\b/g,'')
+  const words=text.match(/[a-z0-9]+/g)||[]
+  const allowed=new Set('open visit navigate to read inspect report show tell me give get what is whats the heading h1 main primary visible of this that its a an website webpage page site document tab managed browser in current exact only and then please'.split(' '))
+  return words.filter(word=>word==='heading'||word==='h1').length===1&&words.every(word=>allowed.has(word))
+}
+
 export function verifiedBrowserAnswer(value:unknown,pageText:string,title='',allowTitleOnly=false):string|null {
   if(!value||typeof value!=='object')return null
   const result=value as {complete?:unknown;answer?:unknown;evidence?:unknown}

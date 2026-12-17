@@ -1,0 +1,1 @@
+npx tsx scripts/verify-payment-limits-dec08.mts

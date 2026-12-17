@@ -26,9 +26,14 @@ const js = ts.transpileModule(original, {
 const moduleStub = { exports: {} }
 new Function('require', 'module', 'exports', js)(
   name => {
+    if (name === '@/lib/services/google-oauth-origin') return {googleOAuthOrigin:()=> 'https://app.askgogo.in',googleOAuthStateKey:secret=>secret}
     if (name === 'crypto' || name === 'node:crypto') return require('node:crypto')
     if (name === '@/lib/security/google-token-crypto') return {
       decryptGoogleToken() { throw new Error('NO_REAL_TOKEN_ACCESS') },
+    }
+    if (name === '@/lib/agent/governed-run-context') return {
+      currentGovernedRun: () => null,
+      currentGovernedForeground: () => null,
     }
     throw new Error('Unexpected original module import: ' + name)
   },
@@ -46,6 +51,9 @@ function connect(id) {
 }
 function oauth(id) {
   const link = calendar.getAuthUrl(id)
+  const scopes = new URL(link).searchParams.get('scope').split(' ')
+  assert.ok(scopes.includes('https://www.googleapis.com/auth/calendar.events'))
+  assert.ok(scopes.includes('https://www.googleapis.com/auth/calendar.calendars.readonly'))
   const url = new URL(link)
   assert.equal(url.host, 'accounts.google.com')
   return url.searchParams.get('state') || ''

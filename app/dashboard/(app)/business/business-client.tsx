@@ -97,7 +97,7 @@ const TABS: { key: Tab; label: string }[] = [
   { key: 'brief', label: 'Brief' }, { key: 'approvals', label: 'Approvals' }, { key: 'channels', label: 'Channels' }, { key: 'people', label: 'People' },
 ]
 
-export function BusinessWorkspace({ workspaces, detail }: { workspaces: MyWorkspace[]; detail: WorkspaceDetail }) {
+export function BusinessWorkspace({ workspaces, detail, hachi = false }: { workspaces: MyWorkspace[]; detail: WorkspaceDetail; hachi?: boolean }) {
   const [tab, setTab] = useState<Tab>('brief')
   const [creating, setCreating] = useState(false)
   return <>
@@ -132,35 +132,76 @@ export function BusinessWorkspace({ workspaces, detail }: { workspaces: MyWorksp
       {tab === 'people' && <People detail={detail} />}
     </section>
 
-    <WorkspaceAsk key={detail.id} workspaceId={detail.id} detail={detail} />
+    <WorkspaceAsk key={detail.id} workspaceId={detail.id} detail={detail} canProposeSop={hachi && detail.pilotReadOnly && detail.myRole !== 'viewer'} />
   </>
 }
 
-function WorkspaceAsk({ workspaceId, detail }: { workspaceId: string; detail: Pick<WorkspaceDetail, 'name'> }) {
+function WorkspaceAsk({ workspaceId, detail, canProposeSop }: { workspaceId: string; detail: Pick<WorkspaceDetail, 'name'>; canProposeSop: boolean }) {
   const [question, setQuestion] = useState('')
   const [answer, setAnswer] = useState<WorkspaceAnswer | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  async function submit(getQuestion: () => string | FormData | Promise<string | FormData>) {
+    if (busy) return
+    setBusy(true); setError(null); setAnswer(null)
+    try {
+      const requested = await getQuestion()
+      if (!requested) {
+        setError('Choose a valid UTF-8 .txt file with 1–2,000 characters.')
+        return
+      }
+      const payload = typeof requested === 'string'
+        ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question: requested }) }
+        : { body: requested }
+      const res = await fetch(`/api/workspaces/${workspaceId}/ask`, { method: 'POST', credentials: 'same-origin', ...payload })
+      const data = await res.json().catch(() => null)
+      if (!res.ok) { setError((data?.error === 'invalid_sop_upload' ? 'Choose a Word document, text PDF, or exported email with a plain-text body. Files can be up to 256 KB and contain up to 2,000 characters. PDFs can have up to 3 pages.' : ERRORS[data?.error]) || 'Couldn’t verify the workspace request. Try again shortly.'); return }
+      if (typeof data?.answer !== 'string' || typeof data?.source?.label !== 'string') { setError('Couldn’t verify the workspace answer.'); return }
+      setAnswer(data)
+    } catch { setError('Couldn’t reach AskGogo. Check your connection.') } finally { setBusy(false) }
+  }
   return <section className="mt-6">
     <p className="mb-2 text-[13px] text-[#9a9a96]">Read-only hospitality pilot. Answers use recorded workspace data, not a verified live POS or banking connection.</p>
     <div className="mb-3 flex flex-wrap gap-2">
       {['Summarise recorded orders', 'Count recorded cancellations', 'Show recorded stock availability'].map(q => <button key={q} type="button" disabled={busy} onClick={() => setQuestion(q)} className="min-h-11 rounded-full border border-[#262626] px-3 text-[13px] text-[#a8a8a4] disabled:opacity-50">{q}</button>)}
     </div>
-    <form className="flex flex-col gap-2 sm:flex-row" onSubmit={async e => {
-      e.preventDefault(); if (busy || !question.trim()) return
-      setBusy(true); setError(null); setAnswer(null)
-      try {
-        const res = await fetch(`/api/workspaces/${workspaceId}/ask`, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ question }) })
-        const data = await res.json().catch(() => null)
-        if (!res.ok) { setError(ERRORS[data?.error] || 'Couldn’t verify the workspace data. Try again shortly.'); return }
-        if (typeof data?.answer !== 'string' || typeof data?.source?.label !== 'string') { setError('Couldn’t verify the workspace answer.'); return }
-        setAnswer(data)
-      } catch { setError('Couldn’t reach AskGogo. Check your connection.') } finally { setBusy(false) }
+    <form className="flex flex-col gap-2 sm:flex-row" onSubmit={e => {
+      e.preventDefault()
+      if (question.trim()) void submit(() => question)
     }}>
       <label className="sr-only" htmlFor="ws-ask">Ask about {detail.name}</label>
-      <input id="ws-ask" className={field} maxLength={300} required disabled={busy} value={question} onChange={e => setQuestion(e.target.value)} placeholder={`Ask about ${detail.name}…`} />
+      <input id="ws-ask" className={field} maxLength={2400} required disabled={busy} value={question} onChange={e => setQuestion(e.target.value)} placeholder={`Ask about ${detail.name}…`} />
       <button type="submit" disabled={busy || !question.trim()} className={`${btn} shrink-0 bg-[#2fb8a6] text-[#04201c] disabled:opacity-50`}>{busy ? 'Checking…' : 'Ask'}</button>
     </form>
+    {canProposeSop && <details className="mt-4 rounded-[12px] border border-[#262626] p-3">
+      <summary className="cursor-pointer text-[14px] font-medium text-[#77d2c4]">Propose an SOP from a file</summary>
+      <form className="mt-3 grid gap-3" onSubmit={e => {
+        e.preventDefault()
+        const data = new FormData(e.currentTarget)
+        void submit(async () => {
+          const file = data.get('source')
+          if (file instanceof File && /\.(?:pdf|docx|eml)$/i.test(file.name)) return data
+          if (!(file instanceof File) || !/\.txt$/i.test(file.name) || file.size === 0 || file.size > 8_000) return ''
+          let content: string
+          try { content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()).trim() } catch { return '' }
+          if (!content || content.length > 2_000 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(content)) return ''
+          const filename = file.name.replace(/[^\p{L}\p{N}_. -]/gu, '_').slice(0, 120)
+          const request = `propose sop ${data.get('slug')} effective ${data.get('effective')} source File ${filename} | ${content}`
+          return JSON.stringify({ question: request }).length <= 4_096 ? request : ''
+        })
+      }}>
+        <label className="grid gap-1 text-[14px]">SOP name
+          <input className={field} name="slug" required maxLength={64} pattern="[a-z0-9](?:[a-z0-9\-]{0,62}[a-z0-9])?" placeholder="closing-checklist" disabled={busy} />
+        </label>
+        <label className="grid gap-1 text-[14px]">Effective date
+          <input className={field} name="effective" type="date" min="2000-01-01" max="9999-12-31" required disabled={busy} />
+        </label>
+        <label className="grid gap-1 text-[14px]">SOP file (.txt, .docx, text PDF, or .eml with a plain-text body)
+          <input className={field + ' py-2'} name="source" type="file" accept=".txt,text/plain,.pdf,application/pdf,.docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document,.eml,message/rfc822" required disabled={busy} />
+        </label>
+        <button type="submit" className={`${btn} justify-self-start bg-[#2fb8a6] text-[#04201c] disabled:opacity-50`} disabled={busy}>Submit proposal</button>
+      </form>
+    </details>}
     {error && <p role="alert" className="mt-3 text-[14px] text-[#d9a441]">{error}</p>}
     {answer && <div role="status" className="mt-4 rounded-[16px] border border-[#262626] bg-[#121212] p-5">
       <p className="whitespace-pre-line text-[15px] leading-relaxed text-[#f2efea]">{answer.answer}</p>

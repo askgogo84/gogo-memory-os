@@ -129,6 +129,8 @@ const FLIPKART_PAGE_DEPENDENCIES = ['static-assets-web.flixcart.com','rukminim2.
 // scripts and styles come from cdn.jiostore.online and its catalogue from its own /ext/raven-api; only that CDN was missing.
 const RELIANCE_PAGE_DEPENDENCIES = ['cdn.jiostore.online']
 const CROMA_PAGE_DEPENDENCIES = ['assets.croma.com','media-ik.croma.com','api.croma.com']
+// 7-8 Dec live comparisons: allowing www.zomato.com on Blinkit pages was tried to close the stuck delivery-location
+// box. Two live runs showed no change, so the host was removed again (9 Dec). Blinkit has no extra hosts.
 // 7 Oct live flight read: the broker aborted these script/font hosts 12 times.
 // Grant only the observed hosts for Google Flights, never wildcard Google egress.
 const GOOGLE_FLIGHTS_PAGE_DEPENDENCIES = ['www.gstatic.com','fonts.googleapis.com','fonts.gstatic.com']

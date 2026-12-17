@@ -1,8 +1,13 @@
 import { createHash, randomBytes } from 'crypto'
 import { supabaseAdmin } from '@/lib/supabase-admin'
+import { googleOAuthOrigin } from '@/lib/services/google-oauth-origin'
 
 const STATE_TTL_MS = 10 * 60 * 1000
-const CALLBACK_URL = 'https://app.askgogo.in/api/dashboard/google/callback'
+function dashboardGoogleCallback() {
+  const origin = googleOAuthOrigin()
+  if (!origin) throw new Error('dashboard_google_oauth_origin_invalid')
+  return origin + '/api/dashboard/google/callback'
+}
 
 function sha256(input: string): string {
   return createHash('sha256').update(input).digest('hex')
@@ -42,7 +47,7 @@ export async function consumeGoogleState(state: string): Promise<{ mode: GoogleM
 export function buildGoogleDashboardAuthUrl(state: string): string {
   const params = new URLSearchParams({
     client_id: process.env.GOOGLE_CLIENT_ID || '',
-    redirect_uri: CALLBACK_URL,
+    redirect_uri: dashboardGoogleCallback(),
     response_type: 'code',
     scope: 'openid email profile',
     access_type: 'online',
@@ -61,7 +66,7 @@ export async function exchangeGoogleDashboardCode(code: string): Promise<string 
         code,
         client_id: process.env.GOOGLE_CLIENT_ID || '',
         client_secret: process.env.GOOGLE_CLIENT_SECRET || '',
-        redirect_uri: CALLBACK_URL,
+        redirect_uri: dashboardGoogleCallback(),
         grant_type: 'authorization_code',
       }),
       cache: 'no-store',

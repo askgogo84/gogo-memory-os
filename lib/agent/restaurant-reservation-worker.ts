@@ -5,13 +5,13 @@ import { attachSecondaryAuthHandoff, releaseRunAuthHandoff } from './secondary-a
 import { evaluateAgentExecutionPolicy, type AgentPermissionLevel } from './policy'
 import { evaluateAgentSentinel } from './sentinel'
 import { assertApprovalBinding } from './approval-binding'
-import { restaurantReservationApprovalInput, validRestaurantTimeConstraint, reservationChallengeReply, reservationUnfinishedReply, disclosedLiveSlotContext, observedReserveXVenue, reserveXDirectReply } from './restaurant-reservation'
+import { restaurantReservationApprovalInput, validRestaurantTimeConstraint, reservationChallengeReply, reservationUnfinishedReply, disclosedLiveSlotContext, liveSlotStillClear, observedReserveXVenue, reserveXDirectReply } from './restaurant-reservation'
 import { cancelBrowserHandoffReservation } from './provider-browser-handoff'
 import { bookingRobotCheck } from './provider-booking'
 import { prepareBookingCalendarApproval } from './booking-calendar-execution'
 import type { AgentActor } from './actor'
 import {buildContextPack} from './context-brain'
-import {buildReservationDiningContext,sameDisclosedGapRestrictions,sameReservationRestrictions,usableReservationDiningContext} from './reservation-dining-context'
+import {buildReservationDiningContext,sameReservationRestrictions,usableReservationDiningContext} from './reservation-dining-context'
 
 const LEASE_MINUTES=8
 
@@ -209,7 +209,8 @@ export async function processOne(action:any,reconciledResult?:Awaited<ReturnType
     if(safeContext){
       const pack=await buildContextPack({actor,text:`Reservation dining context for ${String(payload.restaurant||'restaurant')}`,options:{includeSemantic:false,includeReservationTravel:true,includeReservationCalendar:true,reservationCalendarCoverage:{from:snapshot.from,until:snapshot.until},maxFacts:14,horizonDays:60}}).catch(()=>null)
       const fresh=buildReservationDiningContext({actor,timezone:snapshot.timezone,requestedDate:String(payload.requestedDate||''),releaseAt:String(payload.releaseAt||''),pack,coverage:{from:snapshot.from,until:snapshot.until},now:new Date()})
-      safeContext=disclosedGap?sameDisclosedGapRestrictions(snapshot,fresh,new Date()):sameReservationRestrictions(snapshot,fresh,new Date())
+      // 6 Dec live: an exact-equality check refused an approved Toit booking; a live slot is re-checked on the slot.
+      safeContext=disclosedGap?liveSlotStillClear(payload,snapshot,fresh):sameReservationRestrictions(snapshot,fresh,new Date())
     }
     if(!safeContext){
       const summary='Dining-date travel or Calendar context changed or could not be verified. No reservation was attempted; request a refreshed bounded approval before trying again.'

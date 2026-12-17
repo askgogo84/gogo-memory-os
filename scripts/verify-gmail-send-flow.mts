@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { isGmailReplyCommand, parseGmailReplyCommand } from '../lib/agent/gmail-send'
+import { isGmailReplyCommand, parseGmailReplyCommand, parseGmailComposeCommand } from '../lib/agent/gmail-send'
 
 assert.equal(isGmailReplyCommand('Draft a reply to the latest email from Ravi saying Thanks, I will review it.'),true)
 assert.equal(isGmailReplyCommand('Reply to email from ravi@example.com saying Looks good to me.'),true)
@@ -14,6 +14,15 @@ assert.deepEqual(
 assert.deepEqual(
   parseGmailReplyCommand('Reply to email from ravi@example.com saying Looks good to me.'),
   {target:'ravi@example.com',body:'Looks good to me.',draftOnly:false},
+)
+
+assert.deepEqual(
+  parseGmailComposeCommand('Draft a test email to owner@example.com saying QA fixture only. Do not send it.'),
+  {target:'owner@example.com',said:'QA fixture only.',draftOnly:true},
+)
+assert.equal(
+  parseGmailComposeCommand('Draft an email to owner@example.com saying "QA fixture. Do not send it."')?.said,
+  'QA fixture. Do not send it.',
 )
 
 const gmail=readFileSync(new URL('../lib/agent/gmail-send.ts',import.meta.url),'utf8')

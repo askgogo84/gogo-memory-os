@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs'
-import { buildTravelResearchContext, curateTravelResults, isPublicTravelResearchRequest } from '../lib/agent/travel-research'
+import assert from 'node:assert/strict'
+import { buildTravelResearchContext, creditIQHotelQuery, curateTravelResults, isPublicTravelResearchRequest } from '../lib/agent/travel-research'
 import { sanitizeTravelResearchText } from '../lib/agent/travel-research-sanitize'
 
 const cases: Array<[string, boolean]> = [
@@ -25,6 +26,21 @@ for (const [text, expected] of cases) {
 }
 
 const fixedNow = new Date('2026-09-10T04:00:00Z')
+const hotelRequest = 'Find two hotel options in Indiranagar, Bengaluru, for 18 to 20 December 2026 for 2 adults, up to ₹6000 per night. Report only verified rates. Do not book.'
+assert.equal(isPublicTravelResearchRequest(hotelRequest), true)
+{ const fallback = buildTravelResearchContext(hotelRequest, fixedNow)
+  assert.equal(fallback.kind, 'hotel')
+  assert.equal(fallback.routeLabel, 'Indiranagar, Bengaluru')
+  assert.equal(fallback.origin, undefined) }
+{ const t = await import('../lib/agent/dated-stay')
+  assert.equal(t.isDatedStayResearch(hotelRequest), true)
+  assert.equal(t.isDatedStayResearch('hotels in Indiranagar'), false)
+  assert.equal(t.isDatedStayResearch('Suggest 3 South Indian restaurants in Rajajinagar'), false) }
+assert.deepEqual(creditIQHotelQuery(hotelRequest, fixedNow),
+  { destination: 'Indiranagar, Bengaluru', checkin: '2026-12-18', checkout: '2026-12-20', adults: 2 })
+assert.deepEqual(creditIQHotelQuery('Find hotels near Mumbai Airport from 12 November to 16 November for two adults', fixedNow),
+  { destination: 'Mumbai Airport', checkin: '2026-11-12', checkout: '2026-11-16', adults: 2 })
+assert.equal(creditIQHotelQuery('Find hotels in Goa for 31 to 30 November for two adults', fixedNow), null)
 const request = 'find a cheap flight to mumbai next week from bangalore'
 const route = buildTravelResearchContext(request, fixedNow)
 if (route.origin?.code !== 'BLR' || route.destination?.code !== 'BOM' || route.routeLabel !== 'BLR → BOM' || route.startDate !== '2026-09-14' || route.endDate !== '2026-09-20') {

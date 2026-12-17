@@ -162,5 +162,6 @@ const pulse = readFileSync(new URL('../lib/agent/autonomy-pulse.ts', import.meta
 ok(/timed\('email_judge',async\(\)=>\(await import\('\.\/email-judge-shadow'\)\)\.runEmailJudgeShadow\(owner\),45_000\)/.test(pulse) && /shadowDeadline=60_000/.test(pulse) && /step:'timeout'/.test(pulse), 'hooked into the shadow loop under one 60s deadline; timeouts are logged')
 ok(/maxRetries: 0/.test(src) && /timeout: 20_000/.test(src), 'one model attempt, 20s at most')
 const ol = readFileSync(new URL('../lib/agent/open-loops.ts', import.meta.url), 'utf8')
-ok(/async function readGmailAttention\(telegramId:string\|number\)\{\n  const access=await gmailAccessForOwner\(telegramId\)/.test(ol), 'the existing Gmail read uses the same consented access helper')
+const readAttention = ol.slice(ol.indexOf('async function readGmailAttention('), ol.indexOf('export function isInboxReplyReadQuery('))
+ok(/const access=await gmailAccessForOwner\(telegramId\)/.test(readAttention), 'the existing Gmail read uses the same consented access helper')
 console.log(`EMAIL_JUDGE_OK ${checks} checks`)

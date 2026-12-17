@@ -41,19 +41,24 @@ export function wantsVoiceReply(text: string): boolean {
 export function podcastRequest(text: string): { topic: string; minutes: number } | null {
   const t = String(text || '').trim()
   if (!/\b(?:make|create|generate|record|produce)\b[^.?!]{0,40}\bpodcast\b/i.test(t)) return null
-  const topic = t.match(/\b(?:debating|about|on|discussing|covering)\s+(.+?)[.!?]*$/i)?.[1]?.trim() || ''
+  const topicMatch = /\b(?:debating|about|on|discussing|covering)\s+(.+?)[.!?]*$/i.exec(t)
+  const topic = topicMatch?.[1].trim() || ''
   if (topic.length < 3) return null
-  const minutes = Math.min(5, Math.max(1, Number(t.match(/\b(\d{1,2})\s*-?\s*min(?:ute)?s?\b/i)?.[1] || 3)))
+  const request = t.slice(0, topicMatch?.index)
+  const duration = /\b(\d{1,2}|one|two|three|four|five)\s*-?\s*min(?:ute)?s?\b/i.exec(request)?.[1]?.toLowerCase()
+  const words = ['one', 'two', 'three', 'four', 'five']
+  const requestedMinutes = duration ? (words.indexOf(duration) + 1 || Number(duration)) : 3
+  const minutes = Math.min(5, Math.max(1, requestedMinutes))
   return { topic: topic.slice(0, 200), minutes }
 }
 
 export { speechText }
 
-async function speak(openai: OpenAI | null, input: string, voice: string): Promise<Buffer> {
+async function speak(openai: OpenAI | null, input: string, voice: string, distinctVoices = false): Promise<Buffer> {
   if (sarvamEnabled('GOGO_SARVAM_TTS')) {
     try {
       // Bulbul v3 accepts simple short speaker names; v4 requires a different persona catalogue.
-      const isV4 = process.env.GOGO_SARVAM_TTS_MODEL === 'bulbul:v4-flash'
+      const isV4 = !distinctVoices && process.env.GOGO_SARVAM_TTS_MODEL === 'bulbul:v4-flash'
       const { sarvamTextToSpeech } = await import('./sarvam-voice')
       return await sarvamTextToSpeech(input, {
         model: isV4 ? 'bulbul:v4-flash' : 'bulbul:v3',
@@ -73,13 +78,20 @@ async function speak(openai: OpenAI | null, input: string, voice: string): Promi
   throw lastError instanceof Error ? lastError : new Error('tts_failed')
 }
 
-async function storeAudio(telegramId: string, audio: Buffer): Promise<string> {
-  const path = `${telegramId}/voice-replies/${randomUUID()}.mp3`
+async function storeAudio(telegramId: string, audio: Buffer, audioId = randomUUID()): Promise<string> {
+  const path = `${telegramId}/voice-replies/${audioId}.mp3`
   const { error } = await supabaseAdmin.storage.from(BUCKET).upload(path, audio, { contentType: 'audio/mpeg', upsert: false })
   if (error) throw new Error(`voice_upload_failed:${error.message}`)
   const { data, error: signError } = await supabaseAdmin.storage.from(BUCKET).createSignedUrl(path, 3600)
   if (signError || !data?.signedUrl) throw new Error(`voice_sign_failed:${signError?.message || 'unknown'}`)
   return data.signedUrl
+}
+
+export async function signSavedVoiceReply(ownerId: number | string, audioId: string): Promise<string | null> {
+  const owner = exactAudioOwner(ownerId)
+  if (!owner || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(audioId)) return null
+  const { data, error } = await supabaseAdmin.storage.from(BUCKET).createSignedUrl(`${owner}/voice-replies/${audioId.toLowerCase()}.mp3`, 3600)
+  return error ? null : data?.signedUrl || null
 }
 
 /** MP3 bytes for `text`, for the dashboard Listen button (nothing is stored). Null when TTS is off or fails. */
@@ -108,21 +120,22 @@ export async function createVoiceNote(telegramId: number | string, text: string)
 
 type PodcastLine = { speaker: 'A' | 'B'; text: string }
 
-/** Parse the script the model returns; keeps only well-formed alternating lines. */
+/** Parse the script the model returns, accepting only its two named hosts. */
 export function parsePodcastScript(raw: string): PodcastLine[] {
   const json = String(raw || '').match(/\[[\s\S]*\]/)?.[0]
   if (!json) return []
   try {
     const lines = JSON.parse(json)
     return (Array.isArray(lines) ? lines : [])
-      .map((l: any) => ({ speaker: l?.speaker === 'B' ? 'B' : 'A', text: speechText(String(l?.text || '')).slice(0, 900) } as PodcastLine))
+      .filter((l: any) => (l?.speaker === 'A' || l?.speaker === 'B') && typeof l.text === 'string')
+      .map((l: any) => ({ speaker: l.speaker, text: speechText(l.text).slice(0, 900) } as PodcastLine))
       .filter((l) => l.text.length > 0)
       .slice(0, 24)
   } catch { return [] }
 }
 
 /** Write a balanced two-host debate, voice each line, and return the script and a signed MP3 link. */
-export async function createPodcast(telegramId: number | string, topic: string, minutes: number): Promise<{ script: PodcastLine[]; url: string | null }> {
+export async function createPodcast(telegramId: number | string, topic: string, minutes: number): Promise<{ script: PodcastLine[]; url: string | null; audioId?: string }> {
   const owner = exactAudioOwner(telegramId)
   if (!owner) return { script: [], url: null }
   if (!process.env.ANTHROPIC_API_KEY || (!process.env.OPENAI_API_KEY && !sarvamEnabled('GOGO_SARVAM_TTS'))) return { script: [], url: null }
@@ -134,12 +147,13 @@ export async function createPodcast(telegramId: number | string, topic: string, 
   }))
   const raw = textOf(msg.content)
   const script = parsePodcastScript(raw)
-  if (!script.length) return { script, url: null }
+  if (!script.some(line => line.speaker === 'A') || !script.some(line => line.speaker === 'B')) return { script, url: null }
   try {
     const openai = process.env.OPENAI_API_KEY ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY }) : null
-    const parts = await Promise.all(script.map((l) => speak(openai, l.text, l.speaker === 'A' ? 'alloy' : 'onyx')))
+    const parts = await Promise.all(script.map((l) => speak(openai, l.text, l.speaker === 'A' ? 'alloy' : 'onyx', true)))
     // MP3 frames are self-contained, so joining whole files plays back as one episode.
-    return { script, url: await storeAudio(owner, Buffer.concat(parts)) }
+    const audioId = randomUUID()
+    return { script, url: await storeAudio(owner, Buffer.concat(parts), audioId), audioId }
   } catch (error: any) {
     console.error('PODCAST_AUDIO_FAILED:', String(error?.message || error).slice(0, 160))
     return { script, url: null }

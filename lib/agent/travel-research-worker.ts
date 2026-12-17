@@ -99,10 +99,53 @@ export async function processTravelResearchQueue(deadline: number) {
         if(data) published++
       } else if(run.source === 'whatsapp') {
         const actor = await resolveAgentActor({telegramId:String(run.telegram_id),surface:'web'})
+        const owner = String(run.telegram_id)
+        const purpose = 'background-outcome'
+        const pinned = run.metadata_json?.hachi_governance_required === true
+        const notice = 'Your flight research update is available in AskGogo.'
+        let governedRequest: ReturnType<typeof import('./governed-whatsapp-delivery').governedOutcomeMessage> = null
+        const usesGovernance = async () => {
+          if (!pinned && process.env.GOGO_HACHI_ENFORCEMENT !== '1') return false
+          const { selectedModelOwner } = await import('./governed-model-call')
+          const selected = selectedModelOwner(owner)
+          if (selected.kind === 'invalid' || (pinned && selected.kind !== 'governed')) throw new Error('travel_notice_governance_unavailable')
+          return selected.kind === 'governed'
+        }
+        const ready = async () => {
+          if (!actor.whatsappId || String(actor.legacyTelegramId) !== owner) return false
+          if (!governedRequest) return true
+          const [current, user] = await Promise.all([
+            supabaseAdmin.from('agent_runs').select('telegram_id,source,status,updated_at,metadata_json')
+              .eq('id',run.id).eq('telegram_id',owner).eq('type','travel_research').maybeSingle(),
+            supabaseAdmin.from('users').select('telegram_id,access_status,whatsapp_id').eq('telegram_id',owner).maybeSingle(),
+          ])
+          if (current.error || user.error) throw new Error('travel_notice_readback_failed')
+          const { isSuppressed } = await import('@/lib/bot/handlers/reminder-optout')
+          return Date.now() < deadline && String(current.data?.telegram_id) === owner && current.data?.source === 'whatsapp' &&
+            current.data.status === run.status && current.data.updated_at === run.updated_at &&
+            current.data.metadata_json?.background_travel === true && current.data.metadata_json?.notified == null &&
+            current.data.metadata_json?.result_text === run.metadata_json?.result_text &&
+            String(user.data?.telegram_id) === owner && user.data?.access_status === 'active' &&
+            user.data.whatsapp_id === actor.whatsappId && !await isSuppressed(owner,actor.whatsappId)
+        }
         const status = await deliverNotification({
           key:`travel_research/${run.id}`,source:'travel_research',owner:actor.legacyTelegramId,channel:'whatsapp',due:run.updated_at,deadline,
-          prepare:async()=>{},ready:async()=>Boolean(actor.whatsappId),
+          prepare:async token=>{
+            if (!await usesGovernance()) return
+            const { governedOutcomeMessage } = await import('./governed-whatsapp-delivery')
+            governedRequest = governedOutcomeMessage(actor.whatsappId,notice,token,undefined,purpose)
+            if (!governedRequest) throw new Error('travel_notice_template_unavailable')
+          },
+          ready,
           send:async token=>{
+            if (governedRequest) {
+              const { sendGovernedOutcomeMessage } = await import('./governed-whatsapp-delivery')
+              return sendGovernedOutcomeMessage({owner,to:actor.whatsappId,text:notice,token,request:governedRequest,purpose,authorize:ready})
+            }
+            if (await usesGovernance()) {
+              const { GovernedWhatsAppBlocked } = await import('@/lib/services/delivery-state')
+              throw new GovernedWhatsAppBlocked('travel_notice_governance_changed')
+            }
             // The card goes first and only once; a card failure never blocks or changes the text result.
             if(!run.metadata_json?.result_card_sent){
               try{
@@ -126,6 +169,7 @@ export async function processTravelResearchQueue(deadline: number) {
             if(markError) throw new Error('travel_delivery_marker_failed')
             const {error:historyError} = await supabaseAdmin.from('conversations').insert({telegram_id:actor.legacyTelegramId,role:'assistant',content:text})
             if(historyError) throw new Error('travel_delivery_history_failed')
+            if (governedRequest) return
             // Questions asked while this search ran (lib/agent/brain.ts) are answered now, from the fresh results.
             try{
               const brain:any=await import('./brain')

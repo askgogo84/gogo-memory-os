@@ -22,10 +22,12 @@ const COUNT_WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4,
 // Whole month tokens only: 'Marwari', 'Marriott', 'Mayura', 'Junior', 'Decent' are not months (26 Oct review).
 const MONTH = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?![a-z])'
 const DAY = '\\d{1,2}(?:st|nd|rd|th)?'
-const STAY_DATE = new RegExp(`\\b(?:from|on|for|between|check-?in|checking in|check-?out)?\\s*(?:${DAY}\\s*(?:[–—-]|to|and|until|till)\\s*${DAY}\\s+${MONTH}|${DAY}\\s+${MONTH}(?:\\s*(?:[–—-]|to|and|until|till)\\s*${DAY}(?:\\s+${MONTH})?)?|${MONTH}\\s+${DAY}(?:\\s*(?:[–—-]|to|and|until|till)\\s*${DAY})?)\\b`, 'gi')
+const STAY_DATE = new RegExp(`\\b(?:from|on|for|between|check-?in|checking in|check-?out)?\\s*(?:${DAY}\\s*(?:[–—-]|to|and|until|till)\\s*${DAY}\\s+${MONTH}|${DAY}\\s+${MONTH}(?:\\s*(?:[–—-]|to|and|until|till)\\s*${DAY}(?:\\s+${MONTH})?)?|${MONTH}\\s+${DAY}(?:\\s*(?:[–—-]|to|and|until|till)\\s*${DAY})?)(?:\\s+20\\d{2})?\\b`, 'gi')
 const STAY_PARTY = /\b(?:for\s+)?\d{1,2}\s+(?:adults?|kids?|children|child|nights?|rooms?|guests?)\b/gi
+const STAY_BUDGET = /\b(?:budget(?:\s+of)?|up to|under|below|within|at most|max(?:imum)?)\s*[:=]?\s*(?:₹|INR\s*|Rs\.?\s*|USD\s*|\$)\s*\d[\d,]*(?:\.\d{1,2})?(?:\s*(?:per\s+(?:night|stay|room)|\/\s*night|total))?/gi
 function stripStayQualifiers(text: string) {
-  return text.replace(STAY_DATE, ' ').replace(STAY_PARTY, ' ')
+  return text.replace(STAY_DATE, ' ').replace(STAY_PARTY, ' ').replace(STAY_BUDGET, ' ')
+    .replace(/\b(?:options?|available)\s+(?=(?:in|near|around)\b)/gi, '')
     .replace(/\b(?:check-?in|check-?out|checking in)\b/gi, ' ')
     .replace(/\s*,(?:\s*,)+/g, ',').replace(/(?:\s*,)+\s*$/, '').replace(/\s+(?:for|from|on|and)\s*$/i, '')
 }
@@ -50,7 +52,7 @@ export function placeAsk(text: string): PlaceAsk | null {
     /^\s*(?:instead|rather)\b/i.test(t.slice(offset + match.length)) ? match : '')
   if (/\b(?:book|reserve|order|buy|purchase|deliver|table for|call|reviews? of|menu of|timings? of)\b/i.test(affirmative)) return null
   // Search the place, not its party size, dinner time or safety/availability instructions.
-  const primary = t.split(/(?:[!?;\n]|\.(?=\s+(?:show|research|read|do|don['’]?t|only|without)\b))/i)[0]
+  const primary = t.split(/(?:[!?;\n]|\.(?=\s+(?:show|report|research|read|do|don['’]?t|only|without)\b))/i)[0]
     .split(/\b(?:do\s+not|don['’]?t|never|without)\s+(?:book|reserve|order|buy|purchase)\b/i)[0]
     .replace(/[\s,]+$/, '').trim()
   if (!KIND.test(primary)) return null
@@ -125,7 +127,8 @@ function privatePlaceQuery(query: string) {
 export async function searchPlaces(query: string, fetchImpl: typeof fetch = fetch): Promise<Place[]> {
   if (privatePlaceQuery(query)) return []
   const key = process.env.SERPER_API_KEY
-  if (!key) return []
+  // An unset key used to look exactly like "no places found".
+  if (!key) { console.warn('PLACES_KEY_MISSING'); return [] }
   const res = await fetchImpl('https://google.serper.dev/places', {
     method: 'POST', headers: { 'X-API-KEY': key, 'Content-Type': 'application/json' },
     body: JSON.stringify({ q: query, gl: 'in', hl: 'en' }), signal: AbortSignal.timeout(8000),
@@ -133,6 +136,7 @@ export async function searchPlaces(query: string, fetchImpl: typeof fetch = fetc
   if (!res.ok) throw new Error(`serper_places_${res.status}`)
   const data: any = await res.json()
   const raw: any[] = Array.isArray(data?.places) ? data.places : []
+  if (!raw.length) console.warn('PLACES_EMPTY:', JSON.stringify({ queryChars: query.length, fields: Object.keys(data || {}).sort().slice(0, 12) }))
   const unlinked = raw.filter(p => !canonicalPlaceCid(p?.cid) && !canonicalPlaceId(p?.placeId) && !canonicalPoint(p?.latitude, p?.longitude))
   // Field names only (never values) so a provider shape change is diagnosable.
   if (unlinked.length) console.warn('PLACES_UNLINKED:', JSON.stringify({ count: unlinked.length, of: raw.length, fields: [...new Set(unlinked.flatMap(p => Object.keys(p || {})))].sort().slice(0, 30) }))

@@ -28,6 +28,7 @@ type ChatMessage={
   content:string
   createdAt?:string
   mediaUrl?:string|null
+  mediaType?:string|null
   /** The task this reply started or reported on: its real steps show above the reply (Wajo-style). */
   runId?:string|null
 }
@@ -81,13 +82,19 @@ type Chip={title:string;description?:string}
 // Same rule as lib/security/outbound-identifiers brandSafe (approval prompts, quotes, factual Anthropic kept).
 const brandSafe=(t:string)=>{const rw=((s:string)=>/\bReply\s+\*?YES\b|\bPlease confirm\b|^\s*Approve\b/im.test(s)||/\bClaude\s+(?:Duet|Cowork|Design|Desktop|Chrome|Max|Pro|Team|Enterprise)\b/.test(s)||(/\b(?:ChatGPT|GPT|OpenAI|Gemini|Perplexity|Copilot|Manus|Muse|Instinct|Wajo|Hermes|Grok|Mistral|Llama|DeepSeek|Dots)\b/i.test(s)&&/\bClaude\b/.test(s))?s:s.split(/("[^"\n]*"|“[^”\n]*”)/).map((q:string,i:number)=>i%2?q:q.replace(/(?<![\w./@-])(?:Anthropic['’]s\s+)?Claude(?:\s+(?:AI|Code|Opus|Sonnet|Haiku|Fable|Mythos)(?:\s+\d+(?:\.\d+)?)?)?(?:['’]s)?(?![\w@/-]|\.(?:ai|com)\b)/g,(m:string)=>/['’]s$/.test(m)?'Gogo’s':'Gogo').replace(/\b(made|built|created|developed|trained|powered)\s+by\s+Anthropic(?![\w@/-]|\.com\b)/gi,'$1 by our AI provider')).join(''));return String(t??'').split(/(\u2063[\s\S]*?\u2063)/).map(part=>part.length>1&&part.startsWith('\u2063')&&part.endsWith('\u2063')?part:rw(part)).join('').replace(/\u2063/g,'')}
 
+function ChatMedia({mediaUrl,mediaType}:ChatMessage){
+  if(!mediaUrl)return null
+  if(mediaType?.startsWith('audio/'))return <audio src={mediaUrl} controls preload="none" aria-label="Play the audio attachment" className="mt-3 block w-full max-w-sm"/>
+  return <img src={mediaUrl} alt="Gogo result" className="mt-3 max-h-72 rounded-xl border border-[#2a2a2a]"/>
+}
+
 function Message({message:incoming,chips,onPick}:{message:ChatMessage;chips?:Chip[];onPick?:(title:string)=>void}){
   let message=incoming
   if(message.role==='user'){
     return <div className="flex justify-end">
       <div className="max-w-[86%] whitespace-pre-wrap break-words rounded-[20px] bg-[#1c1c1c] px-4 py-3 text-[15px] leading-[1.55] text-[#f2efea] sm:max-w-[72%]">
         {linkify(message.content)}
-        {message.mediaUrl&&<img src={message.mediaUrl} alt="Gogo result" className="mt-3 max-h-72 rounded-xl border border-[#2a2a2a]"/>}
+        <ChatMedia {...message}/>
       </div>
     </div>
   }
@@ -100,12 +107,12 @@ function Message({message:incoming,chips,onPick}:{message:ChatMessage;chips?:Chi
       {message.runId&&<div className="mb-1"><RunStepsLine runId={message.runId}/></div>}
       {attentionCard?<EmailAttentionCard card={attentionCard} onAction={onPick}/>:<div className="whitespace-pre-wrap break-words">
         {richText(message.content)}
-        {message.mediaUrl&&<img src={message.mediaUrl} alt="Gogo result" className="mt-3 max-h-72 rounded-xl border border-[#2a2a2a]"/>}
+        <ChatMedia {...message}/>
       </div>}
       {connectCard(message.content)}
       <WorkCards text={message.content} createdAt={message.createdAt}/>
       <OpenUIComparisonInline text={message.content}/>
-      {!attentionCard&&<ListenButton text={message.content}/>}
+      {!attentionCard&&!message.mediaType?.startsWith('audio/')&&<ListenButton text={message.content}/>}
       {chips&&chips.length>0&&onPick&&<div className="mt-4 flex flex-wrap gap-2.5" role="group" aria-label="Quick answers">
         {chips.map(c=><button key={c.title} type="button" onClick={()=>onPick(c.title)} className="min-h-11 rounded-full border border-[#2f2f2f] bg-[#161616] px-4 text-left text-[15px] font-semibold text-[#f2efea] transition hover:border-[#4cd0bd] hover:bg-[#123d38] hover:text-[#8be6d8] sm:text-[15px]">
           {c.title}{c.description&&<span className="ml-2 text-[14px] font-normal text-[#a8a8a4]">{c.description}</span>}
@@ -350,7 +357,7 @@ export function GogoChat({initialDrink='coffee',userName='',brief=null}:{initial
       const data=await res.json().catch(()=>({}))
       if(!res.ok)throw new Error(data?.message||'chat')
       setLoading(false)
-      setMessages(m=>[...m,{role:'assistant',content:String(data.text||'Done.'),mediaUrl:data.mediaUrl||null,runId:typeof data.runId==='string'?data.runId:null}])
+      setMessages(m=>[...m,{role:'assistant',content:String(data.text||'Done.'),mediaUrl:data.mediaUrl||null,mediaType:data.mediaType||null,runId:typeof data.runId==='string'?data.runId:null}])
       // A short "done" pose after each answer, then back to whatever Gogo is really doing.
       setJustReplied(true)
       if(repliedTimer.current)clearTimeout(repliedTimer.current)
@@ -470,7 +477,7 @@ export function GogoChat({initialDrink='coffee',userName='',brief=null}:{initial
         </div>}
         <div className="mx-auto flex max-w-[980px] flex-col gap-6">
           {topicBrief&&!channel&&!historyOpen&&<BriefCard brief={topicBrief} channels={channels} onOpenChannel={pickChannel} onAsk={v=>void submit(v)}/>}
-          {visible.map((message,index)=><Message key={`${index}-${message.createdAt||''}`} message={message} chips={index===visible.length-1?lastChips:undefined} onPick={v=>void submit(v)}/>)}
+          {visible.map((message,index)=><Message key={message.mediaType?.startsWith('audio/')&&message.mediaUrl?message.mediaUrl:`${index}-${message.createdAt||''}`} message={message} chips={index===visible.length-1?lastChips:undefined} onPick={v=>void submit(v)}/>)}
           {/* v2 (9 Nov): approvals appear in the conversation where you asked; the same cards as Tasks. */}
           {!sending&&snapshot.approvals.length>0&&<InlineApprovals approvals={snapshot.approvals} onChanged={note=>{setMessages(m=>[...m,{role:'assistant',content:note}]);setSnapshot(c=>({...c,approvals:[]}));void loadSnapshot()}}/>}
           {/* While the reply is pending, the live line follows the task Gogo just started (real steps only). */}

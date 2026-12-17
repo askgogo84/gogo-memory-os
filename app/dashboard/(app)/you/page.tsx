@@ -6,6 +6,7 @@ import { CardError } from '@/components/dashboard/card-error'
 import { SignOutButton } from '@/components/dashboard/sign-out-button'
 import { EmailPreferences } from '@/components/dashboard/email-preferences'
 import { DailyBriefEmail } from '@/components/dashboard/daily-brief-email'
+import { PushToggle } from '@/components/dashboard/push-toggle'
 import { GogoCharacter } from '@/components/gogo/gogo-character'
 import { Companion } from '@/components/gogo/companion'
 import { CompanionPicker } from '@/components/dashboard/companion-picker'
@@ -63,6 +64,7 @@ export default async function YouPage(){
     {crew&&<CompanionPicker initial={companion}/>}
     <section className="mt-5 final-dark-panel overflow-hidden px-4">
       <Setting title="Safe mode" detail="Gogo asks before anything that sends, spends, books or submits."><span className="inline-flex items-center gap-2 text-[14px] text-[#7fb069]"><span className="h-2 w-2 rounded-full bg-[#7fb069]"/>On</span></Setting>
+      <Setting title="Notifications" detail="Reminders and alerts ring this phone from the AskGogo app, even without WhatsApp."><PushToggle/></Setting>
       <Setting title="Appearance" detail="Dark is the default. Light uses the cream askgogo.in colours. Saved in this browser."><ThemeToggle/></Setting>
       <Setting title="Background checks" detail="Let watchers keep checking while you’re away."><Link href="/dashboard/agent?section=background" className="text-[14px] text-[#2fb8a6]">Manage →</Link></Setting>
       <Setting title="Brain & Autonomy" detail="Measured learning, routing confidence and model usage from your outcomes."><Link href="/dashboard/brain" className="text-[14px] text-[#2fb8a6]">Open Brain →</Link></Setting>

@@ -290,6 +290,18 @@ async function hasRecentWhatsAppSession(telegramId:string){
   return Boolean(data?.length)
 }
 
+async function pulseGovernance(owner: string) {
+  if ((globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT !== '1') return 'legacy'
+  return (await import('./governed-model-call')).selectedModelOwner(owner).kind
+}
+
+async function pulseStillAllowed(owner: string, timezone: string) {
+  const { volunteeredSendsOn } = await import('@/lib/channels/proactive-policy')
+  if (!volunteeredSendsOn() || await pulseGovernance(owner) !== 'governed') return null
+  const prefs = await getAlertPreferences(owner)
+  return isQuietHour(prefs, localHour(timezone)) ? null : prefs
+}
+
 async function sendPulse(telegramId:string){
   const {data:user,error}=await supabaseAdmin.from('users')
     .select('telegram_id,whatsapp_id,name,timezone,gmail_email')
@@ -303,8 +315,10 @@ async function sendPulse(telegramId:string){
   if(isQuietHour(prefs,hour))return {sent:false,reason:'quiet_hours'}
   if(!dueForCheck(prefs,await lastPulseAt(telegramId,prefs.checkEveryMinutes)))return {sent:false,reason:'frequency'}
 
-  const activeSession=await hasRecentWhatsAppSession(telegramId)
-  const emailCard=await sendProactiveEmailCard(telegramId,user,timezone,prefs,activeSession)
+  const selection=await pulseGovernance(telegramId)
+  if(selection==='invalid')return {sent:false,reason:'governance_unavailable'}
+  const activeSession=selection==='legacy' && await hasRecentWhatsAppSession(telegramId)
+  const emailCard=await sendProactiveEmailCard(telegramId,user,timezone,prefs,activeSession,selection)
   // An unknown provider outcome or broken receipt is not permission to send another alert in this pass.
   if(emailCard.sent||emailCard.reason==='outcome_unknown'||emailCard.reason==='recording_failed')return emailCard
 
@@ -324,17 +338,32 @@ async function sendPulse(telegramId:string){
     .replace(/\b\d{9,20}\b/g,(digits:string)=>'••••'+digits.slice(-4))
   // Use natural free-form copy while the WhatsApp service window is open.
   // Outside the window we must fall back to an approved Utility template.
-  let delivered:any=null
-  if(activeSession){
-    delivered=await sendWhatsApp(String(user.whatsapp_id),message)
+  const templateLabel=[
+    'Gogo update',
+    ...pulse.items.map(item=>item.line.replace(/[*_]/g,'').replace(/^\S+\s*/,'').trim()),
+  ].join(' · ').slice(0,400)
+  if(selection==='governed'){
+    const {deliverProactiveWhatsApp}=await import('./proactive-whatsapp-delivery')
+    const day=localDay(Date.now(),timezone)
+    const state=await deliverProactiveWhatsApp({owner:telegramId,phone:String(user.whatsapp_id).trim(),
+      key:'pulse/'+telegramId+'/'+day+'/'+pulse.fingerprint,text:templateLabel,purpose:'pulse-template',
+      ready:async()=>{
+        const latestPrefs=await pulseStillAllowed(telegramId,timezone)
+        if(!latestPrefs || localDay(Date.now(),timezone)!==day ||
+          !dueForCheck(latestPrefs,await lastPulseAt(telegramId,latestPrefs.checkEveryMinutes)))return false
+        const latest=await buildPulse(telegramId,timezone,latestPrefs)
+        return latest.fingerprint===pulse.fingerprint &&
+          JSON.stringify(latest.items.map(item=>item.line))===JSON.stringify(pulse.items.map(item=>item.line))
+      },
+    })
+    if(state!=='provider_accepted')return {sent:false,reason:state}
   }else{
-    const templateLabel=[
-      'Gogo update',
-      ...pulse.items.map(item=>item.line.replace(/[*_]/g,'').replace(/^\S+\s*/,'').trim()),
-    ].join(' · ').slice(0,400)
-    delivered=await sendWhatsAppReminderTemplate(String(user.whatsapp_id),templateLabel)
+    if(await pulseGovernance(telegramId)!=='legacy')return {sent:false,reason:'governance_changed'}
+    const delivered=activeSession
+      ?await sendWhatsApp(String(user.whatsapp_id),message)
+      :await sendWhatsAppReminderTemplate(String(user.whatsapp_id),templateLabel)
+    if(!delivered?.sid)throw new Error('autonomy_pulse_delivery_not_accepted')
   }
-  if(!delivered?.sid)throw new Error('autonomy_pulse_delivery_not_accepted')
   const surfacedOpenLoopIds=pulse.items
     .map(item=>item.key.match(/^open_loop:(.+)$/)?.[1]||'')
     .filter(Boolean)
@@ -359,11 +388,11 @@ async function sendPulse(telegramId:string){
 // The selective email card: only email that clearly needs the person, at most 2 a day, each email once.
 // Proactive notifications use a DB-atomic owner/day reservation BEFORE the first provider attempt.
 // A lost/unknown provider outcome leaves the reservation permanently fenced: manual review only.
-async function sendProactiveEmailCard(telegramId:string,user:any,timezone:string,prefs:AlertPreferences,activeSession:boolean):Promise<{sent:boolean;reason?:string;count?:number}>{
+async function sendProactiveEmailCard(telegramId:string,user:any,timezone:string,prefs:AlertPreferences,activeSession:boolean,selection: string):Promise<{sent:boolean;reason?:string;count?:number}>{
   if(!user?.whatsapp_id||String(user.telegram_id??'')!==telegramId)
     return {sent:false,reason:'recipient_owner_unverified'}
   const {data:loops,error:loopError}=await supabaseAdmin.from('agent_open_loops')
-    .select('id,kind,title,summary,source_type,source_id,evidence_json,created_at')
+    .select('id,kind,title,summary,source_type,source_id,evidence_json,created_at,updated_at')
     .eq('telegram_id',telegramId).eq('status','active').in('source_type',['gmail_thread','gmail_service_notice'])
     .order('updated_at',{ascending:false}).limit(40)
   if(loopError){console.error('AUTONOMY_EMAIL_LOOP_READ_FAILED:',loopError.message);return {sent:false,reason:'email_read_failed'}}
@@ -391,19 +420,44 @@ async function sendProactiveEmailCard(telegramId:string,user:any,timezone:string
   if(claimed!==true)return {sent:false,reason:'already_claimed_or_daily_cap'}
 
   const text=decodeHtmlEntities(formatProactiveEmailCard(picked,{timezone})).replace(/\b\d{9,20}\b/g,(digits:string)=>'••••'+digits.slice(-4))
-  let delivered:any
+  let providerId = ''
   try{
-    delivered=activeSession
-      ?await sendWhatsApp(String(user.whatsapp_id),text)
-      :await sendWhatsAppReminderTemplate(String(user.whatsapp_id),['Gogo update',...picked.map(p=>`${p.senderName}: ${p.why}`)].join(' · ').slice(0,400))
+    const label=['Gogo update',...picked.map(p=>`${p.senderName}: ${p.why}`)].join(' · ').slice(0,400)
+    if(selection==='governed'){
+      const {deliverProactiveWhatsApp}=await import('./proactive-whatsapp-delivery')
+      const ids=picked.map(p=>p.loopId)
+      const state=await deliverProactiveWhatsApp({owner:telegramId,phone:String(user.whatsapp_id).trim(),
+        key:'pulse-email/'+claimToken,text:label,purpose:'pulse-template',
+        ready:async()=>{
+          const latestPrefs=await pulseStillAllowed(telegramId,timezone)
+          if(!latestPrefs || localDay(Date.now(),timezone)!==today)return false
+          const {data,error}=await supabaseAdmin.from('agent_open_loops').select('id,telegram_id,status,updated_at,source_type,evidence_json')
+            .eq('telegram_id',telegramId).in('id',ids)
+          if(error)throw new Error('autonomy_email_sources_unavailable')
+          return ids.every(id=>{
+            const row=data?.find(loop=>String(loop.id)===id)
+            const before=loops?.find(loop=>String(loop.id)===id)
+            return row && before && row.updated_at===before.updated_at && String(row.telegram_id)===telegramId &&
+              row.status==='active' && allowedByTopic(latestPrefs,topicForPulse('open_loop',row as EmailLoop))
+          })
+        },
+        accepted:async id=>{providerId=id},
+      })
+      if(state!=='provider_accepted')return {sent:false,reason:state==='outcome_unknown'?'outcome_unknown':'recording_failed'}
+    }else{
+      if(await pulseGovernance(telegramId)!=='legacy')return {sent:false,reason:'recording_failed'}
+      const delivered=activeSession
+        ?await sendWhatsApp(String(user.whatsapp_id),text)
+        :await sendWhatsAppReminderTemplate(String(user.whatsapp_id),label)
+      providerId=String(delivered?.sid||'')
+    }
   }catch{
-    // Provider may have accepted an apparently failed request. Never reclaim or resend.
     console.error('AUTONOMY_EMAIL_PROVIDER_OUTCOME_UNKNOWN')
     return {sent:false,reason:'outcome_unknown'}
   }
-  if(!delivered?.sid)return {sent:false,reason:'outcome_unknown'}
+  if(!providerId)return {sent:false,reason:'outcome_unknown'}
   const {data:accepted,error:acceptError}=await supabaseAdmin.rpc('finish_autonomy_email_card',{
-    p_owner:telegramId,p_token:claimToken,p_provider_id:String(delivered.sid),
+    p_owner:telegramId,p_token:claimToken,p_provider_id:providerId,
   })
   if(acceptError||accepted!==true){
     console.error('AUTONOMY_EMAIL_ACCEPTANCE_RECORD_FAILED:',acceptError?.message||'not_recorded')
@@ -452,7 +506,7 @@ export async function runEmailShadow(telegramId:string){
   const prefs=await getAlertPreferences(telegramId)
   if(isQuietHour(prefs,localHour(timezone)))return {logged:false,reason:'quiet_hours'}
   const {data:loops,error:loopError}=await supabaseAdmin.from('agent_open_loops')
-    .select('id,kind,title,summary,source_type,source_id,evidence_json,created_at')
+    .select('id,kind,title,summary,source_type,source_id,evidence_json,created_at,updated_at')
     .eq('telegram_id',telegramId).eq('status','active').in('source_type',['gmail_thread','gmail_service_notice'])
     .order('updated_at',{ascending:false}).limit(40)
   if(loopError)return {logged:false,reason:'email_read_failed'}

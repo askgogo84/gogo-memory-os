@@ -110,6 +110,11 @@ export function jevClarificationReply(jev:JevShadowResult|null|undefined,text?:s
   return `I’m not certain which ${noun} you mean, and I don’t want to act on the wrong one. Please name it or give me one identifying detail.`
 }
 
+export function sameChatReminderCommand(text: string): string | null {
+  const command = text.trim().match(/^((?:please\s+)?remind me\s+[^.!?;]+[.!?])\s+deliver it back in this chat,\s*once,\s*and do not email or contact anyone else[.!?]*$/i)
+  return command?.[1] ?? null
+}
+
 /**
  * A reminder command whose target is grounded state, not semantic ambiguity ("move it" right after a
  * reminder was created, "what reminders do I have"). The clarification guard must never discard these.

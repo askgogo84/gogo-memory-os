@@ -13,6 +13,7 @@ const plain = [
   'Which is better for a 5 day trip, Goa or Gokarna?',
   'Latest news on ISRO',
   'Cheapest coworking near Koramangala?',
+  'What is the name of the capital of Australia?',
 ]
 const notPlain = [
   'Book a table for 2 at Toit Indiranagar tomorrow at 7pm',
@@ -48,6 +49,8 @@ const notPlain = [
   'What time is it in London?',
   'What is the weather in Bangalore?',
   'What is the date today?',
+  'What is it called?',
+  'What’s its name?',
 ]
 for (const t of plain) assert.equal(isPlainInfoQuestion(t), true, `should be plain: ${t}`)
 for (const t of notPlain) assert.equal(isPlainInfoQuestion(t), false, `must keep the full chain: ${t}`)

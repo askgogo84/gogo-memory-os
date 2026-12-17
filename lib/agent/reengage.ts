@@ -49,7 +49,11 @@ export async function runReengagePass(now = Date.now(), send?: Sender) {
   const { data: msgs, error } = await supabaseAdmin.from('conversations').select('telegram_id,created_at').eq('role', 'user').gte('created_at', since).order('created_at', { ascending: false }).limit(20000)
   if (error) return { ok: false, reason: `conversations_read_failed:${error.message}`, sent: 0 }
   const lastInbound = new Map<string, number>()
-  for (const m of (msgs || []) as any[]) { const tg = String(m.telegram_id); if (!lastInbound.has(tg)) lastInbound.set(tg, Date.parse(m.created_at)) }
+  for (const m of (msgs || []) as any[]) {
+    if (typeof m.telegram_id === 'number' && !Number.isSafeInteger(m.telegram_id)) continue
+    const tg = String(m.telegram_id ?? '')
+    if (/^-?[1-9]\d*$/.test(tg) && !lastInbound.has(tg)) lastInbound.set(tg, Date.parse(m.created_at))
+  }
   const { data: nudges, error: nErr } = await supabaseAdmin.from('agent_activity').select('telegram_id,created_at').eq('event_type', 'reengagement_sent').gte('created_at', since).order('created_at', { ascending: false }).limit(5000)
   if (nErr) return { ok: false, reason: `nudges_read_failed:${nErr.message}`, sent: 0 } // unknown history: send nothing
   const lastNudge = new Map<string, number>()
@@ -61,17 +65,43 @@ export async function runReengagePass(now = Date.now(), send?: Sender) {
   for (const tg of picked) {
     const { data: user } = await supabaseAdmin.from('users').select('whatsapp_id,access_status').eq('telegram_id', tg).maybeSingle()
     if (!user?.whatsapp_id || (user.access_status && user.access_status !== 'active')) continue
+    const governance = async () => (globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT === '1'
+      ? (await import('./governed-model-call')).selectedModelOwner(tg).kind : 'legacy'
+    const selection = await governance()
+    const optedIn = () => String((globalThis as any).process?.env?.GOGO_WHATSAPP_REENGAGE_OWNERS || '').split(',').some(id => id.trim() === tg)
+    if (selection === 'invalid' || (selection === 'governed' && !optedIn())) continue
+    const lastMessageAt = new Date(lastInbound.get(tg)!).toISOString()
+    const claimId = reengagementClaimId(tg, lastMessageAt)
     // Record first, then send: a crash between the two can only skip a nudge, never send two.
     const { error: logErr } = await supabaseAdmin.from('agent_activity').insert({
-      id: reengagementClaimId(tg, new Date(lastInbound.get(tg)!).toISOString()),
+      id: claimId,
       telegram_id: tg, event_type: 'reengagement_sent',
-      message: REENGAGE_TEXT, metadata_json: { quiet_since: new Date(lastInbound.get(tg)!).toISOString() },
+      message: REENGAGE_TEXT, metadata_json: { quiet_since: lastMessageAt },
     })
     // The other invocation already claimed this exact owner's quiet spell.
     // No provider send and no retry on conflict or any uncertain first send.
     if (logErr?.code === '23505') continue
     if (logErr) { errors.push(`log_failed:${logErr.message.slice(0, 60)}`); continue }
-    try { await sender(String(user.whatsapp_id), REENGAGE_TEXT); sent++ } catch (e: any) { errors.push(`send_failed:${String(e?.message || e).slice(0, 60)}`) }
+    try {
+      if (selection === 'governed') {
+        const { deliverProactiveWhatsApp } = await import('./proactive-whatsapp-delivery')
+        const status = await deliverProactiveWhatsApp({ owner: tg, key: 'reengagement/' + claimId,
+          phone: String(user.whatsapp_id).trim(), text: REENGAGE_TEXT, purpose: 'reengage-template',
+          ready: async () => {
+            if (!inSendWindow(Date.now()) || !optedIn()) return false
+            const { data: latest, error } = await supabaseAdmin.from('conversations').select('telegram_id,created_at')
+              .eq('telegram_id', tg).eq('role', 'user').order('created_at', { ascending: false }).limit(1).maybeSingle()
+            if (error) throw new Error('reengagement_last_inbound_unavailable')
+            if (typeof latest?.telegram_id === 'number' && !Number.isSafeInteger(latest.telegram_id)) return false
+            return String(latest?.telegram_id ?? '') === tg && Date.parse(String(latest?.created_at)) === Date.parse(lastMessageAt)
+          },
+        })
+        if (status === 'provider_accepted') sent++
+      } else if (await governance() === 'legacy') {
+        await sender(String(user.whatsapp_id), REENGAGE_TEXT)
+        sent++
+      }
+    } catch (e: any) { errors.push(`send_failed:${String(e?.message || e).slice(0, 60)}`) }
   }
   return { ok: true, considered: lastInbound.size, picked: picked.length, sent, errors }
 }

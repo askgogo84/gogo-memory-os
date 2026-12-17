@@ -6,7 +6,7 @@ import type {FoodCatalogue, CommerceBrowserRead} from '@/lib/commerce/task'
 
 type Provider = {provider: string; label: string; state: string}
 type Task = {service: 'food' | 'grocery'; runId: string; summary: string; subject: string; state: string; provider?: string; addressLabel?: string; catalogue?: FoodCatalogue | null; browserReads?:CommerceBrowserRead[]; withheldBrowserProviders?: string[]}
-type AddressPage = {addresses: Array<{id: string; label: string; addressLine: string}>; page: number; hasMore: boolean}
+type AddressPage = {addresses: Array<{id: string; label: string; addressLine: string; category?: string}>; page: number; hasMore: boolean}
 export default function CommerceConnectionsPage() {
   const [providers, setProviders] = useState<Provider[]>([])
   const [runId, setRunId] = useState('')
@@ -173,7 +173,7 @@ export default function CommerceConnectionsPage() {
     {addresses && <section aria-label="Saved delivery addresses" className="space-y-3">
       <h2 className="text-lg font-medium">Choose your delivery address</h2>
       {!addresses.addresses.length && <p>No saved addresses on this page. Add an address in Swiggy, then reload.</p>}
-      {addresses.addresses.map(address => <button key={address.id} disabled={busy !== null} onClick={() => selectAddress(address.id)} className="block w-full rounded-xl border border-[#292929] p-4 text-left disabled:opacity-50"><strong>{address.label}</strong><br />{address.addressLine}</button>)}
+      {addresses.addresses.map(address => <button key={address.id} disabled={busy !== null} onClick={() => selectAddress(address.id)} className="block w-full rounded-xl border border-[#292929] p-4 text-left disabled:opacity-50"><strong>{address.label}</strong>{address.category && address.category.toLowerCase() !== address.label.trim().toLowerCase() && <span className="ml-2">{address.category}</span>}<br />{address.addressLine}</button>)}
       <div className="flex gap-4">
         {addresses.page > 1 && <button disabled={busy !== null} onClick={() => readAddresses(addresses.page - 1)}>Previous addresses</button>}
         {addresses.hasMore && addresses.page < 50 && <button disabled={busy !== null} onClick={() => readAddresses(addresses.page + 1)}>More addresses</button>}

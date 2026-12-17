@@ -47,7 +47,7 @@ import { detectReadOnlyScheduleRequest, readTomorrowSchedule } from '@/lib/agent
 import { tryRunAppointmentResearch } from '@/lib/agent/appointment-research'
 import { tryRunAppointmentFollowup } from '@/lib/agent/appointment-followup'
 import { queueRestaurantReservationResearch } from '@/lib/agent/restaurant-reservation'
-import { tryRunBrowserCommand } from '@/lib/agent/browser-command'
+import { tryRunBrowserCommand, tryRunBrowserMetadataRead } from '@/lib/agent/browser-command'
 import { tryRunTrainResearch } from '@/lib/agent/train-research'
 import { handleInboxReplyRead, handleOpenLoopQuery, isOpenLoopQuery } from '@/lib/agent/open-loops'
 import { tryRunExpiryReminderPlan } from '@/lib/agent/compound-planner'
@@ -140,7 +140,15 @@ export async function GET(req?: NextRequest) {
 
   // Duet parity step 4: channels. ?thread=<id> shows that channel; no param shows the one ongoing thread (everything
   // not in a channel, WhatsApp included). Before the thread_id migration the plain view still works.
-  const threadParam = (() => { try { return new URL(String((req as any)?.url || '')).searchParams.get('thread') || '' } catch { return '' } })()
+  const search = req?.url ? new URL(req.url).searchParams : null
+  const audioId = search?.get('audio')
+  if (audioId) {
+    const { signSavedVoiceReply } = await import('@/lib/services/voice-reply')
+    const signedUrl = await signSavedVoiceReply(String(user.telegram_id), audioId).catch(() => null)
+    if (!signedUrl) return NextResponse.json({ error: 'audio_not_found' }, { status: 404 })
+    return NextResponse.redirect(signedUrl, { headers: { 'Cache-Control': 'private, no-store' } })
+  }
+  const threadParam = search?.get('thread') || ''
   let threadId: string | null = null
   if (threadParam) {
     const ctx = await import('@/lib/agent/thread-context').catch(() => null)
@@ -169,11 +177,16 @@ export async function GET(req?: NextRequest) {
   if (error) return NextResponse.json({ error: 'history_failed' }, { status: 500 })
   const messages = (data || [])
     .reverse()
-    .map((row: any) => ({
-      role: row.role,
-      content: cleanHistory(row.role, row.content),
-      createdAt: row.created_at,
-    }))
+    .map((row: any) => {
+      const raw = String(row.content || '')
+      const audio = row.role === 'assistant' ? /\n\n\[gogo-audio:([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\]$/i.exec(raw) : null
+      return {
+        role: row.role,
+        content: cleanHistory(row.role, audio ? raw.slice(0, audio.index) : raw),
+        createdAt: row.created_at,
+        ...(audio ? { mediaUrl: '/api/dashboard/chat?audio=' + audio[1], mediaType: 'audio/mpeg' } : {}),
+      }
+    })
     .filter((row: any) => row.content)
 
   // v2 (9 Nov): today's saved topic brief rides along with the main thread, for the brief card with topic chips.
@@ -206,7 +219,11 @@ async function callPlanWasLastReply(telegramId:number|string){
   }catch{return false}
 }
 
-export async function POST(req: NextRequest) { return withChatChannel(req) }
+export async function POST(req: NextRequest) {
+  return (globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT==='1'
+    ?import('@/lib/agent/governed-run-context').then(m=>m.withGovernedForeground(()=>withChatChannel(req)))
+    :withChatChannel(req)
+}
 
 async function handleChatPost(req: NextRequest) {
   const __trace = startTrace('web')
@@ -219,6 +236,7 @@ async function handleChatPost(req: NextRequest) {
   if (!user) return NextResponse.json({ error: 'user_not_found' }, { status: 404 })
   if (!user.whatsapp_id) return NextResponse.json({ error: 'whatsapp_not_linked' }, { status: 409 })
   meterAs(session.telegramId, 'dashboard')
+  if((globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT==='1')await import('@/lib/agent/governed-run-context').then(m=>m.bindGovernedForegroundOwner(session.telegramId))
 
   const body = await req.json().catch(() => null) as any
   __trace.mark('body')
@@ -419,10 +437,205 @@ async function handleChatPost(req: NextRequest) {
         return NextResponse.json({text:taste,handledBy:'taste',status:'completed'})
       }
     }
+    // Explicit page metadata reads use the existing governed browser route before context-first modeling.
+    if(text===originalUserText&&typeof tryRunBrowserMetadataRead==='function'){
+      const browser=await tryRunBrowserMetadataRead({actor,surface:'web',text})
+      if(browser){
+        await saveConversation(user.telegram_id,text,browser.text)
+        return NextResponse.json(browser)
+      }
+    }
+    if (text === originalUserText && /^(?:remember|show|forget) (?:my )?dated preference\b/i.test(text)) {
+      const { handleDatedPreference } = await import('@/lib/agent/dated-preferences')
+      const reply = await handleDatedPreference(session.telegramId, text, 'dashboard', actor.timezone || undefined)
+      return NextResponse.json({ text: reply, handledBy: 'dated-preference' }, { headers: { 'Cache-Control': 'no-store' } })
+    }
+    if (text === originalUserText && /^(?:please\s+)?(?:draft|preview|write)\b.*\btest call (?:plan|script)\b/i.test(text)) {
+      const draft = await import('@/lib/agent/voice-call').then(m => m.draftSelfAudioCall(text))
+      if (draft) {
+        await saveConversation(user.telegram_id,text,draft)
+        return NextResponse.json({text:draft,handledBy:'voice-call-draft',status:'completed'})
+      }
+    }
+    if (text === originalUserText && /\b(?:number|count)\s+of\s+(?:exact matches|(?:calendar\s+)?(?:events|meetings))\b/i.test(text)) {
+      const {wantsCalendarAggregate,isStandaloneCalendarReadRequest} = await import('@/lib/agent/calendar-read')
+      if (wantsCalendarAggregate(text) && isStandaloneCalendarReadRequest(text)) {
+        const reply = await readTomorrowSchedule({actor,scope:'calendar',text})
+        await saveConversation(user.telegram_id,text,reply.text)
+        return NextResponse.json({text:reply.text,handledBy:'read-only-schedule',status:'completed',readOnly:true,mutated:false})
+      }
+    }
+    if (text === originalUserText && /^(?:please\s+)?search\b.*\bgmail\s+for\b.*\bexact subject\b/i.test(text)) {
+      const {tryExplicitGmailSearch} = await import('@/lib/agent/same-brain')
+      const reply = await tryExplicitGmailSearch(actor,text)
+      if (reply) {
+        await saveConversation(user.telegram_id,text,reply)
+        return NextResponse.json({text:reply,handledBy:'explicit-gmail-search',readOnly:true,mutated:false})
+      }
+    }
+    if (text === originalUserText && /^(?:please\s+|pls\s+|can\s+you\s+|could\s+you\s+)?(?:draft|write|compose|prepare)\b[^\n]*?\b(?:e-?mail|mail)\b/i.test(text)) {
+      const gmail = await import('@/lib/agent/gmail-send').catch(() => null)
+      if (gmail?.parseGmailComposeCommand?.(text)) {
+        const draft = await gmail.tryRunGmailSendCommand({actor,text})
+        if (draft?.text) {
+          await saveConversation(user.telegram_id,text,draft.text)
+          return NextResponse.json(draft)
+        }
+      }
+    }
+    // 4 Dec (owner: cart from chat, and no need to say "Swiggy"). Both checks use the person's own words and load
+    // their module only when a cheap test passes, so strict route harnesses keep their import maps.
+    if (/^\s*(?:(?:add|pick|choose|select|take|order)\s+)?(?:the\s+)?(?:(?:option|number|no\.?|item)\s*)?#?\s*(?:[1-5](?:st|nd|rd|th)?|first|second|third|fourth|fifth)(?:\s+(?:one|option|item))?(?:\s+please)?\s*[.!]?\s*$|^\s*replace(?:\s+(?:it|cart|my cart|the cart))?[.!]?\s*$/i.test(originalUserText)) {
+      const foodPick: any = await import('@/lib/commerce/swiggy-food-cart').then((m: any) => typeof m?.tryFoodCartPick === 'function' ? m.tryFoodCartPick({telegramId: actor.legacyTelegramId, text: originalUserText, surface: 'web'}) : null)
+        .catch((err: any) => { console.error('SWIGGY_FOOD_CART_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+      if (foodPick?.text) {
+        await saveConversation(user.telegram_id,text,foodPick.text)
+        return NextResponse.json(foodPick)
+      }
+    }
+    // 6 Dec (owner: one flow for a trip). "Plan a trip to Goa next weekend": live hotels (BOOK n), live fares as a
+    // follow-up, things to do and weather in one reply. Nothing is booked here.
+    if (/^\s*(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+|can you\s+|could you\s+)?(?:help me\s+)?(?:plan|organi[sz]e|arrange)\s+(?:a\s+|my\s+|our\s+|me\s+a\s+|us\s+a\s+)?(?:short\s+|quick\s+|family\s+|weekend\s+)?(?:trip|getaway|holiday|vacation|break)\s+to\s/i.test(originalUserText)) {
+      const tripReply: any = await import('@/lib/agent/trip-planner').then((m: any) => typeof m?.tryPlanTrip === 'function' ? m.tryPlanTrip({actor, surface: 'web', text: originalUserText}) : null)
+        .catch((err: any) => { console.error('TRIP_PLAN_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+      if (tripReply?.text) {
+        await saveConversation(user.telegram_id,text,tripReply.text)
+        return NextResponse.json(tripReply)
+      }
+    }
+    // 6 Dec: "cancel my hotel" shows the cost of cancelling; only CANCEL HOTEL, answering it, cancels.
+    if (/^\s*(?:(?:please\s+)?cancel\s+(?:my|the)\s+(?:hotel|stay)\b|cancel\s+hotel\s*[.!]*\s*$)/i.test(originalUserText)) {
+      const cancelReply: any = await import('@/lib/agent/hotel-booking').then((m: any) => typeof m?.tryHotelCancel === 'function' ? m.tryHotelCancel({telegramId: actor.legacyTelegramId, text: originalUserText}) : null)
+        .catch((err: any) => { console.error('HOTEL_CANCEL_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+      if (cancelReply?.text) {
+        await saveConversation(user.telegram_id,text,cancelReply.text)
+        return NextResponse.json(cancelReply)
+      }
+    }
+    // 6 Dec (owner: all use cases live). "BOOK 2" after a live hotel list: prebook that offer and send the private
+    // payment link. Binds only to the hotel list it answers; otherwise the module returns nothing.
+    if (/^\s*book\s+(?:hotel\s+|option\s+|#)?[1-5]\s*[.!]*\s*$/i.test(originalUserText)) {
+      const hotelReply: any = await import('@/lib/agent/hotel-booking').then((m: any) => typeof m?.tryHotelBooking === 'function' ? m.tryHotelBooking({telegramId: actor.legacyTelegramId, text: originalUserText, surface: 'web'}) : null)
+        .catch((err: any) => { console.error('HOTEL_BOOKING_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+      if (hotelReply?.text) {
+        await saveConversation(user.telegram_id,text,hotelReply.text)
+        return NextResponse.json(hotelReply)
+      }
+    }
+    // 6 Dec (owner: all use cases live). Event tickets: "book 2 tickets for <event>", then a show number, BOOK TICKETS
+    // and PAID, each bound only to the step Gogo just showed; otherwise the module returns nothing.
+    if (/^\s*(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+)?(?:(?:can|could)\s+you\s+)?(?:book|buy|get(?:\s+me)?)\s+(?:\d{1,2}|an?|one|two|three|four|five|six|seven|eight|nine|ten)\s+tickets?\s+(?:for|to)\s|^\s*book\s+(?:the\s+)?tickets?\s*[.!]*\s*$|^\s*(?:option\s+|number\s+|#)?\d{1,2}\s*[.!]*\s*$|^\s*(?:paid|i(?:'ve| have)? paid|payment (?:is )?done|done paying|check (?:my |the )?payment)\s*[.!]*\s*$/i.test(originalUserText)) {
+      const ticketReply: any = await import('@/lib/commerce/scenes-tickets').then((m: any) => typeof m?.tryEventTickets === 'function' ? m.tryEventTickets({telegramId: actor.legacyTelegramId, text: originalUserText, surface: 'web'}) : null)
+        .catch((err: any) => { console.error('EVENT_TICKETS_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+      if (ticketReply?.text) {
+        await saveConversation(user.telegram_id,text,ticketReply.text)
+        return NextResponse.json(ticketReply)
+      }
+    }
+    // 5 Dec (owner: order from chat with a payment link). "Place my Instamart order" shows the live cart; PLACE ORDER
+    // and PAID bind only to the summary or payment message they answer. Typed text only, never voice.
+    if (/^\s*(?:place order|paid|i(?:'ve| have)? paid|payment (?:is )?done|done paying|i have made the payment|check (?:my |the )?payment|check\s*out|(?:please\s+)?(?:place|confirm|check\s*out|order|buy)\s+(?:(?:my|the|an?|this)\s+(?:(?:instamart|grocery|groceries|swiggy\s+food|food|swiggy)\s+)?(?:order|cart)(?:\s+(?:on|from|in)\s+instamart)?|it|this|these|them)(?:\s+now)?)\s*[.!]*\s*$/i.test(originalUserText)) {
+      const orderReply: any = await import('@/lib/commerce/instamart-order').then((m: any) => typeof m?.tryInstamartOrder === 'function' ? m.tryInstamartOrder({telegramId: actor.legacyTelegramId, text: originalUserText, surface: 'web'}) : null)
+        .catch((err: any) => { console.error('INSTAMART_ORDER_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+        || await import('@/lib/commerce/food-order').then((m: any) => typeof m?.tryFoodOrder === 'function' ? m.tryFoodOrder({telegramId: actor.legacyTelegramId, text: originalUserText, surface: 'web'}) : null)
+        .catch((err: any) => { console.error('FOOD_ORDER_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+      if (orderReply?.text) {
+        await saveConversation(user.telegram_id,text,orderReply.text)
+        return NextResponse.json(orderReply)
+      }
+    }
+    // 5 Dec (owner: full booking). A time or BOOK TABLE binds only while Gogo's last message was the table times or
+    // the booking summary; otherwise the module returns nothing and the message carries on as usual.
+    if (/^\s*(?:(?:book|reserve)\s+(?:(?:it|the table|a table)\s+)?(?:(?:for|at)\s+)?)?\d{1,2}(?:[:.]\d{2})?\s*(?:am|pm)\s*[.!]*\s*$|^\s*book\s+(?:the\s+)?table\s*[.!]*\s*$/i.test(originalUserText)) {
+      const tableReply: any = await import('@/lib/commerce/swiggy-dineout-book').then((m: any) => typeof m?.tryTableBookingReply === 'function' ? m.tryTableBookingReply({telegramId: actor.legacyTelegramId, text: originalUserText, surface: 'web'}) : null)
+        .catch((err: any) => { console.error('SWIGGY_TABLE_BOOK_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+      if (tableReply?.text) {
+        await saveConversation(user.telegram_id,text,tableReply.text)
+        return NextResponse.json(tableReply)
+      }
+    }
+    // 5 Dec production: "What is in my Swiggy cart" was answered by general chat ("I can't see your cart"). Read-only.
+    if (/^\s*(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+)?(?:(?:can|could)\s+you\s+)?(?:what|show|view|check|see|read|open)\b[^\n]{0,60}\bcart\b/i.test(originalUserText)) {
+      const cartView: any = await import('@/lib/commerce/swiggy-cart-view').then((m: any) => typeof m?.trySwiggyCartView === 'function' ? m.trySwiggyCartView({telegramId: actor.legacyTelegramId, text: originalUserText}) : null)
+        .catch((err: any) => { console.error('SWIGGY_CART_VIEW_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+      if (cartView?.text) {
+        await saveConversation(user.telegram_id,text,cartView.text)
+        return NextResponse.json(cartView)
+      }
+    }
+    if (/^(?:(?:hey\s+)?gogo[,\s]+)?(?:please\s+|pls\s+)?(?:(?:can|could|will)\s+you\s+)?(?:please\s+)?(?:order|buy|get|add|find|show\s+(?!(?:me\s+)?(?:my|all|the|our|your)\b)|i\s|i')/i.test(originalUserText) && !/\b(?:swiggy|instamart|dineout|scenes|zomato|zepto|blinkit)\b/i.test(originalUserText)) {
+      const chooser: any = await import('@/lib/commerce/provider-choice').catch(() => null)
+      const ready = typeof chooser?.defaultProviderReady === 'function' ? await chooser.defaultProviderReady(actor.legacyTelegramId) : false
+      const kind = ready && typeof chooser?.classifyCommerceAsk === 'function' ? chooser.classifyCommerceAsk(originalUserText) : null
+      const sentence = kind === 'grocery' ? chooser.groceryOrderSentence(originalUserText) : null
+      const defaulted: any = kind === 'food'
+        ? await import('@/lib/commerce/swiggy-food-chat').then((m: any) => m.trySwiggyFoodChat({telegramId: actor.legacyTelegramId, text: originalUserText, defaultProvider: true, surface: 'web'})).catch((err: any) => { console.error('SWIGGY_FOOD_CHAT_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+        : sentence
+          ? await import('@/lib/commerce/instamart-chat').then((m: any) => m.tryInstamartChat({telegramId: actor.legacyTelegramId, text: sentence, surface: 'web'})).catch((err: any) => { console.error('INSTAMART_CHAT_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+          : null
+      if (defaulted?.text) {
+        await saveConversation(user.telegram_id,text,defaulted.text)
+        return NextResponse.json(defaulted)
+      }
+    }
+    // 4 Dec: tables and events with no provider named, for accounts with Swiggy connected (see provider-choice.ts).
+    if (/\btables?\b.{0,80}\b(?:at|in)\s+\S|\b(?:concerts?|gigs?|live\s+music|comedy|stand-?up|part(?:y|ies)|karaoke|open\s+mics?|workshops?|festivals?|events?)\b.{0,60}\b(?:in|near|around)\s+\S/i.test(originalUserText) && !/\b(?:remind|reminder|calendar|meetings?|schedule|invite|rsvp|my|add|create|flight|hotel|train|cab|mail|inbox|connected|accounts?|watch|monitor|saved?)\b/i.test(originalUserText) && !/\b(?:swiggy|instamart|dineout|scenes|zomato|zepto|blinkit)\b/i.test(originalUserText)) {
+      const chooser: any = await import('@/lib/commerce/provider-choice').catch(() => null)
+      const table = typeof chooser?.tableSentence === 'function' ? chooser.tableSentence(originalUserText) : null
+      const scene = !table && typeof chooser?.eventsSentence === 'function' ? chooser.eventsSentence(originalUserText) : null
+      const outing: any = (table || scene) && typeof chooser?.defaultProviderReady === 'function' && await chooser.defaultProviderReady(actor.legacyTelegramId)
+        ? await (table
+          ? import('@/lib/commerce/swiggy-dineout-chat').then((m: any) => m.trySwiggyDineoutChat({telegramId: actor.legacyTelegramId, text: table}))
+          : import('@/lib/commerce/swiggy-scenes-chat').then((m: any) => m.trySwiggyScenesChat({telegramId: actor.legacyTelegramId, text: scene}))).catch((err: any) => { console.error('SWIGGY_OUTING_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+        : null
+      // A table ask that never named Dineout, for a venue Dineout does not list or has no slots for, continues to the
+      // venue's own booking page.
+      if (outing?.text && !(table && (outing.notFound || outing.noSlots))) {
+        await saveConversation(user.telegram_id,text,outing.text)
+        return NextResponse.json(outing)
+      }
+    }
+    // 4 Dec production: the brain reworded a Dineout slot ask, so it no longer equalled the person's message, skipped
+    // this branch and went to the browser agent. The person's own words decide, and are what the reader is given.
+    const dineout = /\bdineout\b/i.test(originalUserText)
+      ? await import('@/lib/commerce/swiggy-dineout-chat').then(module => module.trySwiggyDineoutChat({telegramId: actor.legacyTelegramId, text: originalUserText}))
+      : /\bscenes\b/i.test(originalUserText)
+        ? await import('@/lib/commerce/swiggy-scenes-chat').then(module => module.trySwiggyScenesChat({telegramId: actor.legacyTelegramId, text: originalUserText}))
+        : null
+    if (dineout) {
+      await saveConversation(user.telegram_id,text,dineout.text)
+      return NextResponse.json(dineout)
+    }
+    const instamartLookup = text === originalUserText && /\binstamart\b/i.test(text)
+      ? await import('@/lib/commerce/instamart-chat').then(module => module.tryInstamartLookup?.(actor.legacyTelegramId, text)).catch(() => null)
+      : null
+    if (instamartLookup) {
+      await saveConversation(user.telegram_id,text,instamartLookup.text)
+      return NextResponse.json(instamartLookup)
+    }
+    if (text===originalUserText && /^what (?:heading|title) did you find\b/i.test(text)) {
+      const recalled = await import('@/lib/agent/browser-result-recall').then(module => module.tryRecallBrowserMetadata(actor.legacyTelegramId, text))
+      if (recalled) {
+        await saveConversation(user.telegram_id,text,recalled)
+        return NextResponse.json({text:recalled,handledBy:'browser-result-recall',readOnly:true,mutated:false})
+      }
+    }
+    const readNamedSwiggyFood = async (request: string, explicitProvider = false) => {
+      if (!/\bswiggy\b/i.test(request) || /\b(?:instamart|dineout)\b/i.test(request)) return null
+      return import('@/lib/commerce/swiggy-food-chat').then(m => m.trySwiggyFoodChat({ telegramId: actor.legacyTelegramId, text: request, explicitProvider }))
+        .catch((err: any) => { console.error('SWIGGY_FOOD_CHAT_FAILED:', String(err?.message || err).slice(0, 160)); return null })
+    }
+    const checkedFoodText = text === originalUserText ? text : null
+    const namedSwiggyFood = checkedFoodText === null ? null : await readNamedSwiggyFood(checkedFoodText, true)
+    if (namedSwiggyFood) {
+      __trace.mark('swiggy-food')
+      await saveConversation(user.telegram_id,text,namedSwiggyFood.text)
+      return NextResponse.json(namedSwiggyFood)
+    }
     // Context-first brain (lib/agent/brain.ts), same as WhatsApp: context before keyword rules. Canary users only.
     // Cheap env gate first: strict route harnesses (and previews) never load the module.
     if(!callCommand&&(globalThis as any).process?.env?.GOGO_BRAIN!=='off'&&((globalThis as any).process?.env?.GOGO_BRAIN_USERS||(globalThis as any).process?.env?.VERCEL_ENV==='production')){
-      const brain:any=await import('@/lib/agent/brain').then(m=>m.runBrain({phone:String(user.whatsapp_id||''),telegramId:Number(user.telegram_id),text,name:user.name||null,timezone:(user as any).timezone||null,userId:String(actor.userId||''),whatsappId:String(user.whatsapp_id||''),surface:'web'})).catch((err:any)=>{console.error('BRAIN_FAILED:',String(err?.message||err).slice(0,160));return null})
+      const brain:any=await import('@/lib/agent/brain').then(m=>m.runBrain({phone:String(user.whatsapp_id||''),telegramId:Number(user.telegram_id),text,name:user.name||null,timezone:(user as any).timezone||null,userId:String(actor.userId||''),whatsappId:String(user.whatsapp_id||''),surface:'web',directLiteral:text===originalUserText})).catch((err:any)=>{console.error('BRAIN_FAILED:',String(err?.message||err).slice(0,160));return null})
       if(brain?.reply){
         await saveConversation(user.telegram_id,text,brain.reply)
         const isDiagnostic=brain.handledBy==='system-diagnostic'||brain.handledBy==='system-diagnostic-clarify'
@@ -452,8 +665,7 @@ async function handleChatPost(req: NextRequest) {
       return NextResponse.json(instamart)
     }
     // 22 Nov: Swiggy Food (read-only search and menu, then the Swiggy app). Returns null while Swiggy access is off.
-    const swiggyFoodChat:any=(/\bswiggy\b/i.test(text)&&!/\b(?:instamart|dineout)\b/i.test(text))?await import('@/lib/commerce/swiggy-food-chat').catch(()=>null):null
-    const swiggyFood=typeof swiggyFoodChat?.trySwiggyFoodChat==='function'?await Promise.resolve().then(()=>swiggyFoodChat.trySwiggyFoodChat({telegramId:actor.legacyTelegramId,text})).catch((err:any)=>{console.error('SWIGGY_FOOD_CHAT_FAILED:',String(err?.message||err).slice(0,160));return null}):null
+    const swiggyFood = text === checkedFoodText ? null : await readNamedSwiggyFood(text)
     __trace.mark('swiggy-food')
     if(swiggyFood){
       await saveConversation(user.telegram_id,text,swiggyFood.text)
@@ -485,8 +697,9 @@ async function handleChatPost(req: NextRequest) {
         return NextResponse.json({text:out,handledBy:'day-plan',status:'completed'})
       }
     }
+    // Dated stay requests skip this shortcut (mirrors lib/agent/dated-stay.ts, inlined because route harnesses stub imports).
     // Local places ("Suggest 3 South Indian restaurants in Rajajinagar"): Google local results, in the area asked.
-    if(text.length<=200&&(/^(?:(?:a|an|the|some|good|best|top|nice|cheap|open|veg|non-veg|\d{1,2})\s+){0,3}\b(restaurants?|caf(?:e|é)s?|coffee (?:shops?|places?)|bars?|pubs?|breweries|brewery|bakery|bakeries|places? to eat|dhabas?|darshinis?|mess(?:es)?|biryani|dosa|pizza|burgers?|ice ?cream|desserts?|sweets? shops?|gyms?|salons?|spas?|parks?|hospitals?|clinics?|pharmac(?:y|ies)|chemists?|hotels?|stays?|co-?working spaces?|malls?|supermarkets?|barbers?|barber ?shops?|dentists?|dental clinics?|doctors?|pediatricians?|dermatologists?|physiotherapists?|plumbers?|electricians?|carpenters?|mechanics?|car service(?: centres?| centers?)?|bike service(?: centres?| centers?)?|tailors?|laundr(?:y|ies)|dry cleaners?|vets?|veterinar(?:y|ians?)(?: clinics?)?|pet shops?|opticians?|florists?|atms?|petrol (?:pumps?|bunks?)|ev chargers?|charging stations?)\b\s*(?:near|nearby|in|around|close to)\b/i.test(text)||text.length<=200&&/^(?:please\s+)?(?:can you\s+|could you\s+)?(?:suggest|recommend|find|show|list|give me|what are|which are|any|best|top|good|nice|where can i)\b/i.test(text)&&/\b(?:restaurants?|caf|bars?\b|pubs?|bakery|bakeries|dhaba|darshini|biryani|dosa|pizza|gyms?|salons?|spas?|hospitals?|clinics?|pharmac|hotels?|malls?|supermarkets?|places? to eat|coffee|brewer|ice ?cream|dessert|barber|dentist|dental|doctor|pediatrician|dermatologist|physio|plumber|electrician|carpenter|mechanic|car service|bike service|tailor|laundr|dry clean|vets?\b|veterinar|pet shop|optician|florist|atms?\b|petrol|ev charg|charging station)/i.test(text)&&(/\b(?:in|near|around|at)\s+[a-z]/i.test(text)||/\b(?:nearby|near\s+by|close\s+by)\b/i.test(text))&&!/\b(?:shows?|showtimes?|movies?|films?|screening|tickets?|seats?|playing)\b/i.test(text))){
+    if(text.length<=200&&!(/\b(?:hotels?|stays?|resorts?|homestays?|hostels?)\b/i.test(text)&&/\b\d{1,2}(?:st|nd|rd|th)?\s*(?:to|-|–|until|till)\s*\d{1,2}(?:st|nd|rd|th)?\s+[a-z]{3,9}\b|\b\d{4}-\d{2}-\d{2}\b|\b\d+\s+adults?\b|\bper\s+night\b|\bcheck[\s-]?(?:in|out)\b/i.test(text))&&(/^(?:(?:a|an|the|some|good|best|top|nice|cheap|open|veg|non-veg|\d{1,2})\s+){0,3}\b(restaurants?|caf(?:e|é)s?|coffee (?:shops?|places?)|bars?|pubs?|breweries|brewery|bakery|bakeries|places? to eat|dhabas?|darshinis?|mess(?:es)?|biryani|dosa|pizza|burgers?|ice ?cream|desserts?|sweets? shops?|gyms?|salons?|spas?|parks?|hospitals?|clinics?|pharmac(?:y|ies)|chemists?|hotels?|stays?|co-?working spaces?|malls?|supermarkets?|barbers?|barber ?shops?|dentists?|dental clinics?|doctors?|pediatricians?|dermatologists?|physiotherapists?|plumbers?|electricians?|carpenters?|mechanics?|car service(?: centres?| centers?)?|bike service(?: centres?| centers?)?|tailors?|laundr(?:y|ies)|dry cleaners?|vets?|veterinar(?:y|ians?)(?: clinics?)?|pet shops?|opticians?|florists?|atms?|petrol (?:pumps?|bunks?)|ev chargers?|charging stations?)\b\s*(?:near|nearby|in|around|close to)\b/i.test(text)||text.length<=200&&/^(?:please\s+)?(?:can you\s+|could you\s+)?(?:suggest|recommend|find|show|list|give me|what are|which are|any|best|top|good|nice|where can i)\b/i.test(text)&&/\b(?:restaurants?|caf|bars?\b|pubs?|bakery|bakeries|dhaba|darshini|biryani|dosa|pizza|gyms?|salons?|spas?|hospitals?|clinics?|pharmac|hotels?|malls?|supermarkets?|places? to eat|coffee|brewer|ice ?cream|dessert|barber|dentist|dental|doctor|pediatrician|dermatologist|physio|plumber|electrician|carpenter|mechanic|car service|bike service|tailor|laundr|dry clean|vets?\b|veterinar|pet shop|optician|florist|atms?\b|petrol|ev charg|charging station)/i.test(text)&&(/\b(?:in|near|around|at)\s+[a-z]/i.test(text)||/\b(?:nearby|near\s+by|close\s+by)\b/i.test(text))&&!/\b(?:shows?|showtimes?|movies?|films?|screening|tickets?|seats?|playing)\b/i.test(text))){
       const pl:any=await import('@/lib/agent/places-context').catch(()=>null)
       const out=pl?.answerPlacesWithContext?await Promise.resolve().then(()=>pl.answerPlacesWithContext({text,telegramId:String(user.telegram_id)})).catch(()=>null):null
       if(typeof out==='string'&&out){
@@ -542,6 +755,16 @@ async function handleChatPost(req: NextRequest) {
     }else if(pendingAnswer){
       await saveConversation(user.telegram_id,text,pendingAnswer.text)
       return NextResponse.json(pendingAnswer)
+    }
+    // A live Gmail draft needs a bound approval before model routing can answer this follow-up.
+    if (/^send (?:it|this reply)[.!?]*$/i.test(String(body?.text || '').trim()) &&
+        /^send (?:it|this reply)[.!?]*$/i.test(text.trim())) {
+      const {tryRunGmailSendCommand} = await import('@/lib/agent/gmail-send')
+      const approval = await tryRunGmailSendCommand({actor,text:text.trim().replace(/[.!?]+$/, '')})
+      if (approval) {
+        await saveConversation(user.telegram_id,text,approval.text)
+        return NextResponse.json(approval)
+      }
     }
     const inboxReplyRead = await handleInboxReplyRead({actor,text})
     __trace.mark('inboxReplyRead')
@@ -617,6 +840,34 @@ async function handleChatPost(req: NextRequest) {
       if(exported){
         await saveConversation(user.telegram_id,text,exported)
         return NextResponse.json({runId:'memory-export',status:'completed',capability:'orchestrator',risk:'low',readOnly:true,mutated:false,text:exported,handledBy:'memory-export'})
+      }
+    }
+    // Use the same verified memory writes as WhatsApp, ahead of paid chat routing.
+    // A forget receipt contains the removed text, so it must not go back into conversation history.
+    if (text === originalUserText && /^(?:forget\s|(?:delete|remove|clear)\s|(?:turn\s+)?memory\s)/i.test(text)) {
+      const { isMemoryMutationCommand, buildMemoryControlReply } = await import('@/lib/bot/handlers/memory-control')
+      if (isMemoryMutationCommand(text)) {
+        const { detectPreferenceForget } = await import('@/lib/bot/handlers/preferences')
+        if (!detectPreferenceForget(text)) {
+          const owner = Number(session.telegramId)
+          if (!Number.isSafeInteger(owner) || String(owner) !== session.telegramId) {
+            return NextResponse.json({ error: 'memory_owner_unavailable' }, { status: 422 })
+          }
+          const reply = await buildMemoryControlReply(owner, text)
+          return NextResponse.json({ text: reply, handledBy: 'memory-control' }, { headers: { 'Cache-Control': 'no-store' } })
+        }
+      }
+    }
+    if (text === originalUserText && /^(?:what (?:did i save|have i saved)|(?:show|find) (?:my )?notes?|search (?:my )?memory)\b/i.test(text)) {
+      const { savedPersonalNotesQuery, readSavedPersonalNotes } = await import('@/lib/bot/handlers/memory-control')
+      const query = savedPersonalNotesQuery(text)
+      if (query) {
+        const owner = Number(session.telegramId)
+        if (!Number.isSafeInteger(owner) || String(owner) !== session.telegramId) {
+          return NextResponse.json({ error: 'memory_owner_unavailable' }, { status: 422 })
+        }
+        const reply = await readSavedPersonalNotes(owner, query)
+        return NextResponse.json({ text: reply, handledBy: 'saved-notes' }, { headers: { 'Cache-Control': 'no-store' } })
       }
     }
     // "Track my orders" (6 Nov, owner): open orders from the shops' emails in Gmail, read-only.
@@ -1093,6 +1344,7 @@ async function handleChatPost(req: NextRequest) {
       userName: user.name || 'Gogo',
       messageType: 'text',
       messageId: shadowEventId,
+      memorySource:text===String(body?.text||'').trim().slice(0,2000)?'direct':'derived',memorySurface:'dashboard',
       semantic: webObservation?.jev,
       approxLocation: parseApproxLocation(body?.location),
       pendingQuestionChecked,
@@ -1110,7 +1362,7 @@ async function handleChatPost(req: NextRequest) {
 
     return NextResponse.json({
       text: safeReplyText(result.text),
-      mediaUrl: result.mediaUrl || null,
+      mediaUrl: result.audioId ? '/api/dashboard/chat?audio=' + result.audioId : result.mediaUrl || null,
       mediaType: result.mediaType || null,
       handledBy: result.handledBy || 'same-brain',
     })

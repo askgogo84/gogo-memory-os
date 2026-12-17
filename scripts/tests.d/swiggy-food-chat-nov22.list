@@ -1,1 +1,2 @@
 npx tsx scripts/verify-swiggy-food-chat-nov22.mts
+npx tsx scripts/verify-swiggy-dineout-chat.mts

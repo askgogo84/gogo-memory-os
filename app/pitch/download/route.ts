@@ -1,4 +1,6 @@
-const PPTX_URL = 'https://qenhjcooyecmatwducpu.supabase.co/storage/v1/object/public/pitch-assets/askgogo-2026/AskGogo_Investor_Deck.pptx'
+// 10 Dec: the database is moving region (new project address). The address comes from the same setting the rest of
+// the app uses, so a move needs no code change. The old address stays as the fallback until the setting is present.
+const PPTX_URL = `${(process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://qenhjcooyecmatwducpu.supabase.co').replace(/\/+$/, '')}/storage/v1/object/public/pitch-assets/askgogo-2026/AskGogo_Investor_Deck.pptx`
 
 export const runtime = 'nodejs'
 export const dynamic = 'force-dynamic'

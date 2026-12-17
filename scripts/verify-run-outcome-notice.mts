@@ -300,6 +300,7 @@ function runtimeHarness(stepStatus: 'completed' | 'failed') {
     './approval-binding': { assertApprovalBinding: () => { throw Error('Unexpected runtime approval use') } },
     './approval-ttl': { isApprovalExpired: () => { throw Error('Unexpected runtime approval use') } },
     './specialist-registry': { selectSpecialistRoute: () => ({ primary: 'research', supporting: [] }) },
+    './governed-run-context': { currentGovernedRun: () => null, currentGovernedForeground: () => null },
     './run-notify': { notifyRunOutcome: async (run: any) => { notified.push(run); return { status: 'sent' } } },
   })
   const actor = { userId: 'u', legacyTelegramId: 123, whatsappId: 'inert', name: 'Fixture' }

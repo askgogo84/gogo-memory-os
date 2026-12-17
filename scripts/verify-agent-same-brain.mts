@@ -72,18 +72,30 @@ console.log('✅ Agent planner dispatch uses bounded Workspace reads + real Gmai
     '@/lib/bot/memory-redaction': { redactSecretShapedText: (value: string) => value },
     '@/lib/email/attention-store': { buildAttentionCard: async () => ({ text: 'Unrelated digest' }) },
     '@/lib/bot/handlers/followup-state': { clearFollowupState: async () => {}, saveFollowupState: async () => {} },
+    '@/lib/feature-intents-legacy': { routeFeatureIntent: async () => 'fixture public lookup' },
     './google-workspace-read': {
-      searchWorkspaceEmails: async (receivedActor: typeof actor, query: string, options: { includeMailbox?: boolean }) => {
+      searchWorkspaceContacts: async () => assert.fail('Public-only research must not search private Contacts'),
+      searchWorkspaceEmails: async (receivedActor: typeof actor, query: string, options: { includeMailbox?: boolean; attentionOnly?: boolean }) => {
         assert.equal(receivedActor, actor)
         searches.push(query)
         if (!readingAllowed) throw new Error('workspace_email_reading_disabled')
         if (query.endsWith(' update')) return { messages: [] }
-        return { messages: [{ id: 'msg', threadId: '1ab234cd567ef890', mailbox: options.includeMailbox ? 'second@example.test' : undefined, from: 'Fixture vendor', date: '13 Nov 2026', subject: 'Developer onboarding', snippet: 'Fixture evidence' }] }
+        const message = { id: 'msg', threadId: '1ab234cd567ef890', mailbox: options.includeMailbox ? 'second@example.test' : undefined, from: 'Fixture vendor', date: '13 Nov 2026', subject: 'Developer onboarding', snippet: 'Fixture evidence' }
+        return { messages: options.attentionOnly ? [message, message, message, { ...message, subject: 'Hidden fourth result' }] : [message] }
       },
     },
   }
   const code = ts.transpileModule(sameBrain, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
   runInNewContext(code, { exports, console, require: (name: string) => dependencies[name] || {} })
+  const publicShop = 'Find a 50 ml Chanel Chance Eau Tendre Eau de Toilette in India from the brand or an authorized retailer. Give exact product links, price and delivery charges where stated. Read public pages only. Do not add to a cart, buy, hold, or contact anyone.'
+  const routed = await exports.dispatchThroughSameBrain({ actor, text: publicShop, internalStep: true })
+  assert.equal(routed.text,'fixture public lookup')
+  assert.deepEqual(searches,[])
+  const countQuery = 'Search connected Gmail for the exact subject Cobalt Kite QA fixture 1202. Return only the number of exact matches. Do not mark anything read, send mail, or change Gmail.'
+  assert.equal(await exports.tryExplicitGmailSearch(actor,countQuery),'Exact matches: 0.')
+  assert.equal(await exports.tryExplicitGmailSearch(actor,countQuery.replace('Cobalt Kite QA fixture 1202','Developer onboarding')),'Exact matches: 1.')
+  assert.equal(await exports.tryExplicitGmailSearch(actor,countQuery + ' Then send an email.'),null)
+  searches.length=0
   const explicit = 'Search my Gmail for the Swiggy MCP developer onboarding update.'
   const reply = await exports.tryExplicitGmailSearch(actor, explicit + ' Give the sender organization, date and a short status, plus a link to the source thread. Read only. Do not send or create a draft.')
   const exactQuery = 'Search my Gmail the Swiggy MCP developer onboarding update'
@@ -115,9 +127,13 @@ console.log('✅ Agent planner dispatch uses bounded Workspace reads + real Gmai
     assert.equal(await exports.tryExplicitGmailSearch(actor, query), null, query)
   }
   assert.equal(searches.length, 7, 'mixed actions never enter the private search handler')
+  const dated = await exports.tryExplicitGmailSearch(actor, 'Search my Gmail for unread messages from the last two days. Show up to three that need my attention.')
+  assert.equal(searches.at(-1), 'Search my Gmail unread messages from the last two days')
+  assert.equal(dated.match(/Fixture evidence/g)?.length, 3)
+  assert.doesNotMatch(dated, /Hidden fourth result/)
   readingAllowed = false
   assert.match(await exports.tryExplicitGmailSearch(actor, explicit), /reading is disabled/)
-  assert.equal(searches.length, 8, 'a consent error never retries the read')
+  assert.equal(searches.length, 9, 'a consent error never retries the read')
   const dashboard = readFileSync('app/api/dashboard/chat/route.ts', 'utf8')
   assert.ok(dashboard.indexOf('m.tryExplicitGmailSearch(actor, text)') > dashboard.indexOf('await resolveAgentActor('))
   assert.ok(dashboard.indexOf('m.tryExplicitGmailSearch(actor, text)') > dashboard.indexOf('m.tryEmailAsk(actor,text)'))
@@ -128,7 +144,9 @@ console.log('✅ Agent planner dispatch uses bounded Workspace reads + real Gmai
 // The actual Workspace adapter binds mailbox metadata to the credentials used for that read.
 {
   const exports: any = {}
+  const providerQueries: string[] = []
   const dependencies: Record<string, unknown> = {
+    './governed-run-context': { currentGovernedRun: () => null, currentGovernedForeground: () => null },
     '@/lib/security/email-redaction': { formatEmailSnippet: (value: string) => value, decodeHtmlEntities: (value: string) => value },
     '@/lib/security/google-token-crypto': { decryptGoogleToken: (value: string) => value, hasGoogleTokenEncryptionKey: () => false },
     '@/lib/bot/memory-redaction': { redactSecretShapedText: (value: string) => value },
@@ -155,7 +173,7 @@ console.log('✅ Agent planner dispatch uses bounded Workspace reads + real Gmai
       const endpoint = new URL(url)
       const path = endpoint.pathname
       assert.match(path, /^\/gmail\/v1\/users\/me\/messages(?:\/fixture-entry)?$/)
-      if (!path.endsWith('/fixture-entry')) assert.equal(endpoint.searchParams.get('q'), 'demo readiness newer_than:2y')
+      if (!path.endsWith('/fixture-entry')) providerQueries.push(endpoint.searchParams.get('q') || '')
       return { ok: true, status: 200, json: async () => path.endsWith('/fixture-entry')
         ? { id: 'fixture-entry', threadId: '1ab234cd567ef890', payload: { headers: [] } }
         : { messages: [{ id: 'fixture-entry' }] } }
@@ -166,6 +184,10 @@ console.log('✅ Agent planner dispatch uses bounded Workspace reads + real Gmai
   assert.equal(withLink.messages[0].mailbox, 'second@example.test')
   const normal = await exports.searchWorkspaceEmails(actor, 'Search my Gmail demo readiness')
   assert.equal(Object.hasOwn(normal.messages[0], 'mailbox'), false)
+  await exports.searchWorkspaceEmails(actor, 'Search my Gmail unread messages from the last two days', { attentionOnly: true })
+  await exports.searchWorkspaceEmails(actor, 'Search my Gmail unread messages from the past two days', { attentionOnly: true })
+  const bounded = 'is:unread is:important newer_than:2d in:inbox -category:promotions -category:social -in:spam -in:trash'
+  assert.deepEqual(providerQueries, ['demo readiness newer_than:2y', 'demo readiness newer_than:2y', bounded, bounded])
 }
 
 

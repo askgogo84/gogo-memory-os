@@ -1,0 +1,1 @@
+npx tsx scripts/verify-calendar-stated-duration.mts

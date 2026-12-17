@@ -10,7 +10,7 @@ const PRODUCT_NOUN = /\b(shirts?|t-?shirts?|tees?|polos?|kurtas?|kurtis?|sarees?
 // 7 Nov live: "best standing desk under 15000" had no verb, went to a web answer, and came back with US desks in
 // dollars. A superlative plus a product noun is a product ask too.
 const ASK = /^(?:please\s+)?(?:can you\s+|could you\s+)?(?:find|show|suggest|recommend|get|search(?: for)?|look(?:ing)? for|i (?:want|need)(?: to buy)?|buy|shop for|any good|(?:what(?:'s| is| are)\s+(?:a|the|some)\s+)?(?:best|good|top(?:\s+\d{1,2})?|cheapest|most affordable|value for money|decent)\b(?!\s+(?:way|time|place|restaurant|cafe|area|route))|which)\b/i
-const NOT_DISCOVERY = /\b(compare|comparison|price of|track|watch|alert|order status|my order|delivered|return|refund|recipe|restaurant|swiggy|zomato|instamart|blinkit|zepto|grocer(?:y|ies)|flight|hotel|train|ticket|movie)\b/i
+const NOT_DISCOVERY = /\b(compare|comparison|price of|track|watch|alert|order status|my order|delivered|return|refund|recipe|restaurant|swiggy|zomato|instamart|blinkit|zepto|grocer(?:y|ies)|flights?|hotels?|trains?|tickets?|movies?)\b/i
 
 export type ProductAsk = { query: string; maxPrice: number | null; minPrice: number | null; rated?: boolean }
 // 6 Nov live: "a standing desk under ₹25,000 with good reviews" searched for titles containing "good reviews". A wish

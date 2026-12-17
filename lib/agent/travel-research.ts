@@ -7,6 +7,7 @@ import { searchWebResults, type WebSearchResult } from '@/lib/web-search'
 import { searchCreditIQLiveFlights } from '@/lib/integrations/creditiq-travel'
 import { redactSecretShapedText } from '@/lib/bot/memory-redaction'
 import { formatBrowserFlightResult, formatRoundTripResult, roundTripSearchLink, runLiveFlightBrowserTask } from './travel-browser-task'
+import { limitFlightResultRows } from './flight-pick'
 import { sanitizeBrowserReadDiagnostics, type BrowserReadDiagnostic } from './browser-read-diagnostics'
 import {enqueueTravelResearch} from './travel-research-queue'
 import type { CreditIQFlightResult } from '@/lib/integrations/creditiq-travel'
@@ -40,6 +41,7 @@ type TravelContext = {
   nonStop?: boolean
   timeOfDay?: TimeOfDay
   departureCutoff?: DeparturePreference
+  flightOptionLimit?: number
 }
 type DateRelevance = 'matched' | 'unknown' | 'mismatched'
 
@@ -169,6 +171,31 @@ function explicitDateFromText(text:string,now:Date) {
   const numeric = text.match(/\b(\d{1,2})[\/-](\d{1,2})[\/-](20\d{2})\b/)
   return numeric ? valid(Number(numeric[3]),Number(numeric[2])-1,Number(numeric[1])) : null
 }
+export function creditIQHotelQuery(text: string, now = new Date(), timezone = 'Asia/Kolkata') {
+  const today = localTravelDate(now, timezone)
+  const context = buildTravelResearchContext(text, now, timezone)
+  if (context.kind !== 'hotel') return null
+
+  const location = routeText(text).match(/\bhotels?(?:\s+options?)?\s+(?:in|near)\s+([\p{L}][\p{L} .,'-]*?)(?=\s+(?:from|for|on|between|next|this|today|tomorrow|under|below|with)\b|\s+\d|[.!?;]|$)/iu)?.[1].trim().replace(/,$/, '')
+  const destination = placeFrom(location)?.label ?? context.destination?.label
+  if (!destination) return null
+
+  // The last date of an explicit stay is checkout. Relative search windows
+  // (such as "next week") still include their final date.
+  const compact = text.match(/\b(\d{1,2})(?:st|nd|rd|th)?\s*(?:to|[-–—])\s*(\d{1,2})(?:st|nd|rd|th)?\s+([a-z]+(?:\s+20\d{2})?)\b/i)
+  const dated = text.match(/\b(\d{1,2}(?:st|nd|rd|th)?\s+[a-z]+(?:\s+20\d{2})?|20\d{2}-\d{2}-\d{2})\s*(?:to|and|[–—]|\s-\s)\s*(\d{1,2}(?:st|nd|rd|th)?\s+[a-z]+(?:\s+20\d{2})?|20\d{2}-\d{2}-\d{2})\b/i)
+  const range = compact ? [`${compact[1]} ${compact[3]}`, `${compact[2]} ${compact[3]}`] : dated?.slice(1)
+  const year = range?.join(' ').match(/\b20\d{2}\b/)?.[0]
+  const parseRangeDate = (value: string) => explicitDateFromText(year && !/\b20\d{2}\b/.test(value) ? `${value} ${year}` : value, today)
+  const checkin = range ? parseRangeDate(range[0]) : context.startDate
+  if (!checkin || checkin < isoDay(today)) return null
+  const checkout = range
+    ? parseRangeDate(range[1])
+    : isoDay(new Date(Date.parse(`${context.endDate ?? checkin}T00:00:00Z`) + 86400000))
+  if (!checkout || checkout <= checkin) return null
+  return { destination, checkin, checkout, adults: travellersFrom(text).adults ?? 1 }
+}
+
 // "next Friday", "this Friday", "on Friday", "Friday": the next such day after today (same rule as the
 // calendar's weekdayDateParts). 20 Oct live: "flights from Bangalore to Delhi next Friday" asked for the date.
 const WEEKDAY_NAMES=['sunday','monday','tuesday','wednesday','thursday','friday','saturday']
@@ -182,7 +209,7 @@ export function weekdayTravelDate(text:string,today:Date):string|null{
   return isoDay(new Date(Date.UTC(today.getUTCFullYear(),today.getUTCMonth(),today.getUTCDate()+ahead)))
 }
 function normalizeWhen(text:string,now=new Date()):{label:string;search:string;startDate?:string;endDate?:string}{const t=text.toLowerCase();if(/\bday\s+after\s+tomorrow\b/.test(t)){const d=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate()+2));return{label:fmtDate(d),search:fmtDate(d),startDate:isoDay(d),endDate:isoDay(d)}}if(/\bnext week\b/.test(t))return nextWeekRange(now);if(/\bthis week\b/.test(t))return thisWeekRange(now);if(/\bnext month\b/.test(t)){const start=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()+1,1));const end=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth()+2,0));return{label:new Intl.DateTimeFormat('en-GB',{month:'long',year:'numeric',timeZone:'UTC'}).format(start),search:`${fmtDate(start)} ${fmtDate(end)}`,startDate:isoDay(start),endDate:isoDay(end)}}if(/\btoday\b/.test(t)){const d=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate()));return{label:fmtDate(d),search:fmtDate(d),startDate:isoDay(d),endDate:isoDay(d)}}if(/\btomorrow\b/.test(t)){const d=new Date(Date.UTC(now.getUTCFullYear(),now.getUTCMonth(),now.getUTCDate()+1));return{label:fmtDate(d),search:fmtDate(d),startDate:isoDay(d),endDate:isoDay(d)}}const explicit=explicitDateFromText(text,now)||weekdayTravelDate(text,now);if(explicit){const d=new Date(`${explicit}T00:00:00Z`);return{label:fmtDate(d),search:fmtDate(d),startDate:explicit,endDate:explicit}}return{label:'dates not specified',search:`${now.getUTCFullYear()}`}}
-export function buildTravelResearchContext(rawText:string,now=new Date(),timezone='Asia/Kolkata'):TravelContext{const text=String(rawText||'').trim();const t=text.toLowerCase();const kind:'flight'|'hotel'=/\bhotel|hotels\b/.test(t)&&!/\bflight|flights|airfare\b/.test(t)?'hotel':'flight';let origin=placeFrom(extractSegment(text,'from'));let destination=placeFrom(extractSegment(text,'to'));if(kind==='flight'&&(!origin||!destination)){const pair=routeText(text).replace(/^(?:(?:please|find|search|compare|check|look|for|me|a|an|the|cheap|cheapest|available|actual|non-stop|direct|flight|flights|airfare|options)\s+)+/i,'').match(/\b([A-Za-z]{3}|[A-Za-z][A-Za-z .'-]{2,28})\s*(?:→|->| to )\s*([A-Za-z]{3}|[A-Za-z][A-Za-z .'-]{2,28}?)(?=\s+(?:next|this|tomorrow|on|for|under|below|with|one-way|round-trip)\b|\s+\d|$)/i);if(pair&&!/\b(?:compare|search|research|find|check|flights?|book|pay)\b/i.test(pair[1])){origin||=placeFrom(pair[1]);destination||=placeFrom(pair[2])}}if(kind==='flight'&&!destination){const before=text.match(/([A-Za-z][A-Za-z .'-]{1,30}?)\s+(?:flights?|airfare|fares?|tickets?)\b/i)?.[1];if(before){const filler=/^(?:check|find|search|show|get|need|want|any|cheap|cheapest|best|the|a|an|me|for|my|our|some|good|latest|current|live|actual|available|direct|non-?stop|domestic|international|one-?way|round-?trip|return|please|and|or|also)$/i;const words=before.trim().split(/\s+/).filter(w=>!filler.test(w));const two=words.slice(-2).join(' ').toLowerCase(),one=words.slice(-1).join(' ').toLowerCase();const hit=PLACES[two]?two:PLACES[one]?one:(one.length>2?one:'');const candidate=placeFrom(hit);if(candidate&&(!origin||candidate.label!==origin.label))destination=candidate}}if(kind==='hotel'&&!destination)destination=placeFrom(extractSegment(text,'in'));const when=normalizeWhen(text,localTravelDate(now,timezone));const routeLabel=origin&&destination?`${origin.code||origin.label} → ${destination.code||destination.label}`:destination?destination.label:'Travel search';return{kind,origin,destination,whenLabel:when.label,searchWhen:when.search,routeLabel,startDate:when.startDate,endDate:when.endDate}}
+export function buildTravelResearchContext(rawText:string,now=new Date(),timezone='Asia/Kolkata'):TravelContext{const text=String(rawText||'').trim();const t=text.toLowerCase();const kind:'flight'|'hotel'=/\bhotel|hotels\b/.test(t)&&!/\bflight|flights|airfare\b/.test(t)?'hotel':'flight';let origin=placeFrom(extractSegment(text,'from'));let destination=placeFrom(extractSegment(text,'to'));if(kind==='flight'&&(!origin||!destination)){const pair=routeText(text).replace(/^(?:(?:please|find|search|compare|check|look|for|me|a|an|the|cheap|cheapest|available|actual|non-stop|direct|flight|flights|airfare|options)\s+)+/i,'').match(/\b([A-Za-z]{3}|[A-Za-z][A-Za-z .'-]{2,28})\s*(?:→|->| to )\s*([A-Za-z]{3}|[A-Za-z][A-Za-z .'-]{2,28}?)(?=\s+(?:next|this|tomorrow|on|for|under|below|with|one-way|round-trip)\b|\s+\d|$)/i);if(pair&&!/\b(?:compare|search|research|find|check|flights?|book|pay)\b/i.test(pair[1])){origin||=placeFrom(pair[1]);destination||=placeFrom(pair[2])}}if(kind==='flight'&&!destination){const before=text.match(/([A-Za-z][A-Za-z .'-]{1,30}?)\s+(?:flights?|airfare|fares?|tickets?)\b/i)?.[1];if(before){const filler=/^(?:check|find|search|show|get|need|want|any|cheap|cheapest|best|the|a|an|me|for|my|our|some|good|latest|current|live|actual|available|direct|non-?stop|domestic|international|one-?way|round-?trip|return|please|and|or|also)$/i;const words=before.trim().split(/\s+/).filter(w=>!filler.test(w));const two=words.slice(-2).join(' ').toLowerCase(),one=words.slice(-1).join(' ').toLowerCase();const hit=PLACES[two]?two:PLACES[one]?one:(one.length>2?one:'');const candidate=placeFrom(hit);if(candidate&&(!origin||candidate.label!==origin.label))destination=candidate}}if(kind==='hotel'){/* 3 Dec production: "...for 18 to 20 December" made the stay dates look like a route, so the fallback searched for "Travel search". A stay names its place after "hotel(s) in/near"; "to" is never its destination. */const stay=routeText(text).match(/\bhotels?(?:\s+options?)?\s+(?:in|near)\s+([\p{L}][\p{L} .,'-]*?)(?=\s+(?:from|for|on|between|next|this|today|tomorrow|under|below|with)\b|\s+\d|[.!?;]|$)/iu)?.[1].trim().replace(/,$/,'');destination=placeFrom(stay)||placeFrom(extractSegment(text,'in'))||undefined;origin=undefined}const when=normalizeWhen(text,localTravelDate(now,timezone));const routeLabel=origin&&destination?`${origin.code||origin.label} → ${destination.code||destination.label}`:destination?destination.label:'Travel search';return{kind,origin,destination,whenLabel:when.label,searchWhen:when.search,routeLabel,startDate:when.startDate,endDate:when.endDate}}
 // 20 Oct live: "Movies showing near Rajajinagar this Sunday evening" was read as the answer to an open flight
 // question (its "evening" looked like a departure time) and got "Please send the travel date". A reply that names
 // another topic, or is a long sentence with no travel word, is a new request and routes normally.
@@ -233,11 +260,19 @@ export function flightSearchPreferences(text: string) {
   const adultText = text.match(/\b(\d+|one|two|three|four|five|six|seven|eight|nine)\s+adults?\b/i)?.[1]?.toLowerCase()
   const adults = adultText ? words[adultText] ?? Number(adultText) : 1
   const departureCutoff = departureCutoffFrom(text)
+  const flightOptionLimit = flightOptionLimitFrom(text)
   const timeOfDay = timeOfDayFrom(text, !departureCutoff)
   const dates = text.match(/\bround trip\b.*?\bdeparting (\d{4}-\d{2}-\d{2}) returning (\d{4}-\d{2}-\d{2})\b/i)
   return {cabin, adults, nonStop: /\b(?:non[- ]?stop|direct flights?)\b/i.test(text), ...(timeOfDay ? { timeOfDay } : {}),
     ...(departureCutoff ? { departureCutoff } : {}),
+    ...(flightOptionLimit ? { flightOptionLimit } : {}),
     ...(dates ? { roundTrip: true, startDate: dates[1], returnDate: dates[2] } : {})}
+}
+
+function flightOptionLimitFrom(text: string): number | undefined {
+  const count = text.match(/\b(?:show|list|give|find|compare|return)\s+(?:me\s+)?(?:(?:up to|only|the|top|best|cheapest)\s+)*(\d{1,2}|one|two|three|four|five|six|seven|eight|nine)\s+(?:(?:non[- ]?stop|direct|cheapest|verified|flight)\s+)*(?:flights?|departures?|options?|fares?)\b/i)?.[1]
+  const limit = countOf(count)
+  return limit && Math.min(limit, 5) || undefined
 }
 
 export function timeOfDayFrom(text: string, inferLateCutoff = true): TimeOfDay | undefined {
@@ -356,6 +391,17 @@ function formatLiveFlight(value:CreditIQFlightResult,index:number){const price=v
 async function tryCreditIQLive(context:TravelContext,actor:AgentActor){if(context.kind!=='flight'||!context.origin?.code||!context.destination?.code||!context.startDate)return null;const live=await searchCreditIQLiveFlights({from:context.origin.code,to:context.destination.code,date:context.startDate,dateTo:context.endDate||context.startDate,cabin:context.cabin||'economy',adults:context.adults||1,userLinkId: actor.creditiqUserId || null});return live ? {...live,flights:verifiedProviderFlights(live.flights,context)} : null}
 
 export async function tryRunTravelResearch(params:{actor:AgentActor;surface:AgentSurface;text:string}) {
+  // 3 Dec: chat could never report a verified hotel rate (web fallback only). Dated stay requests ask the hotel
+  // inventory API first; any miss (no key, no place, no offers, error) falls through to the queued research.
+  if (/\bhotels?\b/i.test(params.text)) {
+    try {
+      const { tryRunLiveHotelResearch } = await import('./live-hotel-research')
+      const live = await tryRunLiveHotelResearch(params)
+      if (live) return live as unknown as Awaited<ReturnType<typeof enqueueTravelResearch>>
+    } catch (error) {
+      console.warn('LITEAPI_HOTELS_UNAVAILABLE:', JSON.stringify({reason: 'threw', name: error instanceof Error ? error.name : 'unknown'}))
+    }
+  }
   return enqueueTravelResearch(params)
 }
 
@@ -420,7 +466,7 @@ export async function executeTravelResearch(params:{actor:AgentActor;surface:Age
       if(browserTask?.options?.length){
         const completedAt = new Date().toISOString()
         const timedBrowser = filterFlightDepartureTimes(browserTask.options, flight => flight.departure, context)
-        const top = timedBrowser.rows.slice(0,8)
+        const top = limitFlightResultRows(timedBrowser.rows, context.flightOptionLimit, Boolean(context.roundTrip && context.returnDate))
         const sourceUrl = browserTask.browser?.sourceUrl || browserTask.browser?.url || ''
         const results = top.length === 0 ? '' : context.roundTrip && context.returnDate
           ? formatRoundTripResult(context,top,sourceUrl)
@@ -458,6 +504,7 @@ export type FlightBrief = {
   nonStop?: boolean
   timeOfDay?: TimeOfDay | 'any'
   departureCutoff?: DeparturePreference
+  flightOptionLimit?: number
   useDefaults?: boolean
   /** The person asked to watch or be alerted about fares; Gogo can't watch fares yet, so it says so. */
   watchAsked?: boolean
@@ -565,6 +612,8 @@ export function parseFlightBriefText(raw: string, now = new Date(), timezone = '
   if (cabin) brief.cabin = cabin
   if (/\b(?:non[\s-]*stop|direct\s+flights?)\b/i.test(text)) brief.nonStop = true
   const cutoff = departureCutoffFrom(text)
+  const optionLimit = flightOptionLimitFrom(text)
+  if (optionLimit) brief.flightOptionLimit = optionLimit
   if (cutoff) brief.departureCutoff = cutoff
   const tod = timeOfDayFrom(text, !cutoff)
   if (tod) brief.timeOfDay = tod
@@ -691,15 +740,16 @@ export function flightLegs(brief: FlightBrief): FlightLeg[] {
   const partOfDay = b.timeOfDay && b.timeOfDay !== 'any' ? `, departing in the ${b.timeOfDay}` : ''
   const cutoff = b.departureCutoff && b.departureCutoff !== 'invalid' ? `, departing ${cutoffLabel(b.departureCutoff)}` : ''
   const timing = partOfDay + cutoff
+  const shortlist = b.flightOptionLimit ? ` Show up to ${b.flightOptionLimit} flight options.` : ''
   const make = (from: string, to: string, date: string): FlightLeg => ({
     from, to, date, label: `${from} to ${to}, ${dayLabel(date)}`,
-    text: `Compare ${b.nonStop ? 'non-stop ' : ''}flights from ${from} to ${to} on ${date} for ${adults} adult${adults === 1 ? '' : 's'} in ${CABIN_TEXT[b.cabin!]}${timing}. Research only; do not book or pay.`,
+    text: `Compare ${b.nonStop ? 'non-stop ' : ''}flights from ${from} to ${to} on ${date} for ${adults} adult${adults === 1 ? '' : 's'} in ${CABIN_TEXT[b.cabin!]}${timing}.${shortlist} Research only; do not book or pay.`,
   })
   const origin = b.originCode || b.originLabel || ''
   const destination = b.destinationCode || b.destinationLabel || ''
   // 17 Oct: a round trip is ONE search for the exact dates (Google returns the round-trip total).
   if (b.tripType === 'round_trip' && b.returnDate) return [{ from: origin, to: destination, date: b.departDate!, label: `${origin} to ${destination}, ${dayLabel(b.departDate!)} and back ${dayLabel(b.returnDate)}`,
-    text: `Compare ${b.nonStop ? 'non-stop ' : ''}round trip flights from ${origin} to ${destination} departing ${b.departDate} returning ${b.returnDate} for ${adults} adult${adults === 1 ? '' : 's'} in ${CABIN_TEXT[b.cabin!]}${timing}. Research only; do not book or pay.` }]
+    text: `Compare ${b.nonStop ? 'non-stop ' : ''}round trip flights from ${origin} to ${destination} departing ${b.departDate} returning ${b.returnDate} for ${adults} adult${adults === 1 ? '' : 's'} in ${CABIN_TEXT[b.cabin!]}${timing}.${shortlist} Research only; do not book or pay.` }]
   return [make(origin, destination, b.departDate!)]
 }
 

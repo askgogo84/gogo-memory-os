@@ -133,12 +133,19 @@ export function isGeneralInboxDigest(text:string){
   return !/\bfrom\s+[a-z0-9]|\babout\s+\w|\bregarding\b|\bsubject\b|\battach|\bbrief\b|\bpdf\b|\blatest (?:e-?mail|mail) from\b|\bpromo|\bnewsletter|\bsocial\b/.test(t)
 }
 
-async function tryWorkspaceRead(actor:AgentActor,text:string,missionText?:string,explicitMail?:{ includeLinks:boolean; retryQuery?:string }):Promise<string|null> {
+async function tryWorkspaceRead(actor:AgentActor,text:string,missionText?:string,explicitMail?:{ includeLinks:boolean; retryQuery?:string; limit?:number; attentionOnly?:boolean; countExactSubject?:string }):Promise<string|null> {
+  // A public-only lookup may say "don't contact anyone"; that isn't a request to search Contacts.
+  if (/(?:^|[.!?;]\s+)(?:read|use|search)\s+(?:only\s+public\s+(?:pages|sources)|public\s+(?:pages|sources)\s+only)(?=$|[.!?;])/i.test(text)) return null
   try {
     if(isWorkspaceDisconnect(text)) return await disconnectWorkspace(actor)
     if(explicitMail || isEmailRead(text)) {
       // 24 Oct live: "Summarise my unread emails today" listed raw emails with signatures. A general inbox
       // digest (no sender/topic/attachment named) gets the attention card: only what needs the person, and why.
+      // 4 Dec production: "How many unread emails do I have?" got the attention card. A count question gets Gmail's counter.
+      if(!explicitMail && /\b(?:how many|number of|count (?:of )?(?:my |the )?)\b[^?.!]*\b(?:e-?mails?|mails?|inbox)\b/i.test(text) && !/\bfrom\s+[a-z0-9]|\babout\s+\w|\bregarding\b|\bsubject\b/i.test(text)){
+        const gmail:any=await import('@/lib/bot/handlers/gmail-read').catch(()=>null)
+        if(typeof gmail?.buildGmailReadReply==='function')return await gmail.buildGmailReadReply(actor.legacyTelegramId,/\bunread\b/i.test(text)?'unread':'latest',5,undefined,false,false,actor.timezone,true)
+      }
       if(!explicitMail && isGeneralInboxDigest(text)){
         const store:any=await import('@/lib/email/attention-store').catch(()=>null)
         if(store?.buildAttentionCard){
@@ -149,12 +156,18 @@ async function tryWorkspaceRead(actor:AgentActor,text:string,missionText?:string
           catch(err:any){console.error('ATTENTION_DIGEST_FAILED:',String(err?.message||err).slice(0,160))}
         }
       }
-      const searchOptions = { missionText, ...(explicitMail?.includeLinks ? { includeMailbox: true } : {}) }
+      const searchOptions = { missionText, includeMailbox: explicitMail?.includeLinks, attentionOnly: explicitMail?.attentionOnly, exactSubject: explicitMail?.countExactSubject }
       let result=await searchWorkspaceEmails(actor,text,searchOptions)
+      if(explicitMail?.countExactSubject){
+        const subject=explicitMail.countExactSubject.toLowerCase().normalize('NFC')
+        const count=result.messages.filter(message=>String(message.subject).trim().toLowerCase().normalize('NFC')===subject).length
+        return result.hasMore ? 'Exact matches on the first Gmail page: '+count+' (total unverified).' : 'Exact matches: '+count+'.'
+      }
       if(!result.audit && !result.messages.length && explicitMail?.retryQuery){
         result=await searchWorkspaceEmails(actor,explicitMail.retryQuery,searchOptions)
       }
-      await rememberTypedObjects(actor.legacyTelegramId,'email',result.messages.slice(0,5).map((m:any)=>({id:String(m.id),title:String(m.subject||'Email')}))).catch(()=>{})
+      const displayLimit=explicitMail?.limit ?? 5
+      await rememberTypedObjects(actor.legacyTelegramId,'email',result.messages.slice(0,displayLimit).map((m:any)=>({id:String(m.id),title:String(m.subject||'Email')}))).catch(()=>{})
       if(result.audit)return formatWorkspaceEmailAudit(result)
       if(!result.messages.length)return 'I searched your connected Gmail and did not find a matching recent message. I did not invent one.'
 
@@ -175,7 +188,7 @@ async function tryWorkspaceRead(actor:AgentActor,text:string,missionText?:string
 
       const single=wantsSingleLatestEmail(text)
       const byNewest=[...result.messages].sort((a:any,b:any)=>(Date.parse(b.date||'')||0)-(Date.parse(a.date||'')||0))
-      const shown=single?byNewest.slice(0,1):result.messages.slice(0,5)
+      const shown=single?byNewest.slice(0,1):result.messages.slice(0,displayLimit)
       const lines=shown.map((m:any,index:number)=>{
         const date=formatEmailDateIST(m.date),snippet=cleanEmailSnippet(m.snippet)
         const mailbox = String(m.mailbox || '')
@@ -188,7 +201,7 @@ async function tryWorkspaceRead(actor:AgentActor,text:string,missionText?:string
         return `${single?'':`${index+1}. `}${m.subject}\nFrom: ${m.from}${date?`\nReceived: ${date}`:''}${snippet?`\n${snippet}`:''}${threadLink}`
       })
       await clearFollowupState(actor.legacyTelegramId,'gmail_search_results')
-      await saveFollowupState(actor.legacyTelegramId,'gmail_search_results',{messages:result.messages.slice(0,6),created_at:new Date().toISOString()})
+      await saveFollowupState(actor.legacyTelegramId,'gmail_search_results',{messages:explicitMail?.limit ? shown : result.messages.slice(0,6),created_at:new Date().toISOString()})
       if(result.messages.length===1||single){
         await clearFollowupState(actor.legacyTelegramId,'gmail_selected_message')
         await saveFollowupState(actor.legacyTelegramId,'gmail_selected_message',{message:single?shown[0]:result.messages[0],created_at:new Date().toISOString()})
@@ -233,12 +246,23 @@ async function tryWorkspaceRead(actor:AgentActor,text:string,missionText?:string
 export async function tryExplicitGmailSearch(actor: AgentActor, text: string): Promise<string | null> {
   const qualifierBoundary = /(?:(?<=[.!?;])\s+|(?:\s*,\s*(?:(?:and|then|also)\s+)?|\s+(?:and|then|also)\s+)(?=(?:give|show|include|return|read[- ]only|do not send|don['’]t send|never send)\b))(?=(?:[^"“”]*["“][^"“”]*["”])*[^"“”]*$)/i
   const [query, ...qualifiers] = text.trim().split(qualifierBoundary)
-  const search = /^(?:please\s+)?(?:search\s+(?:my\s+)?(?:gmail|inbox)\s+for|find\s+(?:my\s+)?e-?mails?\s+(?:from|about))\s+\S/i
+  const search = /^(?:please\s+)?(?:search\s+(?:my\s+)?(?:(?:connected|my connected)\s+)?(?:gmail|inbox)\s+for|find\s+(?:my\s+)?e-?mails?\s+(?:from|about))\s+\S/i
   const action = /(?:\b(?:and|then|also)\b|[;,\n])\s*(?:(?:and|then|also|please)\s*,?\s+)*(?:send|forward|compose|reply|draft|create|share|publish|open|browse|order|book|delete|cancel|remove|remind|schedule|add|set|update|edit|move|call|buy|pay|submit)\b/i
   const display = /^(?:give|show|include|return)(?: me)? (?:the |a )?(?:sender|date|subject|summary|short status|status|link|source thread)\b/i
+  const boundedDisplay = /^show(?: me)? up to (one|two|three|four|five|[1-5])(?: (?:messages|emails))?( that need my attention)?[.!?]*$/i
   const readOnly = /^(?:read[ -]only|(?:do not|don['’]t|never) (?:send(?: anything| (?:any )?(?:e-?mails?|mail))?|create a draft)(?: or create a draft)?)[.!?]*$/i
+  const exactSubject = query.match(/^(?:please\s+)?search\s+(?:(?:my\s+)?connected\s+|my\s+)?gmail\s+for\s+(?:the\s+)?exact subject\s+(?:["“]([^"”]{1,220})["”]|([^"“”!.?;\n]{1,220}))[.!?]*$/i)
+  const countOnly = qualifiers.some(clause => /^(?:return|show|give)(?:\s+me)?\s+only\s+(?:the\s+)?(?:number|count)\s+of\s+exact matches[.!?]*$/i.test(clause))
+  const countQualifier = /^(?:(?:return|show|give)(?:\s+me)?\s+only\s+(?:the\s+)?(?:number|count)\s+of\s+exact matches|read[- ]only|(?:do not|don't|never)\s+mark anything read(?:,\s*send mail,?\s*or change gmail)?)[.!?]*$/i
+  if (exactSubject && countOnly && qualifiers.every(clause => countQualifier.test(clause))) {
+    const subject = (exactSubject[1] || exactSubject[2]).trim()
+    if (subject && !action.test(subject)) {
+      const reply = await tryWorkspaceRead(actor, query, undefined, {includeLinks:false,countExactSubject:subject})
+      return redactSecretShapedText(reply ?? 'I could not complete that search in your connected Gmail.')
+    }
+  }
   if (!search.test(query) || action.test(query.replace(/["“][^"“”]*["”]/g, '')) ||
-      qualifiers.some(clause => action.test(clause) || (!readOnly.test(clause) && !display.test(clause)))) return null
+      qualifiers.some(clause => action.test(clause) || (!readOnly.test(clause) && !display.test(clause) && !boundedDisplay.test(clause)))) return null
   const utterance = query.replace(/[.!?;]+$/, '')
   const searchText = utterance
     .replace(/^(?:please\s+)?(search\s+(?:my\s+)?(?:gmail|inbox))\s+for\s+/i, '$1 ')
@@ -247,7 +271,11 @@ export async function tryExplicitGmailSearch(actor: AgentActor, text: string): P
   const retryQuery = !/["“]/.test(utterance) && /\b(?:for|about)(?:\s+\S+){3,}\s+update$/i.test(utterance)
     ? searchText.replace(/\s+update$/i, '') : undefined
   const includeLinks = qualifiers.some(clause => /\b(?:link|source thread)\b/i.test(clause))
-  const reply = await tryWorkspaceRead(actor, searchText, undefined, { includeLinks, retryQuery })
+  const bound = qualifiers.map(clause => boundedDisplay.exec(clause)).find(Boolean)
+  const counts: Record<string, number> = {one:1,two:2,three:3,four:4,five:5}
+  const limit = bound ? counts[bound[1].toLowerCase()] || Number(bound[1]) : undefined
+  const attentionOnly = Boolean(bound?.[2])
+  const reply = await tryWorkspaceRead(actor, searchText, undefined, { includeLinks, retryQuery, limit, attentionOnly })
   return redactSecretShapedText(reply ?? 'I could not complete that search in your connected Gmail.')
 }
 
@@ -268,6 +296,11 @@ export async function dispatchThroughSameBrain(params: {
 }): Promise<SameBrainResult> {
   const text = String(params.text || '').trim().slice(0, 2000)
   if (!text) throw new Error('empty_agent_request')
+  if (!params.internalStep && /^search my living knowledge:\s*\S.{0,255}$/i.test(text)) {
+    const {personalKnowledgeQuery,readPersonalKnowledge}=await import('@/lib/living-knowledge/personal')
+    const query=personalKnowledgeQuery(text)
+    if(query)return {text:await readPersonalKnowledge(params.actor.legacyTelegramId,query),handledBy:'same-brain'}
+  }
 
   if (!params.internalStep && /^(?:show\s+)?8mynd intelligence\b/i.test(text)) {
     const { sameBrainIntelligence } = await import('@/lib/intelligence/store')

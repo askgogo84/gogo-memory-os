@@ -26,7 +26,7 @@ function harness() {
   } }
   const exports: any = {}
   const source = ts.transpileModule(readFileSync('lib/agent/autonomous-runtime.ts', 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText
-  runInNewContext(source, { exports, Date, Promise, console, require: (id: string) => { if (id === '@/lib/metering/core') return { runMeteredTask }; if (id === './approval-binding') return approvalBinding; if (id === './approval-ttl') return approvalTtl; if (id === 'node:crypto') return { createHash }; if (id === '@/lib/supabase-admin') return { supabaseAdmin: db }; if (id === './specialist-registry') return { selectSpecialistRoute: () => ({ primary: 'research', supporting: [] }) }; if (id === './run-notify') return { notifyRunOutcome: async () => {} }; throw Error('Unexpected dependency ' + id) } })
+  runInNewContext(source, { exports, Date, Promise, console, require: (id: string) => { if (id === '@/lib/metering/core') return { runMeteredTask }; if (id === './approval-binding') return approvalBinding; if (id === './approval-ttl') return approvalTtl; if (id === 'node:crypto') return { createHash }; if (id === '@/lib/supabase-admin') return { supabaseAdmin: db }; if (id === './specialist-registry') return { selectSpecialistRoute: () => ({ primary: 'research', supporting: [] }) }; if (id === './governed-run-context') return { currentGovernedRun: () => null, currentGovernedForeground: () => null }; if (id === './run-notify') return { notifyRunOutcome: async () => {} }; throw Error('Unexpected dependency ' + id) } })
   return { run, step, tables, rt: exports, execute: (handler: any) => exports.executeAutonomousRun({ actor, runId: 'run', registry: { fixture: handler } }) }
 }
 

@@ -115,6 +115,15 @@ async function getAccessToken(telegramId: number) {
   return await refreshAccessToken(user.google_refresh_token)
 }
 
+// Shows the real length of the event. Inlined (not imported) because this file's test harnesses pin its imports.
+function eventDurationLabel(startIso?: string, endIso?: string): string {
+  const minutes = Math.round((Date.parse(String(endIso)) - Date.parse(String(startIso))) / 60000)
+  if (!Number.isFinite(minutes) || minutes <= 0) return '30 mins'
+  if (minutes < 60) return minutes + ' mins'
+  const hours = Math.floor(minutes / 60), rest = minutes % 60
+  return hours + (hours === 1 ? ' hr' : ' hrs') + (rest ? ' ' + rest + ' mins' : '')
+}
+
 async function addCalendarEventFromPayload(telegramId: number, payload: CalendarCreatePayload) {
   if (!payload?.title || !payload?.startIso || !payload?.endIso) return null
 
@@ -159,7 +168,7 @@ async function addCalendarEventFromPayload(telegramId: number, payload: Calendar
     `✅ *Calendar event added*\n\n` +
     `${payload.title}\n` +
     `${payload.displayTime || formatDisplay(payload.startIso)}\n\n` +
-    `Duration: 30 mins`
+    `Duration: ${eventDurationLabel(payload.startIso, payload.endIso)}`
   )
 }
 

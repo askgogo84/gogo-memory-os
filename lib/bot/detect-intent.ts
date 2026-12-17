@@ -104,7 +104,7 @@ export function isReminderReadQuestion(lower: string): boolean {
 
 // A weather word is a weather question only when the sentence asks for weather. "Rain or shine, I'll be at the
 // gym at 6am" uses the word as an idiom inside a statement about the user's own plans.
-const WEATHER_WORD_RE = /\b(?:weather|temperature|temp|rain|raining|rainfall|forecast)\b/
+const WEATHER_WORD_RE = /\b(?:weather|temperature|temp|rain|raining|rainfall|forecast|storm\s+(?:alerts?|warnings?))\b/
 const WEATHER_IDIOM_RE = /\b(?:rain or shine|rain check|come rain|rain,? hail|come hell)\b/
 const PLAN_STATEMENT_RE = /\b(?:i'll|i will|i am|i'm|we'll|we will|we're|we are|i have|i've|i plan|i'd)\b/
 const WEATHER_ASK_RE = /\?|^(?:what|how|is|are|will|does|do|should|can|could|check|show|tell|give|get)\b|\b(?:how'?s|what'?s|how is|what is|how are|is it|will it|does it|do i need|should i (?:carry|take|bring))\b/
@@ -277,7 +277,11 @@ export function detectIntent(text: string): DetectedIntent {
   // fragments so a codeless "did my flight land on 28 September?" is NOT sent to the dedicated
   // status handler (where an empty flight list would let any dated result be summarised).
   // 28 Oct run: "6E 2134 was delayed 4 hours, check if I qualify for compensation" is a refund/claim ask, not live status.
-  if (!/\b(?:compensation|refund|reimburse(?:ment)?|claim|complain(?:t)?|dgca|passenger rights)\b/i.test(lower) &&
+  // 8 Dec live: "Book Tomorrow land tickets when it opens up 6" was answered as a flight status check. "up 6" read as
+  // flight UP6 and "land" as a landing. A request to book or buy tickets, or one naming Tomorrowland, is never a
+  // status question.
+  if (!/\b(?:book|buy|get|grab)\b[^.?!]{0,60}\b(?:tickets?|passes?)\b|\btomorrow\s?land\b/i.test(lower) &&
+      !/\b(?:compensation|refund|reimburse(?:ment)?|claim|complain(?:t)?|dgca|passenger rights)\b/i.test(lower) &&
       !/\b(remind me|remind to|set (?:a )?reminder|reminder for|alert me|notify me|let me know when|keep me posted|keep (?:me )?tracking|watch (?:this|the|my))\b/i.test(lower) &&
       hasConcreteFlightCode(lower) &&
       /\b(land(?:s|ed|ing)?|arriv(?:e|ed|es|al|ing)|(?:flight )?status|delay(?:ed|s)?|on[- ]time|diverted|departed|take[n]?\s?off|tracker|track(?:ing)?)\b/i.test(lower))

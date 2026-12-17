@@ -55,13 +55,15 @@ assert.match(note, /amounts and dates only where the email states them/)
 assert.match(ea.formatBilling('trials', [], emailBillingAmounts, 60), /found no free-trial emails\. This is an email check, not your bank statement\./)
 console.log('✓ compact list: service, subject, the amount and date the email shows; nothing guessed')
 
-// 4. Wiring: before the brain on both surfaces; the reply-needed reader takes an age.
+// 4. Wiring: preserve the bounded inbox and billing reader before the regular
+// explicit Gmail search. The earlier count-only route has its own strict parser.
 const dash = readFileSync('app/api/dashboard/chat/route.ts', 'utf8'), bridge = readFileSync('lib/agent/whatsapp-bridge.ts', 'utf8')
-assert.ok(dash.indexOf("lib/agent/email-asks") > 0 && dash.indexOf("lib/agent/email-asks") < dash.indexOf("same-brain"), 'dashboard: before the brain')
+const emailAsk = dash.indexOf('m.tryEmailAsk(actor,text)')
+assert.ok(emailAsk > 0 && emailAsk < dash.indexOf('m.tryExplicitGmailSearch(actor, text)'), 'dashboard: email asks precede regular explicit search')
 assert.match(bridge, /VERCEL_ENV\?await import\('\.\/email-asks'\)\.then\(m=>m\.tryEmailAsk\(actor,params\.text\)/)
 const loops = readFileSync('lib/agent/open-loops.ts', 'utf8')
 assert.match(loops, /if\(params\.minAgeDays&&!\(Number\(last\.internalDate\)>0&&Date\.now\(\)-Number\(last\.internalDate\)>=params\.minAgeDays\*86_400_000\)\)return \[\]/)
-console.log('✓ wired before the brain on dashboard and WhatsApp')
+console.log('✓ wired through the bounded email reader on dashboard and WhatsApp')
 
 // 5. Appointments use the saved home area when no place is named.
 const ar = readFileSync('lib/agent/appointment-research.ts', 'utf8')

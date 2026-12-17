@@ -1,4 +1,5 @@
 import { sanitizeBrowserReadDiagnostics } from './browser-read-diagnostics'
+import { retiredRunReason } from './task-lifecycle'
 import { createHash } from 'node:crypto'
 import { sourceBoundReport } from './make-request'
 import { browserFailureSummary } from './browser-failure-notice'
@@ -318,13 +319,21 @@ async function activity(tg:number,runId:string,event:string,message:string,metad
   if(error)console.error('BROWSER_AGENT_ACTIVITY_FAILED:',error.message)
 }
 
+export async function assertBrowserRunGovernance(metadata: { browser_governance_required?: unknown }, owner: string) {
+  if (metadata.browser_governance_required !== true) return
+  const { governedEnabled } = await import('./governed-runtime')
+  if (!governedEnabled('personal', owner)) throw new Error('browser_run_governance_revoked')
+}
+
 async function makeRun(params:{actor:AgentActor;surface:AgentSurface;command:BrowserCommand}){
   const now=new Date().toISOString();const host=new URL(params.command.url).hostname
+  const governanceRequired = (globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT === '1' &&
+    (await import('./governed-runtime')).governedEnabled('personal', String(params.actor.legacyTelegramId))
   const {data,error}=await supabaseAdmin.from('agent_runs').insert({
     telegram_id:String(params.actor.legacyTelegramId),type:'secure_browser',capability:'browser',status:'queued',
     title:`Browser · ${host}`,summary:'Gogo is preparing an isolated browser session.',progress:0,
     why:'This work is isolated from the AskGogo server in a per-user secure computer.',source:params.surface,
-    metadata_json:{plan_type:'secure_browser',url:params.command.url,objective:params.command.objective,mode:params.command.mode,risk:params.command.risk,approval_action:params.command.approvalAction||null,vault_credential_id:params.command.vaultCredentialId||null,flow:params.command.flow||null},
+    metadata_json:{plan_type:'secure_browser',url:params.command.url,objective:params.command.objective,mode:params.command.mode,risk:params.command.risk,approval_action:params.command.approvalAction||null,vault_credential_id:params.command.vaultCredentialId||null,flow:params.command.flow||null,browser_governance_required:governanceRequired},
     started_at:now,updated_at:now,
   }).select('id').single()
   if(error||!data?.id)throw new Error(`browser_run_create_failed:${error?.message||'unknown'}`)
@@ -442,7 +451,7 @@ async function releaseOlderComparisonHandoffs(tg:number,userId:string,exceptRunI
   }
 }
 
-async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:string;command:BrowserCommand;mode:BrowserMode;approved?:boolean;bookingOtp?:string|null;loginCode?:string|null}){
+async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:string;command:BrowserCommand;mode:BrowserMode;approved?:boolean;bookingOtp?:string|null;loginCode?:string|null;resumeRequested?:boolean;resumeHandoffToken?:string}){
   const tg=params.actor.legacyTelegramId
   const sentinel=evaluateAgentSentinel({
     capability:'browser',mode:params.mode,risk:params.command.risk,irreversible:params.mode==='execute',
@@ -453,6 +462,7 @@ async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:strin
   const {data:currentRun,error:currentRunError}=await supabaseAdmin.from('agent_runs').select('metadata_json').eq('id',params.runId).eq('telegram_id',String(tg)).maybeSingle()
   if(currentRunError||!currentRun)throw new Error('browser_handoff_run_unavailable')
   const runMetadata:any=currentRun.metadata_json||{}
+  if (runMetadata.browser_governance_required === true) await assertBrowserRunGovernance(runMetadata, String(tg))
   const persistentCommerce=Boolean(runMetadata.commerce_parent_id||runMetadata.comparison_parent_id)&&params.mode==='read'
   const accountCreation=params.command.flow==='account_creation'
   const providerBooking=params.command.flow==='provider_booking'&&params.mode==='execute'
@@ -460,10 +470,16 @@ async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:strin
   // typed into the same page when the person sends it (16 Oct). Same owner as ordinary reads: same saved cookies.
   const vaultAccountRead=params.mode==='read'&&!persistentCommerce&&(()=>{try{return Boolean(findVaultProviderForDomain(new URL(params.command.url).hostname))}catch{return false}})()
   const persistentAccountSession=accountCreation||providerBooking||vaultAccountRead
+  const handoff=runMetadata.handoff
+  if(params.resumeHandoffToken&&params.resumeHandoffToken!==handoff?.token)throw new Error('browser_resume_not_paused')
+  const resumeManagedSessionId=params.resumeRequested&&params.mode==='read'&&!persistentCommerce&&!persistentAccountSession&&
+    typeof handoff?.token==='string'&&typeof handoff?.releaseUrl==='string'&&
+    typeof handoff?.managedSessionId==='string'&&/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(handoff.managedSessionId)
+    ?handoff.managedSessionId:undefined
   // Launch kill switches (GOGO_BOOKING / GOGO_LOGGED_IN_BROWSER): the one place every secure-browser run passes
   // before a browser starts, including approved runs already queued when the switch was flipped. Nothing is opened.
   const pausedCapability=typeof pausedBrowserCapability==='function'&&pausedBrowserCapability({mode:params.mode,flow:params.command.flow||null,approvalAction:params.command.approvalAction||null,
-    vaultCredentialId:params.command.vaultCredentialId||null,accountSite:vaultAccountRead,
+    vaultCredentialId:params.command.vaultCredentialId||null,accountSite:vaultAccountRead||!!resumeManagedSessionId,
     commerceSession:Boolean(runMetadata.commerce_parent_id)&&!runMetadata.comparison_parent_id,siteSession:Boolean(runMetadata.site_session)})
   if(pausedCapability){
     const text=capabilityPausedText(pausedCapability,{searchLink:params.command.url})
@@ -481,6 +497,13 @@ async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:strin
     ? await (await import('./post-auth-outcome')).inspectPostAuthRun(String(tg),params.runId,runMetadata):undefined
   if(reconciledResult===null)return {runId:params.runId,status:'outcome_unknown' as const,capability:'browser' as const,risk:params.command.risk,text:'The browser session is unavailable. Verify the outcome directly with the provider; Gogo will not repeat the action.',handledBy:'secure-browser' as const}
   if(reconciledResult?.status==='blocked')return {runId:params.runId,status:'paused' as const,capability:'browser' as const,risk:params.command.risk,text:reconciledResult.summary,handledBy:'secure-browser' as const}
+  if(resumeManagedSessionId){
+    const {data,error}=await supabaseAdmin.from('agent_runs')
+      .update({status:'running',updated_at:new Date().toISOString()}).eq('id',params.runId).eq('telegram_id',String(tg))
+      .eq('status','paused').contains('metadata_json',{handoff:{token:handoff.token}}).select('id').maybeSingle()
+    if(error)throw new Error('browser_resume_claim_failed')
+    if(!data)throw new Error('browser_resume_not_paused')
+  }
   // 16 Oct live: a Swiggy read still waiting for its sign-in code held the browser, so the next "Check my Swiggy
   // account" failed with browser_handoff_in_use. A new read on the person's own browser closes older reads that are
   // only waiting (never bookings, sign-ups, comparisons or approved actions).
@@ -490,17 +513,37 @@ async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:strin
   if(runMetadata.handoff?.releaseUrl){
     // Release the human browser's profile lock only after permission/approval checks.
     const {releaseBrowserHandoff}=await import('./browser-handoff')
-    await releaseBrowserHandoff(String(runMetadata.handoff.releaseUrl),{allowExpired:true})
+    try{
+      await releaseBrowserHandoff(String(runMetadata.handoff.releaseUrl),{allowExpired:true})
+    }catch(error){
+      if(resumeManagedSessionId)await supabaseAdmin.from('agent_runs').update({status:'paused',updated_at:new Date().toISOString()})
+        .eq('id',params.runId).eq('telegram_id',String(tg)).eq('status','running').contains('metadata_json',{handoff:{token:handoff.token}})
+      throw error
+    }
     delete runMetadata.handoff
-    const {error}=await supabaseAdmin.from('agent_runs').update({metadata_json:runMetadata}).eq('id',params.runId).eq('telegram_id',String(tg))
-    if(error)throw new Error('browser_handoff_release_save_failed')
+    const update=supabaseAdmin.from('agent_runs').update({metadata_json:runMetadata}).eq('id',params.runId).eq('telegram_id',String(tg))
+    if(resumeManagedSessionId){
+      const {data,error}=await update.eq('status','running').contains('metadata_json',{handoff:{token:handoff.token}}).select('id').maybeSingle()
+      if(error)throw new Error('browser_handoff_release_save_failed')
+      if(!data)throw new Error('browser_resume_not_paused')
+    }else if((await update).error)throw new Error('browser_handoff_release_save_failed')
   }
 
-  await supabaseAdmin.from('agent_runs').update({status:'running',summary:'Gogo is working in an isolated secure browser.',progress:45,updated_at:new Date().toISOString()}).eq('id',params.runId).eq('telegram_id',String(tg))
+  const start=supabaseAdmin.from('agent_runs').update({status:'running',summary:'Gogo is working in an isolated secure browser.',progress:45,updated_at:new Date().toISOString()}).eq('id',params.runId).eq('telegram_id',String(tg))
+  if(resumeManagedSessionId){
+    const {data,error}=await start.eq('status','running').select('id').maybeSingle()
+    if(error)throw new Error('browser_resume_claim_failed')
+    if(!data)throw new Error('browser_resume_not_paused')
+  }else await start
   await supabaseAdmin.from('agent_steps').update({status:'running',error:null,completed_at:null,started_at:new Date().toISOString()}).eq('id',params.stepId)
+  if(params.resumeRequested)await activity(tg,params.runId,'run_resumed','Gogo resumed the browser task after secure login setup.',{source:'vault'})
   await activity(tg,params.runId,'run_started','Gogo started the isolated browser session.',{mode:params.mode})
   let pendingHandoffReservation:string|undefined
   try{
+    if (runMetadata.browser_governance_required === true) {
+      const { assertManagedBrowserAllowance } = await import('./governed-managed-browser')
+      await assertManagedBrowserAllowance(String(tg))
+    }
     // 27 Oct: a flight booking uses the ticket mobile the person gave and approved; other bookings use their WhatsApp number.
     const approvedMobile=/^[6-9]\d{9}$/.test(String(runMetadata?.flight_booking?.contact_mobile||''))?String(runMetadata.flight_booking.contact_mobile):null
     const bookingPhone=providerBooking?(approvedMobile||indianMobileFromWhatsApp(params.actor.whatsappId)):null
@@ -510,7 +553,7 @@ async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:strin
     const publicPreflightAllowed=process.env.GOGO_OBSCURA_PUBLIC_READ==='1'
       && params.mode==='read' && !persistentCommerce && !accountCreation
       && !providerBooking && !runMetadata.handoff
-      && !params.bookingOtp && !params.loginCode && !reconciledResult
+      && !params.bookingOtp && !params.loginCode && !reconciledResult && !resumeManagedSessionId
     const publicProbe=publicPreflightAllowed
       ?(await import('./obscura-public-read')).explicitPublicRetailSearch(params.command,runMetadata):false
     const publicReadDeadline=publicProbe?Date.now()+180_000:undefined
@@ -536,7 +579,7 @@ async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:strin
     // to type it in the remote Take Control view. Reads only; executions keep their approved objective unchanged.
     const readObjective=params.mode==='read'&&!params.command.vaultCredentialId&&typeof withDeliveryPincode==='function'
       ?withDeliveryPincode(params.command.objective,params.command.url).objective:params.command.objective
-    const result=reconciledResult||publicResult||comparisonResult||await runSecureBrowser({reservePasswordHandoff:true,reserveHumanHandoff:true,userId:params.actor.userId,runId:params.runId,accountCreation,
+    const result=reconciledResult||publicResult||comparisonResult||await runSecureBrowser({reservePasswordHandoff:!resumeManagedSessionId,reserveHumanHandoff:!resumeManagedSessionId,userId:params.actor.userId,runId:params.runId,accountCreation,...(resumeManagedSessionId?{resumeManagedSessionId}:{}),
       ...(providerBooking?{providerBooking:true,bookingPhone,bookingOtp:params.bookingOtp||null}:{}),...(params.loginCode?{loginCode:params.loginCode}:{}),...(vaultAccountRead&&indianMobileFromWhatsApp(params.actor.whatsappId)?{phoneLogin:{number:indianMobileFromWhatsApp(params.actor.whatsappId)!,telegramId:String(tg)}}:{}),url:params.command.url,objective:readObjective,mode:params.mode,vaultCredentialId:params.command.vaultCredentialId||null,...(runMetadata.comparison_parent_id&&params.mode==='read'?{publicOnly:true}:{}),...(fallbackReadDeadline?{readDeadline:fallbackReadDeadline}:{}),...(persistentCommerce||persistentAccountSession?{keepAlive:true,keepAliveOwner:browserOwner,sessionTaskId:params.runId,resumePage}:{})})
     pendingHandoffReservation=result.handoffReservation
     // Why a run stopped, without page text, selectors or values: answers "why was it blocked?".
@@ -651,9 +694,12 @@ async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:strin
       if(['https:','http:'].includes(source.protocol)&&!source.username&&!source.password&&!source.search&&!source.hash&&!/redacted|withheld/i.test(candidateSource))sourceUrl=source.toString()
     }catch{}
     const sourceText=sourceUrl?'\n\nSource: '+sourceUrl:''
+    const resultText = result.summary.trim() === result.title.trim() || !result.title.trim()
+      ? result.summary
+      : `${result.summary}\n\n${result.title}`
     const compact={url:result.url,...(sourceUrl?{sourceUrl}:{}),title:result.title,summary:result.summary,formCount:result.forms.length,actions:result.actions}
     await supabaseAdmin.from('agent_steps').update({status:'completed',output_json:compact,error:null,completed_at:at}).eq('id',params.stepId)
-    await supabaseAdmin.from('agent_runs').update({status:'completed',summary:safe(`${result.summary} ${result.title}`,1600)+sourceText,progress:100,completed_at:at,error:null,updated_at:at}).eq('id',params.runId).eq('telegram_id',String(tg))
+    await supabaseAdmin.from('agent_runs').update({status:'completed',summary:safe(resultText,1600)+sourceText,progress:100,completed_at:at,error:null,updated_at:at}).eq('id',params.runId).eq('telegram_id',String(tg))
     await activity(tg,params.runId,'run_completed',result.summary,{host:new URL(sourceUrl||params.command.url).hostname,action_count:result.actions.length})
     // 26 Oct live: "open <page> read-only and hand control back to me" read the page but offered no way to take over.
     // A plain public read (no commerce, comparison, Vault, booking or sign-up session) asked for control now opens
@@ -662,7 +708,7 @@ async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:strin
       &&!reconciledResult&&runMetadata.browser_safe_to_retry!==false&&wantsBrowserHandBack(params.command.objective)){
       const appBase=String(process.env.NEXT_PUBLIC_APP_URL||process.env.APP_URL||'https://app.askgogo.in').replace(/\/$/,'')
       const controlUrl=`${appBase}/dashboard/activity/${encodeURIComponent(params.runId)}/browser`
-      const base=`${result.summary}\n\n${result.title}${sourceText}`
+      const base=resultText+sourceText
       try{
         const {startProviderBrowserHandoff,cancelProviderBrowserHandoff}=await import('./provider-browser-handoff')
         const handoff=await startProviderBrowserHandoff({userId:browserOwner,url:sourceUrl||params.command.url,sessionTaskId:params.runId})
@@ -679,7 +725,7 @@ async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:strin
           text:`${base}\n\nI couldn't open a browser for you to take control just now. You can open the page directly: ${sourceUrl||params.command.url}`,handledBy:'secure-browser' as const}
       }
     }
-    return {runId:params.runId,status:'completed' as const,capability:'browser' as const,risk:params.command.risk,text:`${result.summary}\n\n${result.title}${sourceText}\n${params.mode==='read'?'':safe(result.pageText,1800)}`,handledBy:'secure-browser' as const}
+    return {runId:params.runId,status:'completed' as const,capability:'browser' as const,risk:params.command.risk,text:`${resultText}${sourceText}\n${params.mode==='read'?'':safe(result.pageText,1800)}`,handledBy:'secure-browser' as const}
   }catch(err:any){
     if(pendingHandoffReservation)await (await import('./provider-browser-handoff')).cancelBrowserHandoffReservation(browserOwner,pendingHandoffReservation).catch(()=>{})
     if(err?.browserExecutionStarted===true)runMetadata.browser_safe_to_retry=false
@@ -738,7 +784,7 @@ async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:strin
       }
     }
     const message=String(err?.message||'secure_browser_failed');const at=new Date().toISOString()
-    const failureSummary=params.mode==='read'?browserFailureSummary(message):'Gogo could not complete the secure browser session.'
+    const failureSummary=params.mode==='read'||message==='managed_browser_budget_blocked'?browserFailureSummary(message):'Gogo could not complete the secure browser session.'
     const readDiagnostics=params.mode==='read'?sanitizeBrowserReadDiagnostics(err?.browserReadDiagnostics):[]
     await Promise.resolve(supabaseAdmin.from('agent_steps').update({status:'failed',error:safe(message,500),...(readDiagnostics.length?{output_json:{diagnostics:readDiagnostics}}:{}),completed_at:at}).eq('id',params.stepId)).catch(()=>{})
     await Promise.resolve(supabaseAdmin.from('agent_runs').update({status:'failed',summary:failureSummary,error:safe(message,500),completed_at:at,updated_at:at}).eq('id',params.runId).eq('telegram_id',String(tg))).catch(()=>{})
@@ -749,7 +795,7 @@ async function executeBrowser(params:{actor:AgentActor;runId:string;stepId:strin
       return {runId:params.runId,status:'failed' as const,capability:'browser' as const,risk:params.command.risk,text:summary,handledBy:'secure-browser' as const}
     }
     if(message==='browser_handoff_in_use')return {runId:params.runId,status:'failed' as const,capability:'browser' as const,risk:params.command.risk,text:await (await import('./browser-auth-notice')).browserHandoffInUseReply(tg),handledBy:'secure-browser' as const}
-    if(message==='browser_read_deadline')return {runId:params.runId,status:'failed' as const,capability:'browser' as const,risk:params.command.risk,text:failureSummary,handledBy:'secure-browser' as const}
+    if(message==='browser_read_deadline'||message==='managed_browser_budget_blocked')return {runId:params.runId,status:'failed' as const,capability:'browser' as const,risk:params.command.risk,text:failureSummary,handledBy:'secure-browser' as const}
     if(message==='browser_objective_unverified'||message==='browser_planning_failed')return {runId:params.runId,status:'failed' as const,capability:'browser' as const,risk:params.command.risk,text:params.mode==='read'?failureSummary:'I could not verify the information you requested from the provider page. This task is not complete; I have no verified result to report.',handledBy:'secure-browser' as const}
     throw err
   }
@@ -778,11 +824,12 @@ export async function prepareLinkedBrowserRead(params:{actor:AgentActor;surface:
 
 export async function restoreReadBrowserHandoff(params:{actor:AgentActor;runId:string;linkedOnly?:boolean}){
   const owner=String(params.actor.legacyTelegramId)
-  const {data:run,error}=await supabaseAdmin.from('agent_runs').select('id,status,metadata_json').eq('id',params.runId).eq('telegram_id',owner).eq('type','secure_browser').maybeSingle()
+  const {data:run,error}=await supabaseAdmin.from('agent_runs').select('id,status,metadata_json,error,summary').eq('id',params.runId).eq('telegram_id',owner).eq('type','secure_browser').maybeSingle()
   const meta=run?.metadata_json
   const linked=Boolean(meta?.commerce_parent_id||meta?.comparison_parent_id)
   const standalone=!params.linkedOnly&&!linked&&run?.status==='paused'&&meta?.plan_type==='secure_browser'&&Boolean(meta?.handoff?.takeoverUrl)
-  if(error||!run||!['paused','completed','failed'].includes(run.status)||meta?.mode!=='read'||(!linked&&!standalone)||meta.browser_safe_to_retry===false)throw new Error('browser_control_unavailable')
+  if(error||!run||retiredRunReason(run)||!['paused','completed','failed'].includes(run.status)||meta?.mode!=='read'||(!linked&&!standalone)||meta.browser_safe_to_retry===false)throw new Error('browser_control_unavailable')
+  if (meta.browser_governance_required === true) await assertBrowserRunGovernance(meta, owner)
   let target:URL
   try{target=new URL(String(meta.url||''))}catch{throw new Error('browser_control_unavailable')}
   if(!['https:','http:'].includes(target.protocol)||target.username||target.password||!target.hostname||target.hostname==='localhost'||target.hostname.endsWith('.local'))throw new Error('browser_control_unavailable')
@@ -879,6 +926,14 @@ export async function runBrowserCommand(params:{actor:AgentActor;surface:AgentSu
   return executeBrowser({actor:params.actor,runId,stepId,command,mode:command.mode,approved:false})
 }
 
+export async function tryRunBrowserMetadataRead(params:{actor:AgentActor;surface:AgentSurface;text:string}){
+  const command=parseBrowserCommand(params.text)
+  if(command?.mode!=='read')return null
+  const {isHeadingOnlyObjective,isTitleOnlyObjective}=await import('./browser-evidence')
+  if(!isHeadingOnlyObjective(command.objective)&&!isTitleOnlyObjective(command.objective))return null
+  return runBrowserCommand({actor:params.actor,surface:params.surface,command})
+}
+
 export async function tryRunBrowserCommand(params:{actor:AgentActor;surface:AgentSurface;text:string}){
   const command=parseConnectedProviderCartAction(params.text)||parseBrowserCommand(params.text)||parseConnectedProviderReadCommand(params.text)
   if(!command)return null
@@ -945,15 +1000,16 @@ export async function executeApprovedBrowserCommand(params:{actor:AgentActor;run
 export async function resumePausedBrowserRun(params:{actor:AgentActor;runId:string;loginCode?:string|null}){
   const tg=params.actor.legacyTelegramId
   const {data:run,error}=await supabaseAdmin.from('agent_runs')
-    .select('id,status,type,metadata_json')
+    .select('id,status,type,metadata_json,error,summary')
     .eq('id',String(params.runId))
     .eq('telegram_id',String(tg))
     .maybeSingle()
   if(error)throw new Error(`browser_resume_read_failed:${error.message}`)
   if(!run||run.type!=='secure_browser')throw new Error('browser_resume_run_not_found')
-  if(!['paused','failed','waiting_approval'].includes(String(run.status)))throw new Error('browser_resume_not_paused')
+  if(retiredRunReason(run)||!['paused','failed','waiting_approval'].includes(String(run.status)))throw new Error('browser_resume_not_paused')
 
   const meta:any=run.metadata_json||{}
+  if (meta.browser_governance_required === true) await assertBrowserRunGovernance(meta, String(tg))
   // An Events venue lookup (lib/events/venue-browse.ts) has its own runner. It is never run as a general read: that
   // would use the person's main browser and return the browser's written answer.
   if(meta.venue_browse===true||meta.venue_enquiry!==undefined)throw new Error('browser_resume_venue_lookup')
@@ -1035,13 +1091,14 @@ export async function resumePausedBrowserRun(params:{actor:AgentActor;runId:stri
   if(stepError)throw new Error(`browser_resume_step_failed:${stepError.message}`)
   if(!step?.id)throw new Error('browser_resume_step_missing')
 
-  await activity(tg,String(params.runId),'run_resumed','Gogo resumed the browser task after secure login setup.',{source:'vault'})
   return executeBrowser({
     actor:params.actor,
     runId:String(params.runId),
     stepId:String(step.id),
     command,
     mode,
+    resumeRequested:true,
+    ...(typeof meta.handoff?.token==='string'?{resumeHandoffToken:meta.handoff.token}:{}),
     ...(params.loginCode&&mode==='read'?{loginCode:params.loginCode}:{}),
     approved:false,
   })
@@ -1143,8 +1200,10 @@ export async function queueBrowserRead(params:{actor:AgentActor;surface:AgentSur
   const tg=params.actor.legacyTelegramId
   const policy=evaluateAgentExecutionPolicy({capability:'browser',permissionLevel:await permission(tg),mode:'read',risk:'low',irreversible:false,approvalStatus:null})
   if(!policy.allowed)return null
+  const governanceRequired = (globalThis as any).process?.env?.GOGO_HACHI_ENFORCEMENT === '1'
+    && (await import('./governed-runtime')).governedEnabled('personal', String(tg))
   const {runId}=await makeRun({actor:params.actor,surface:params.surface,command})
-  const metadata={plan_type:'secure_browser',url:command.url,objective:command.objective,mode:'read',risk:'low',approval_action:null,vault_credential_id:null,flow:null,notify_suffix:String(params.notifySuffix||'').slice(0,900)||null,...(params.metadata||{})}
+  const metadata={plan_type:'secure_browser',url:command.url,objective:command.objective,mode:'read',risk:'low',approval_action:null,vault_credential_id:null,flow:null,notify_suffix:String(params.notifySuffix||'').slice(0,900)||null,...(params.metadata||{}),browser_governance_required:governanceRequired}
   const {error:queueError}=await supabaseAdmin.from('agent_runs').update({status:'paused',error:'background_read_queued',summary:'Gogo is opening this page in the background.',metadata_json:metadata,updated_at:new Date().toISOString()}).eq('id',runId).eq('telegram_id',String(tg))
   // A run that never reached the queue would be picked up by nobody; say so instead of promising a result.
   if(queueError)throw new Error('background_read_queue_save_failed')

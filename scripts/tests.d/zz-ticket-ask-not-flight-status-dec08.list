@@ -1,0 +1,1 @@
+npx tsx scripts/verify-ticket-ask-not-flight-status-dec08.mts

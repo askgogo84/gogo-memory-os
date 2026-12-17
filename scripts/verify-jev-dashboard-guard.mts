@@ -25,6 +25,15 @@ let genericPlans = 0
 let observed: any = null
 const noops = new Proxy({}, { get: () => async () => null })
 const routeMocks: any = {
+  '@/lib/agent/browser-command': {
+    tryRunBrowserMetadataRead: async ({actor:owner,surface,text}:any) => {
+      if(text!==browserPrompt)return null
+      assert.equal(owner,actor)
+      assert.equal(surface,'web')
+      return {text:'IANA-managed Reserved Domains',status:'completed',handledBy:'secure-browser',runId:'fixture-browser'}
+    },
+    tryRunBrowserCommand:async()=>null,
+  },
   '@/lib/agent/autonomy-status': {isConnectionCapabilityQuery:()=>false},
   '@/lib/agent/task-status': {parseTaskStatusQuery:()=>null,tryGetTaskStatus:async()=>null},
   '@/lib/agent/recall-query': {isDecisionRecallQuery:()=>false},
@@ -43,6 +52,7 @@ const routeMocks: any = {
   '@/lib/agent/plain-question': await import('../lib/agent/plain-question.ts'),
   '@/lib/agent/general-planner': { tryRunGeneralPlan: async () => { genericPlans++; return { handledBy: 'general-plan', text: 'planner ran', status: 'completed' } } },
 }
+const browserPrompt='Open https://www.iana.org/domains/reserved in the managed browser and tell me the page heading. Read the page only.'
 const route = load('app/api/dashboard/chat/route.ts', routeMocks, noops)
 const post = (text: string) => route.POST({ headers: { get: () => 'https://app.askgogo.in' }, nextUrl: { host: 'app.askgogo.in' }, json: async () => ({ text }) })
 const jev = (over: Record<string, any> = {}) => ({
@@ -92,4 +102,11 @@ assert.ok(brain.includes('readinessConfidence:') && brain.includes('referentConf
 // 6. The guard sits before the broad planner in the dashboard route.
 const src = fs.readFileSync('app/api/dashboard/chat/route.ts', 'utf8')
 assert.ok(src.indexOf('jevClarificationReply(webObservation') > 0 && src.indexOf('jevClarificationReply(webObservation') < src.indexOf('await tryRunGeneralPlan'))
+assert.ok(src.indexOf('await tryRunBrowserMetadataRead(') > 0 && src.indexOf('await tryRunBrowserMetadataRead(') < src.indexOf('m.runBrain('))
+genericPlans=0
+r=await post(browserPrompt)
+assert.equal(r.body.handledBy,'secure-browser')
+assert.equal(r.body.text,'IANA-managed Reserved Domains')
+assert.equal(genericPlans,0)
+assert.ok(history.some(row=>row.role==='user'&&row.content===browserPrompt))
 console.log('verify-jev-dashboard-guard: ok')

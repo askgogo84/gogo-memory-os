@@ -102,7 +102,7 @@ function fixture(initialMemories, options = {}) {
   vm.runInNewContext(compiled, { exports, require: requireModule, console, Date, Intl },
     { filename: 'lib/bot/handlers/memory-control.ts', timeout: 2000 })
   assert.equal(typeof exports.buildMemoryControlReply, 'function')
-  return { reply: exports.buildMemoryControlReply, state }
+  return { reply: exports.buildMemoryControlReply, readNotes: exports.readSavedPersonalNotes, parseNotes: exports.savedPersonalNotesQuery, state }
 }
 
 const notes = count => Array.from({ length: count }, (_, i) => ({
@@ -142,26 +142,43 @@ const foreign = [
 
 // The oldest record is excluded by the old latest-50 query, but must be forgotten now.
 {
-  const { reply, state } = fixture([...notes(131), ...foreign])
+  const { reply, readNotes, parseNotes, state } = fixture([...notes(131), ...foreign])
+  const query = parseNotes('Show notes about oak tree secret')
+  assert.equal(query, 'oak tree secret')
+  assert.equal(parseNotes('What do you know about oak trees?'), null)
+  const before = await readNotes(71, query)
+  assert.match(before, /Old oak tree secret/)
+  assert.doesNotMatch(before, /different owner/)
   const response = await reply(71, 'forget oak tree secret')
   assert.match(response, /Forgotten/)
   assert.equal(state.memories.some(row => row.telegram_id === 71 && row.content === 'Old oak tree secret'), false)
   assert.equal(state.memories.filter(row => row.telegram_id === 71).length, 130)
   assert.equal(state.memories.filter(row => row.telegram_id === 72).length, foreign.length)
   assert.equal(state.wrongOwnerDeletes, 0)
+  assert.match(await readNotes(71, query), /find a saved note matching/)
   console.log('PASS targeted older-than-50 owner fact and no foreign deletion')
 }
 
 // A phrase with no actual target cannot turn into an unrestricted deletion.
 {
   const { reply, state } = fixture([...notes(65), ...foreign])
-  for (const command of ['delete memory', 'remove memory', 'forget about']) {
+  for (const command of ['delete memory', 'remove memory', 'forget about', 'forget that.', 'forget it']) {
     const response = await reply(71, command)
     assert.match(response, /haven't deleted anything/i)
     assert.equal(state.deletes, 0)
   }
   assert.equal(state.memories.length, 65 + foreign.length)
   console.log('PASS empty forget targets never delete all notes')
+}
+
+{
+  const content = 'Your test project is Mango Lantern'
+  const { reply, state } = fixture([
+    { id: 'owner-project', telegram_id: 71, content },
+    { id: 'other-project', telegram_id: 72, content },
+  ])
+  assert.match(await reply(71, 'Forget that my test project is Mango Lantern.'), /Forgotten/)
+  assert.deepEqual(state.memories.map(row => row.id), ['other-project'])
 }
 
 for (const [description, opts, command] of [

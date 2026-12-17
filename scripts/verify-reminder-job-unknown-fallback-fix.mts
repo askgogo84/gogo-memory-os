@@ -5,6 +5,12 @@ import { readFileSync } from 'node:fs'
 import vm from 'node:vm'
 import ts from 'typescript'
 import { isDefiniteProviderRejection } from '../lib/services/delivery-state'
+import { whatsappReminderTemplates } from '../lib/channels/whatsapp-provider/provider'
+
+const meta = { GOGO_WA_PROVIDER: 'meta', GOGO_META_WA_TOKEN: 'fixture', GOGO_META_WA_PHONE_ID: '123456789' }
+assert.deepEqual(whatsappReminderTemplates('+15555550987', meta), { plain: true, buttons: false })
+assert.deepEqual(whatsappReminderTemplates('+15555550987', { ...meta, GOGO_META_TPL_REMINDER_BUTTONS: 'fixture_buttons' }), { plain: true, buttons: true })
+assert.deepEqual(whatsappReminderTemplates('+15555550987', { TWILIO_REMINDER_BUTTONS_CONTENT_SID: 'fixture' }), { plain: false, buttons: true })
 
 const path = 'app/api/cron/reminders/route.ts'
 const source = readFileSync(new URL('../app/api/cron/reminders/route.ts', import.meta.url), 'utf8')
@@ -48,6 +54,8 @@ async function simulate(outcome: Outcome, mode: Mode, fallbackThrows = false): P
     label: 'Fictional reminder',
     token: 'fake-claim-token',
     reminder: { id: 'faked-uuid' },
+    templates: { plain: mode === 'template' },
+    reminderButtons: mode === 'buttons',
     process: { env: {
       TWILIO_REMINDER_CONTENT_SID: mode === 'template' ? 'fake-content-sid' : undefined,
       TWILIO_REMINDER_BUTTONS_CONTENT_SID: mode === 'buttons' ? 'fake-buttons-sid' : undefined,
