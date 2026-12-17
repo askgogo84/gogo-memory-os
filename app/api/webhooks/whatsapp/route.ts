@@ -1,3 +1,4 @@
+import { relayPilot } from '@/lib/security/askdivine-pilot'
 import { isSportsVenueRequest } from '@/lib/agent/appointment-research'
 import { unsupportedCapability } from '@/lib/bot/unsupported-capabilities'
 import { otpReply } from '@/lib/agent/provider-booking'
@@ -329,6 +330,12 @@ async function handleWhatsAppPost(req: NextRequest) {
       route: 'webhooks/whatsapp',
     })
     if (signatureAudit.reject) return new NextResponse('Forbidden', { status: 403 })
+
+    // A scoped opt-out must not disable unrelated AskGogo reminders.
+    const pilotResult = await relayPilot(signatureParams, 'stop', signatureAudit.verdict.outcome === 'valid')
+    if (pilotResult !== 'ignore' && (signatureParams.Body || '').trim().toUpperCase() === 'STOP ASKDIVINE') {
+      return new NextResponse(emptyTwiml(), { status: pilotResult === 'ok' ? 200 : 503, headers: { 'Content-Type': 'text/xml' } })
+    }
 
     const fromRaw = String(formData.get('From') || '')
     const profileName = String(formData.get('ProfileName') || 'Friend')
