@@ -13,6 +13,7 @@ function mem() {
     addLink: async (ch: string, ext: string, owner: string) => { const k = ch + ':' + ext; if (links.has(k)) return 'exists'; links.set(k, owner); return 'ok' },
     readLink: async (ch: string, ext: string) => links.get(ch + ':' + ext) ?? null,
     dropLinks: async (ch: string, owner: string) => { let n = 0; for (const [k, v] of [...links]) if (k.startsWith(ch + ':') && v === owner) { links.delete(k); n++ } return n },
+    ownerChats: async (ch: string, owner: string) => [...links].filter(([k, v]) => k.startsWith(ch + ':') && v === owner).map(([k]) => k.split(':')[1]),
     userRow: async (id: string) => users.get(id) ?? null,
   }
   return {store, codes, links, users}

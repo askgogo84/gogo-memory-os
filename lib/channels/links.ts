@@ -22,6 +22,8 @@ export type LinkStore = {
   addLink(channel: LinkChannel, externalId: string, owner: string): Promise<'ok' | 'exists'>
   readLink(channel: LinkChannel, externalId: string): Promise<string | null>
   dropLinks(channel: LinkChannel, owner: string): Promise<number>
+  /** The chats linked to this owner, oldest first. */
+  ownerChats(channel: LinkChannel, owner: string): Promise<string[]>
   /** The users row whose owner number equals this value, if any. */
   userRow(ownerId: string): Promise<{ platform: string | null; whatsapp_id: string | null } | null>
 }
@@ -57,6 +59,12 @@ export const supabaseLinkStore: LinkStore = {
     const { data, error } = await supabaseAdmin.from('channel_links').delete().eq('channel', channel).eq('owner_id', owner).select('id')
     if (error) throw new Error('channel_link_delete_failed')
     return (data || []).length
+  },
+  async ownerChats(channel, owner) {
+    const { supabaseAdmin } = await import('@/lib/supabase-admin')
+    const { data, error } = await supabaseAdmin.from('channel_links').select('external_id').eq('channel', channel).eq('owner_id', owner).order('created_at', { ascending: true }).limit(5)
+    if (error) throw new Error('channel_link_read_failed')
+    return (data || []).map((r: any) => String(r.external_id))
   },
   async userRow(ownerId) {
     const { supabaseAdmin } = await import('@/lib/supabase-admin')

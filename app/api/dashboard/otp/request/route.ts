@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server'
 import { verifySameOrigin } from '@/lib/dashboard/guard'
 import { hashIp } from '@/lib/dashboard/session'
-import { issueDashboardOtp } from '@/lib/dashboard/whatsapp-otp'
+import { issueDashboardEmailOtp, issueDashboardOtp } from '@/lib/dashboard/whatsapp-otp'
 
 export const dynamic = 'force-dynamic'
 
@@ -29,7 +29,9 @@ export async function POST(request: Request) {
   const ipHash = hashIp(clientIp(request))
   if (!ipHash) return NextResponse.json({ ok: false }, { status: 503 })
 
-  const result = await issueDashboardOtp(phone, ipHash)
+  // An address with "@" asks for the code by email (18 Dec): the way in that does not depend on WhatsApp.
+  const byEmail = phone.includes('@')
+  const result = byEmail ? await issueDashboardEmailOtp(phone, ipHash) : await issueDashboardOtp(phone, ipHash)
   if (result.ok === false) {
     if (result.reason === 'invalid') return NextResponse.json({ ok: false, reason: 'invalid' }, { status: 400 })
     if (result.reason === 'throttled') {
@@ -46,7 +48,7 @@ export async function POST(request: Request) {
     ok: true,
     challengeId: result.challengeId,
     retryAfterSeconds: result.retryAfterSeconds,
-    message: 'If this WhatsApp number is linked to AskGogo, a login code is on its way.',
+    message: byEmail ? 'If this email is linked to AskGogo, a login code is on its way.' : 'If this WhatsApp number is linked to AskGogo, a login code is on its way.',
   })
 }
 

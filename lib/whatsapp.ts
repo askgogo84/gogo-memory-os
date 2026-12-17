@@ -110,6 +110,13 @@ const statusCallbackUrl = (process.env.TWILIO_STATUS_CALLBACK_URL || '').trim()
 export async function sendWhatsApp(toNumber: string, text: string, mediaUrl?: string | null, deliveryToken?: string) {
   const to = normalizeWhatsAppAddress(toNumber)
 
+  // WhatsApp gone for AskGogo (GOGO_WHATSAPP_OFF=1): a person who linked Telegram, or switched on app notifications,
+  // gets this message there instead. The same leak filter and sanitizer run on it first.
+  if (process.env.GOGO_WHATSAPP_OFF === '1') {
+    const moved = await import('@/lib/channels/whatsapp-off').then(m => m.sendInsteadOfWhatsApp(to, sanitizeMarkdownForWhatsApp(maskOutboundIdentifiers(text || ''))))
+    if (moved) return moved
+  }
+
   // Never send a full card, Aadhaar or PAN number (outbound leak filter).
   const chunks = splitIntoChunks(sanitizeMarkdownForWhatsApp(maskOutboundIdentifiers(text || '')))
   qaTraceReply(chunks.join('\n\n'))
@@ -196,6 +203,10 @@ function reminderTemplateLabel(label:string):string {
 }
 
 export async function sendWhatsAppReminderTemplate(toNumber: string, label: string, deliveryToken?: string) {
+  if (process.env.GOGO_WHATSAPP_OFF === '1') {
+    const moved = await import('@/lib/channels/whatsapp-off').then(m => m.sendInsteadOfWhatsApp(toNumber, `⏰ Reminder: ${maskOutboundIdentifiers(reminderTemplateLabel(label))}`))
+    if (moved) return moved
+  }
   if (waProviderFor(toNumber) === 'meta') {
     const message = await meteredMetaSend(metaTemplatePayload(toNumber, metaTemplateName('GOGO_META_TPL_REMINDER', 'gogo_reminder_v1'), { language: metaTemplateLanguage(), bodyParams: [reminderTemplateLabel(label)] }), true)
     await persistAcceptedChunk(message.sid, deliveryToken, 1, 1)
@@ -220,6 +231,10 @@ export async function sendWhatsAppReminderTemplate(toNumber: string, label: stri
 }
 
 export async function sendWhatsAppReminderButtons(toNumber: string, label: string, deliveryToken?: string) {
+  if (process.env.GOGO_WHATSAPP_OFF === '1') {
+    const moved = await import('@/lib/channels/whatsapp-off').then(m => m.sendInsteadOfWhatsApp(toNumber, `⏰ Reminder: ${maskOutboundIdentifiers(reminderTemplateLabel(label))}`))
+    if (moved) return moved
+  }
   if (waProviderFor(toNumber) === 'meta') {
     // Same three taps the inbound handler already understands: done, snooze_10, move_8pm.
     const message = await meteredMetaSend(metaTemplatePayload(toNumber, metaTemplateName('GOGO_META_TPL_REMINDER_BUTTONS', 'gogo_reminder_buttons_v1'), { language: metaTemplateLanguage(), bodyParams: [reminderTemplateLabel(label)], quickReplyPayloads: ['done', 'snooze_10', 'move_8pm'] }), true)
